@@ -1,4 +1,5 @@
 #include "town/Governor.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -201,6 +202,13 @@ enum {
 };
 #endif
 
+// The nations a governor lists as enemies or allies (Director's Cut: all eight owners).
+#ifdef PIRATES_DC
+#define GOVERNOR_LIST_NATIONS (DcAllNations() ? NATION_SLOTS : NAT_Pirate)
+#else
+#define GOVERNOR_LIST_NATIONS NAT_Pirate
+#endif
+
 static __forceinline int ShowGovernorBox(int x, int y, unsigned int timeoutMs)
 {
     return ShowMessageBox(x, y, "", 0, timeoutMs, (MessageBoxSceneFn)DrawTownScene, NULL, -1, false, false);
@@ -242,9 +250,15 @@ void SpeakToLeader(int cityIndex)
         SpeakToIndianChief(cityIndex);
         return;
     }
+#ifdef PIRATES_DC
+    if (stats.nation > NAT_Dutch && !(stats.nation == NAT_Venice && IsDcEnabled(DC_Venice))) {
+        return;
+    }
+#else
     if (stats.nation > NAT_Dutch) {
         return;
     }
+#endif
 
     StartGovernorSceneSounds(false);
     g_gameFlags |= GF_InTownScene;
@@ -269,8 +283,16 @@ void SpeakToLeader(int cityIndex)
 
     if (romance == RP_Rescued) {
         PlayTownSceneAnimation(GOVERNOR_ANIM_RESCUED);
+#ifdef PIRATES_DC
+        // The kidnapper need not have been Mendoza (DC_VillainPools).
+        g_textFormatter.SetText(IsDcEnabled(DC_VillainPools)
+                                    ? "'Father, brave @RANK @PCNAME has rescued me from that vile kidnapper!'\n"
+                                    : "'Father, brave @RANK @PCNAME has rescued me from the evil Colonel Mendoza!'\n",
+                                RankWith(stats.nation), g_playerName);
+#else
         g_textFormatter.SetText("'Father, brave @RANK @PCNAME has rescued me from the evil Colonel Mendoza!'\n",
                           RankWith(stats.nation), g_playerName);
+#endif
         WordWrap(48, 0);
         ShowGovernorBox(g_hudWidth / 8, s_governorDaughterTop, MESSAGE_BOX_NO_TIMEOUT);
         StopTownDialogSounds();
@@ -329,14 +351,14 @@ void SpeakToLeader(int cityIndex)
         g_textFormatter.SetText(format);
         atWarMask = 0;
         int warCount = 0;
-        for (int other = 0; other < NAT_Pirate; ++other) {
+        for (int other = 0; other < GOVERNOR_LIST_NATIONS; ++other) {
             if (RelationOf(stats.nation, other) == WP_War) {
                 atWarMask |= 1 << other;
                 warCount++;
             }
         }
         enemies = 0;
-        for (int other = 0; other < NAT_Pirate; ++other) {
+        for (int other = 0; other < GOVERNOR_LIST_NATIONS; ++other) {
             if (RelationOf(stats.nation, other) == WP_War) {
                 if (!GovernorListsRunOn()) {
                     strcat(g_strBuffer, "\n- ");
@@ -360,6 +382,11 @@ void SpeakToLeader(int cityIndex)
                     case NAT_Dutch:
                         g_textFormatter.AppendText("the greedy Dutch");
                         break;
+#ifdef PIRATES_DC
+                    default:
+                        g_textFormatter.AppendText(DcEnemyTitle(other));
+                        break;
+#endif
                 }
                 enemies++;
             }
@@ -376,13 +403,13 @@ void SpeakToLeader(int cityIndex)
             strcat(g_strBuffer, "\n");
         }
         int treatyCount = 0;
-        for (int other = 0; other < NAT_Pirate; ++other) {
+        for (int other = 0; other < GOVERNOR_LIST_NATIONS; ++other) {
             if (RelationOf(stats.nation, other) == WP_PeaceTreaty) {
                 treatyCount++;
             }
         }
         int treaties = 0;
-        for (int other = 0; other < NAT_Pirate; ++other) {
+        for (int other = 0; other < GOVERNOR_LIST_NATIONS; ++other) {
             if (RelationOf(stats.nation, other) == WP_PeaceTreaty) {
                 if (GovernorListsRunOn()) {
                     if (treaties == 0) {
@@ -416,7 +443,7 @@ void SpeakToLeader(int cityIndex)
     // The nearest enemy port among the major cities.
     enemyCity = -1;
     enemyDistance = ANY_DISTANCE;
-    for (int other = 0; other < MAJOR_CITY_COUNT; ++other) {
+    for (int other = 0; other < MAJOR_CITIES; ++other) {
         if (!(g_cityStats[other].flags & (CF_Invisible | CF_NoHarbour))) {
             int distance = GetRoughDistanceBetweenCities(cityIndex, other);
             if (distance < enemyDistance && RelationOf(stats.nation, g_cityStats[other].nation) == WP_War &&
@@ -1218,6 +1245,18 @@ governorBusiness:
         g_player.favorWithNations[stats.nation] + town.playerFavor >= 0 && (stats.flags & CF_HasPort) &&
         (RankWith(stats.nation) > R_LetterOfMarque || enemies == 0) && town.romanceProgress != RP_Kidnapped) {
         int recipient;
+        int hunter;
+#ifdef PIRATES_DC
+        // Director's Cut: the errand may go to the Indians, the Jesuits or Venice too; the hunter is drawn with a
+        // bound (a governor whose nation fights no war waited forever).
+        if (DcAllNations()) {
+            do {
+                recipient = rand() & 7;
+            } while (recipient == stats.nation || recipient == NAT_Pirate);
+            hunter = DcPickEnemy(stats.nation, 9);
+        } else
+#endif
+        {
         do {
             if (rand() % 3 == 0) {
                 recipient = NAT_Spanish;
@@ -1225,10 +1264,10 @@ governorBusiness:
                 recipient = rand() % (NAT_Dutch + 1);
             }
         } while (recipient == stats.nation);
-        int hunter;
         do {
             hunter = rand() % (NAT_Pirate + 1);
         } while (RelationOf(hunter, stats.nation) != WP_War);
+        }
         int target = GetClosestCity(stats.xPosLo, stats.yPosLo, 1 << recipient, ANY_DISTANCE,
                                     CF_Invisible | CF_NoHarbour | CF_Inland);
         if (target != -1 && town.escortOrAttackMission <= 0) {

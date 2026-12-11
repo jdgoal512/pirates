@@ -1,4 +1,6 @@
 #include "sailing/WorldLocations.h"
+#include "dc/DcWorld.h"
+#include "dc/DcVenice.h"
 
 #include <fcntl.h>
 #include <io.h>
@@ -21,6 +23,9 @@
 #include "render/Sky.h"
 #include "terrain/LandscapeConfig.h"
 #include "ui/MapScreen.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 SceneModel* g_flagModels[NAT_Pirate + 1];
 SceneModel* g_flagModelClones[NAT_Pirate + 1];
@@ -114,6 +119,11 @@ void LoadLocationModels()
                                                     MODEL_WHITE, 0, 0, 0, 0);
     g_landmarkModels[LANDMARK_MODEL_PROJECTED].GetRoot();
     g_landmarkModels[LANDMARK_MODEL_PROJECTED].SetZBuffer(false, false);
+#ifdef PIRATES_DC
+    if (IsDcEnabled(DC_Waterfalls)) {
+        g_dcWaterfallModel = new SceneModel("waterfall.nif", SMF_BACKGROUND, parent, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+    }
+#endif
     g_cityModels[NAT_Spanish][CM_Small] = new SceneModel("nav_s_small.nif", SMF_BACKGROUND, parent, 0, 0, 0, 0,
                                                          MODEL_WHITE, 0, 0, 0, 0);
     g_cityModels[NAT_Spanish][CM_Settlement] = new SceneModel("nav_s_set.nif", SMF_BACKGROUND, parent, 0, 0, 0, 0,
@@ -160,6 +170,9 @@ void LoadLocationModels()
                                              0);
     g_flagModels[NAT_Pirate] = new SceneModel("Flag_Pi.nif", SMF_BACKGROUND, parent, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0,
                                               0);
+#ifdef PIRATES_DC
+    DcLoadTownModels(parent);
+#endif
 }
 
 // The cities in a random order, seeded from the clock.
@@ -261,6 +274,11 @@ found:
 
 NameRecord* TakeLocationName(int list, int index)
 {
+#ifdef PIRATES_DC
+    if (list == NAT_Venice && IsDcEnabled(DC_Venice)) {
+        return DcTakeVenetianName(index);
+    }
+#endif
     unsigned int taken = g_locationNamesUsed[list];
     if (taken < s_locationNamesAllTaken) {
         while (taken & (1 << index)) {
@@ -373,7 +391,10 @@ void InitializeWorld(bool loaded)
     if (!loaded) {
         // The fixed cities, and the cities of the era.
         LoadCityLocations();
-        for (int i = 0; i < MAJOR_CITY_COUNT; i++) {
+#ifdef PIRATES_DC
+        DcSetUpBermuda();
+#endif
+        for (int i = 0; i < MAJOR_CITIES; i++) {
             CityLocation& location = g_cityLocations[i];
             CityStats& stats = g_cityStats[i];
             stats.xPosLo = (location.xPosMed + MED_PER_LO / 2) / MED_PER_LO;
@@ -387,7 +408,7 @@ void InitializeWorld(bool loaded)
         // eras has a digit (base 16) per 20 years from 1600 for the eras; 0: the city is not there. This and the two
         // coast loops below take the major cities only; the places after them are generated further down.
         int eraShift = s_lastEra - (g_eraStartYear - s_firstEraYear) / s_yearsPerEra;
-        for (int i = 0; i < MAJOR_CITY_COUNT; i++) {
+        for (int i = 0; i < MAJOR_CITIES; i++) {
             CityStats& stats = g_cityStats[i];
             int eras = stats.eras;
             for (int k = eraShift; k > 0; k--) {
@@ -408,7 +429,7 @@ void InitializeWorld(bool loaded)
         // The coast distances are taken with the cities' cells and their neighbours as land.
         signed char* landCount = (signed char*)malloc(sizeof(g_landCountMap));
         memcpy(landCount, g_landCountMap, sizeof(g_landCountMap));
-        for (int i = 0; i < MAJOR_CITY_COUNT; i++) {
+        for (int i = 0; i < MAJOR_CITIES; i++) {
             CityStats& stats = g_cityStats[i];
             if (!(stats.flags & (CF_Invisible | CF_NoHarbour))) {
                 int x = stats.xPosLo;
@@ -422,7 +443,7 @@ void InitializeWorld(bool loaded)
         InitializeMinDistFromCoastMap();
         memcpy(g_landCountMap, landCount, sizeof(g_landCountMap));
         free(landCount);
-        for (int i = 0; i < MAJOR_CITY_COUNT; i++) {
+        for (int i = 0; i < MAJOR_CITIES; i++) {
             CityStats& stats = g_cityStats[i];
             if (!(stats.flags & (CF_Invisible | CF_NoHarbour))) {
                 int x = stats.xPosLo;
@@ -442,6 +463,9 @@ void InitializeWorld(bool loaded)
         // The minor places, each on land by the sea and away from the places before it; the nearest place's kind
         // decides what it is.
         int topPirateBases = 1;
+#ifdef PIRATES_DC
+        DcBeginSettlements();
+#endif
         LoadLocationNames();
         for (int i = s_fixedPlaces; i < CITY_COUNT; i++) {
             bool placed;
@@ -583,8 +607,17 @@ void InitializeWorld(bool loaded)
                     if (nearestCity < MAJOR_CITY_COUNT && rand() % 3 != 0) {
                         nation = g_cityStats[nearestCity].nation;
                     } else {
+#ifdef PIRATES_DC
+                        nation = (char)(IsDcEnabled(DC_Venice) ? DcRandomSettlementNation() : rand() % 3 + NAT_English);
+#else
                         nation = (char)(rand() % 3 + NAT_English);
+#endif
                     }
+#ifdef PIRATES_DC
+                    if (IsDcEnabled(DC_Venice)) {
+                        nation = (char)DcSettlementNation(nation);
+                    }
+#endif
                     g_cities[i].sophistication = 50;
                     stats.nation = nation;
                     stats.wealthLevel = 100;
@@ -675,7 +708,12 @@ void InitializeWorld(bool loaded)
         g_flagModelClones[nation]->m_pParent = g_spInterfaceRoot;
     }
     // The ship models' crew, gunports and cannon are shown by the sea battle as it needs them.
+#ifdef PIRATES_DC
+    // With the Carrack's (the 2004 patch left it out of this loop).
+    for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + DcShipKindCount(); model++) {
+#else
     for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + SHIP_KINDS; model++) {
+#endif
         ShowNumberedNodes(model->GetRoot(), "D_Crew_", s_crewNodes, -1, -1);
         ShowNumberedNodes(model->GetRoot(), "gunport_p_", s_gunportNodes, -1, -1);
         ShowNumberedNodes(model->GetRoot(), "gunport_s_", s_gunportNodes, -1, -1);

@@ -97,7 +97,7 @@ void ShowRetirementScreen()
     ComputeChampionRecord(&record);
 
     g_marriageCityIndex = -1;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         if (g_cityStats[city].flags & CF_MarriedDaughter) {
             g_marriageCityIndex = city;
             break;

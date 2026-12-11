@@ -45,6 +45,9 @@
 #include "terrain/FLandscape.h"
 #include "terrain/FLandscapeCells.h"
 #include "ui/FxDragAndDrop.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 Mutex g_sceneModelMutex;
 NiTArray<SceneModel*> g_sceneModels;
@@ -247,7 +250,11 @@ __declspec(noinline) void PlayTextKeyEffect(char* args, NiAVObject* root) {
         if (g_sinkingShipType < 0) {
             size = 40;
         } else {
+#ifdef PIRATES_DC
+            size = g_shipExplosionSizes[DcSharedShipKind(g_sinkingShipType)];  // Carrack: the treasure galleon's
+#else
             size = g_shipExplosionSizes[g_sinkingShipType % SHIP_KINDS];
+#endif
         }
         PlaySoundAtObject("SHIP_EXPLODE", root);
     }
@@ -661,6 +668,10 @@ void SceneModel::ApplyLoadFlags() {
         nation = "ind";
     } else if (m_flags & SMF_FLAG_MISSION) {
         nation = "mis";
+#ifdef PIRATES_DC
+    } else if (m_flags & SMF_FLAG_VENICE) {
+        nation = "ven";
+#endif
     } else {
         goto flagDone;
     }

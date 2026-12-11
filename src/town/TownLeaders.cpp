@@ -1,4 +1,7 @@
 #include "town/TownLeaders.h"
+#include "dc/DcVenice.h"
+#include "dc/DcWorld.h"
+#include "dc/DcMissions.h"
 
 #include <stdlib.h>
 
@@ -113,13 +116,60 @@ static __forceinline void PlayLeaderMusic(int track)
 
 // The nearest colony of each colonial nation within reach that has a port, each listed with the line for its nation
 // (evenLine for Spain and France, oddLine for England and Holland). Returns how many went into cities.
+// Bermuda is farther than the reach from every town: its captain looks as far as 260 (2004 'bermuda').
+#ifdef PIRATES_DC
+#define LEADER_COLONY_REACH(city) ((city) == DC_BERMUDA && DcHasBermuda() ? 260 : s_leaderColonyReach)
+#else
+#define LEADER_COLONY_REACH(city) s_leaderColonyReach
+#endif
 static __forceinline int ListNearbyColonies(int cityIndex, int* cities, const char* evenLine, const char* oddLine)
 {
     int count = 0;
+#ifdef PIRATES_DC
+    // Director's Cut: Venice joins the crowns and the town's own owner is left out; with five candidates the one
+    // whose town is farthest is dropped (four choices fit the box).
+    if (IsDcEnabled(DC_Venice)) {
+        int candidates[5];
+        int distances[5];
+        int found = 0;
+        static const int nations[5] = { NAT_Spanish, NAT_English, NAT_French, NAT_Dutch, NAT_Venice };
+        for (int k = 0; k < 5; ++k) {
+            if (nations[k] == g_cityStats[cityIndex].nation) {
+                continue;
+            }
+            int city = GetClosestCity(g_cityStats[cityIndex].xPosLo, g_cityStats[cityIndex].yPosLo, 1 << nations[k],
+                                      ANY_DISTANCE, s_leaderUnreachableCityFlags);
+            if (city != -1 && GetRoughDistanceBetweenCities(city, cityIndex) < LEADER_COLONY_REACH(cityIndex) &&
+                (g_cityStats[city].flags & CF_HasPort)) {
+                candidates[found] = city;
+                distances[found] = GetRoughDistanceBetweenCities(city, cityIndex);
+                found++;
+            }
+        }
+        int drop = -1;
+        if (found > s_leaderColonyChoices) {
+            drop = 0;
+            for (int k = 1; k < found; ++k) {
+                if (distances[k] > distances[drop]) {
+                    drop = k;
+                }
+            }
+        }
+        for (int k = 0; k < found; ++k) {
+            if (k == drop) {
+                continue;
+            }
+            int city = candidates[k];
+            cities[count++] = city;
+            g_textFormatter.AppendText(g_cityStats[city].nation & 1 ? oddLine : evenLine, g_cityNames[city]);
+        }
+        return count;
+    }
+#endif
     for (int nation = 0; nation < s_leaderColonyChoices; ++nation) {
         int city = GetClosestCity(g_cityStats[cityIndex].xPosLo, g_cityStats[cityIndex].yPosLo, 1 << nation,
                                   ANY_DISTANCE, s_leaderUnreachableCityFlags);
-        if (city != -1 && GetRoughDistanceBetweenCities(city, cityIndex) < s_leaderColonyReach &&
+        if (city != -1 && GetRoughDistanceBetweenCities(city, cityIndex) < LEADER_COLONY_REACH(cityIndex) &&
             (g_cityStats[city].flags & CF_HasPort)) {
             cities[count++] = city;
             if (nation & 1) {
@@ -155,12 +205,25 @@ void SpeakToPirateCaptain(int cityIndex)
     g_bMusic2Playing = 0;
     int captain = -1;
     for (int pirate = 1; pirate < TOP_PIRATE_COUNT; ++pirate) {
-        if (g_topPirates[pirate].goldPlundered != 0 && g_topPirates[pirate].baseCity == cityIndex) {
+        if (g_topPirates[pirate].goldPlundered != 0 && g_topPirates[pirate].baseCity == cityIndex
+#ifdef PIRATES_DC
+            && !DcTopPirateAway(pirate)  // Director's Cut: a pirate out raiding or roaming is not at home
+#endif
+            ) {
             captain = pirate;
         }
     }
     BeginPirateCaptainScene(cityIndex, captain - 1);
     if (captain == -1) {
+#ifdef PIRATES_DC
+        // Director's Cut: the captain of a large Pirate town grants marques and ranks like a governor.
+        if (DcLeaderGrants(cityIndex)) {
+            PirateCaptainSays();
+        } else if (g_cityStats[cityIndex].flags & CF_Cooldown && DcLeaderErrand(cityIndex) != -1) {
+            // A diplomatic errand where the captain has nothing new.
+            DcLeaderErrandAnswer(g_missions[g_cities[cityIndex].escortOrAttackMission].ship, PirateCaptainSays());
+        } else
+#endif
         if (g_cityStats[cityIndex].flags & CF_Cooldown) {
             g_textFormatter.SetText("'Since you were last here the men have set out to sea seeking plunder. They should "
                               "return in a few months.'\n");
@@ -187,8 +250,14 @@ void SpeakToPirateCaptain(int cityIndex)
                 g_textFormatter.AppendText(" The time is not right, captain.\n");
                 int choice = PirateCaptainSays();
                 if (choice != MBR_CANCELLED && choice < count) {
-                    int mission = SpawnDeliveryMission(cityIndex, cities[choice], ST_Sloop,
-                                                       (eNation)g_cityStats[cityIndex].nation, MT_PiratesAttackTown);
+#ifdef PIRATES_DC
+                    // Director's Cut: the target's own crown hunts the raiders, not the pirates themselves.
+                    eNation hunters = IsDcEnabled(DC_FamousPirates) ? (eNation)g_cityStats[cities[choice]].nation
+                                                                    : (eNation)g_cityStats[cityIndex].nation;
+#else
+                    eNation hunters = (eNation)g_cityStats[cityIndex].nation;
+#endif
+                    int mission = SpawnDeliveryMission(cityIndex, cities[choice], ST_Sloop, hunters, MT_PiratesAttackTown);
                     g_cities[cityIndex].escortOrAttackMission = mission;
                     g_textFormatter.SetText("Very well, plunder awaits!\n");
                     ShowPirateCaptainBox();
@@ -228,7 +297,7 @@ void SpeakToMayor(int cityIndex)
         char nation = g_cityStats[cityIndex].nation;
         int governorCity = -1;
         int bestScore = s_mayorGovernorScoreLimit;
-        for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+        for (int city = 0; city < MAJOR_CITIES; ++city) {
             if (g_cityStats[city].nation == nation && !(g_cityStats[city].flags & (CF_Invisible | CF_NoHarbour))) {
                 int score = (GetRoughDistanceBetweenCities(city, cityIndex) + 3) * (g_cityStats[city].wealthLevel + 30);
                 if (score < bestScore) {
@@ -247,6 +316,11 @@ void SpeakToMayor(int cityIndex)
             g_leaderSceneAnimation = LEADER_ANIM_MAYOR_BRAG;
             ShowLeaderBox(g_hudWidth / 12, g_hudHeight / 24);
             int enemy;
+#ifdef PIRATES_DC
+            if (DcAllNations()) {
+                enemy = DcPickEnemy(g_cityStats[cityIndex].nation, 9);
+            } else
+#endif
             do {
                 enemy = rand() % (NAT_Pirate + 1);
             } while (g_warPeace[enemy * 8 + g_cityStats[cityIndex].nation] != WP_War);
@@ -260,6 +334,29 @@ void SpeakToMayor(int cityIndex)
             EndLeaderScene();
             return;
         }
+#ifdef PIRATES_DC
+        // Director's Cut: with an Indian village near, the mayor may want it bombarded and settled instead.
+        if (DcMayorMayOfferBombard(cityIndex)) {
+            g_textFormatter.SetText("'The Indians of the nearby villages contest our claim to this land. Our ship stands "
+                              "ready to bombard their village and settle it ourselves.'\n");
+            int villages[s_leaderColonyChoices];
+            int count = DcListBombardTargets(cityIndex, villages, s_leaderColonyChoices, false, " Bombard @CITYNAME.\n");
+            if (count != 0) {
+                g_textFormatter.AppendText(" Leave the Indians in peace.\n");
+                WordWrap(48, 0);
+                g_leaderSceneAnimation = LEADER_ANIM_MAYOR_BRAG;
+                int choice = ShowLeaderBox(g_hudWidth / 12, g_hudHeight / 24);
+                if (choice != MBR_CANCELLED && choice < count) {
+                    g_cities[cityIndex].escortOrAttackMission = DcLaunchBombard(cityIndex, villages[choice], false);
+                    g_textFormatter.SetText("We will send them at once, @PCNAME.\n", g_playerName);
+                    ShowLeaderBox(g_hudWidth / 12, g_hudHeight / 24);
+                }
+                ReleaseSound2D(&g_governorSpeech);
+                EndLeaderScene();
+                return;
+            }
+        }
+#endif
         g_textFormatter.SetText("Our farmers have developed a disease-resistant variety of sugar cane, which we gladly share "
                           "with our fellow colonists.\n");
         int cities[s_leaderColonyChoices];
@@ -295,7 +392,8 @@ void SpeakToMayor(int cityIndex)
 // The abbot's "nothing new" box, for the visits the original ended with no box at all.
 static void ShowAbbotNothingNew()
 {
-    g_textFormatter.SetText("'Back so soon? Not much has happened since your last visit.'");
+    g_textFormatter.SetText("'Peace be with you, my son. The brothers have no tasks for you at the moment, "
+                            "but the Lord's work never ends.'");
     WordWrap(32, 0);
     g_leaderSceneAnimation = LEADER_ANIM_TRADER_GENERIC;
     PlayLeaderMusic(S2D_Carib_Monk_GenFidget);
@@ -308,6 +406,22 @@ void SpeakToAbbot(int cityIndex)
     BeginLeaderScene(cityIndex, false);
     g_bMusicPlaying = 0;
     g_bMusic2Playing = 0;
+#ifdef PIRATES_DC
+    // Director's Cut: the abbot of a large Jesuit town grants marques and ranks like a governor.
+    if (DcLeaderGrants(cityIndex)) {
+        WordWrap(32, 0);
+        g_leaderSceneAnimation = LEADER_ANIM_TRADER_GENERIC;
+        PlayLeaderMusic(S2D_Carib_Monk_GenFidget);
+        ShowLeaderBox(g_hudWidth / 12, g_hudHeight / 12);
+    } else if (g_cityStats[cityIndex].flags & CF_Cooldown && DcLeaderErrand(cityIndex) != -1) {
+        // A diplomatic errand where the abbot has nothing new (the errand's ship is the town's mission ship).
+        WordWrap(48, 0);
+        g_leaderSceneAnimation = LEADER_ANIM_TRADER_GENERIC;
+        PlayLeaderMusic(S2D_Carib_Monk_GenFidget);
+        DcLeaderErrandAnswer(g_missions[g_cities[cityIndex].escortOrAttackMission].ship,
+                             ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16));
+    } else
+#endif
     if (g_cityStats[cityIndex].flags & CF_Cooldown) {
         g_textFormatter.SetText("'Back so soon? Not much has happened since your last visit.'");
         WordWrap(32, 0);
@@ -433,6 +547,46 @@ void SpeakToIndianChief(int cityIndex)
     g_leaderSceneAnimation = LEADER_ANIM_TRADER_IDLE;
     g_bMusicPlaying = 0;
     g_bMusic2Playing = 0;
+#ifdef PIRATES_DC
+    // Director's Cut: a plague nearby that no medicine man is on his way to - the chief asks for an escort.
+    int plague = DcPlagueNearVillage(cityIndex);
+    if (plague != -1 && g_cities[cityIndex].escortOrAttackMission == 0) {
+        DeliveryMission& d = g_deliveryMissions[plague];
+        int town = d.targetCity;
+        g_textFormatter.SetText("'A strange sickness has struck the @NATIONALITY city of @CITYNAME. Our medicine man knows "
+                                "this illness and can cure it, but the journey is dangerous. Will you protect his "
+                                "canoe?'\n",
+                                g_cityStats[town].nation, g_cityNames[town]);
+        g_textFormatter.AppendText(" I will escort him to @CITYNAME.\n", g_cityNames[town]);
+        g_textFormatter.AppendText(" I cannot help you now, chief.\n");
+        WordWrap(48, 0);
+        int choice = ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16);
+        bool escorted = choice == 0;
+        int medicineMission = DcSendMedicineManFrom(cityIndex, d, escorted);
+        if (medicineMission > 0) {
+            g_cities[cityIndex].escortOrAttackMission = medicineMission;  // (none spawned: the slot stays free)
+        }
+        if (escorted) {
+            g_textFormatter.SetText("'The spirits watch over you, @PCNAME.'\n", g_playerName);
+        } else {
+            g_textFormatter.SetText("'Then he must travel alone. May the spirits protect him from the dangers at sea.'\n");
+        }
+        ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16);
+        EndLeaderScene();
+        StopLeaderMusic();
+        return;
+    }
+    // The chief of a large Indian town grants marques and ranks like a governor.
+    if (DcLeaderGrants(cityIndex)) {
+        WordWrap(32, 0);
+        StopLeaderMusic();
+        ShowLeaderBox(g_hudWidth / 12, g_hudHeight / 12);
+        DcGiveLeaderLostCity(cityIndex);
+        EndLeaderScene();
+        StopLeaderMusic();
+        return;
+    }
+#endif
     if (g_cities[cityIndex].escortOrAttackMission == 0 && !(g_cityStats[cityIndex].flags & CF_Cooldown)) {
 #ifdef PIRATES_MODERN
         if (g_bIndianRelations) {
@@ -460,6 +614,31 @@ void SpeakToIndianChief(int cityIndex)
         }
 #endif
         g_cityStats[cityIndex].flags = (eCityFlags)(g_cityStats[cityIndex].flags | CF_Cooldown);
+#ifdef PIRATES_DC
+        // Director's Cut: when the Indians hold a major port, the chief may send a war party against a settlement.
+        if (DcChiefMayOfferRaid(cityIndex)) {
+            g_textFormatter.SetText("'The settlers take more of our land every season. Our brothers in the great city will "
+                              "send a war party across the sea to drive them out.'\n");
+            int settlements[s_leaderColonyChoices];
+            int count = DcListBombardTargets(cityIndex, settlements, s_leaderColonyChoices, true,
+                                             " Drive the settlers from @CITYNAME.\n");
+            if (count != 0) {
+                g_textFormatter.AppendText(" The time is not yet right, chief.\n");
+                WordWrap(48, 0);
+                PlayLeaderMusic(S2D_Carib_Chief_WeRaid);
+                g_leaderSceneAnimation = LEADER_ANIM_CHIEF_MAD;
+                int choice = ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16);
+                if (choice != MBR_CANCELLED && choice < count) {
+                    g_cities[cityIndex].escortOrAttackMission = DcLaunchBombard(cityIndex, settlements[choice], true);
+                    g_textFormatter.SetText("We will crush the weaklings, @PCNAME.\n", g_playerName);
+                    ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16);
+                }
+                EndLeaderScene();
+                StopLeaderMusic();
+                return;
+            }
+        }
+#endif
         g_textFormatter.SetText("Our warriors grow tired of the presence of the European colonists. Our war canoe is "
                           "prepared.");
         g_textFormatter.AppendText("Which city is weak and ripe for destruction?\n");
@@ -480,6 +659,18 @@ void SpeakToIndianChief(int cityIndex)
             }
         }
     } else {
+#ifdef PIRATES_DC
+        // Director's Cut: a diplomatic errand where the chief has nothing new.
+        int errand = DcLeaderErrand(cityIndex);
+        if (errand != -1) {
+            WordWrap(48, 0);
+            StopLeaderMusic();
+            DcLeaderErrandAnswer(errand, ShowLeaderBox(g_hudWidth / 16, g_hudHeight / 16));
+            EndLeaderScene();
+            StopLeaderMusic();
+            return;
+        }
+#endif
         g_textFormatter.SetText("'Your face looks very familiar. Our war canoe is presently under repair.'");
         WordWrap(32, 0);
         StopLeaderMusic();
@@ -610,6 +801,9 @@ int ReceiveGiftFromDaughter(int cityIndex, int scoreLevel)
             AddLogEvent(LE_PlayerGotItem, item, level, 0);
             g_topPirates[0].uniqueItems++;
             g_player.specialItems[item] = level + 1;
+#ifdef PIRATES_DC
+            DcArtifactFavor(item);
+#endif
             g_textFormatter.SetText("Please come back soon, I look forward to hearing more of your daring adventures.\n");
             PlayTownSceneAnimation(DAUGHTER_ANIM_FAREWELL);
             WordWrap(48, 0);
@@ -635,7 +829,7 @@ int ReceiveGiftFromDaughter(int cityIndex, int scoreLevel)
             } else {
                 int city;
                 do {
-                    city = rand() % MAJOR_CITY_COUNT;
+                    city = rand() % MAJOR_CITIES;
                 } while (city == cityIndex || (g_cityStats[city].flags & s_leaderUnreachableCityFlags) ||
                          GetRoughDistanceBetweenCities(city, cityIndex) > s_leaderColonyReach);
                 if (g_player.favorWithNations[g_cityStats[city].nation] < s_priceOnHeadFavorBelow) {

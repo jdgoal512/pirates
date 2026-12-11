@@ -568,7 +568,7 @@ void PlayIntroTavern()
                 int city;
                 do {
                     do {
-                        city = rand() % MAJOR_CITY_COUNT;
+                        city = rand() % MAJOR_CITIES;
                     } while (g_cityStats[city].nation != nation);
                 } while ((g_cityStats[city].populationLevel < s_introCityMinPopulation ||
                           g_cityStats[city].wealthLevel < s_introCityMinWealth) &&

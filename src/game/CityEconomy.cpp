@@ -295,7 +295,7 @@ void UpdateAllCityAveragesAndGoodStatsAndReduceAnger(int mode) {
     g_avgMajorCitySophistication = 0;
     g_avgMajorCityGarrisonLevel = 0;
     int wealthSum = 0;
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         const CityStats& stats = g_cityStats[i];
         City& c = g_cities[i];
         if (!(stats.flags & CF_Invisible)) {
@@ -318,7 +318,7 @@ void UpdateAllCityAveragesAndGoodStatsAndReduceAnger(int mode) {
     g_avgMajorCitySophistication /= cityCount;
     g_avgMajorCityGarrisonLevel /= cityCount;
 
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         CityStats& stats = g_cityStats[i];
         City& c = g_cities[i];
         if (stats.flags & CF_Invisible) {
@@ -394,7 +394,7 @@ void UpdateAllCityAveragesAndGoodStatsAndReduceAnger(int mode) {
     for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
         totalWealth += g_cityStats[i].wealthLevel;
     }
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         CityStats& stats = g_cityStats[i];
         if (stats.flags & CF_Invisible) {
             continue;

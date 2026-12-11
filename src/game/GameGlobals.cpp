@@ -108,7 +108,11 @@ int g_treasureShipCities[13] = {
     14, 14, 45, 45, -1,
 };
 enum eDuelingSkill g_enemySpecialMove = static_cast<eDuelingSkill>(-1);
+#ifdef PIRATES_DC
+ShipType g_shipTypes[DC_SHIP_TYPE_SLOTS] = {
+#else
 ShipType g_shipTypes[SHIP_TYPE_COUNT] = {
+#endif
     {3, 2, 0, 50, 8, 20, -128, 144, 640, 623, 0, 8, 270, 100, 100, 100, 100},
     {4, 4, 2, 75, 12, 40, -128, 230, 750, 809, 0, 43, 320, 100, 100, 100, 100},
     {6, 5, 1, 125, 20, 60, -128, 300, 965, 1060, 0, 36, 419, 100, 100, 100, 100},
@@ -136,6 +140,10 @@ ShipType g_shipTypes[SHIP_TYPE_COUNT] = {
     {8, 8, 1, 300, 48, 100, -128, 320, 1300, 1700, 0, -19, 573, 100, 100, 100, 100},
     {8, 8, 1, 250, 40, 100, -128, 500, 1600, 2220, 0, 6, 796, 100, 100, 100, 100},
     {8, 12, 0, 200, 40, 140, -128, 580, 1580, 2230, 0, 29, 700, 100, 100, 100, 100},
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack (2004: the 28th row of the moved table; extents from carrack.nif).
+    {6, 4, 0, 140, 32, 125, -128, 450, 1493, 1818, 0, 29, 678, 100, 100, 100, 100},
+#endif
 };
 CityStats g_defaultCityStats[CITY_COUNT] = {
     {421, 117, static_cast<eCityFlags>(6), 1, 12, 6, 0, 2, 80, static_cast<eCityType>(0), 273},
@@ -521,7 +529,11 @@ int g_cameraDistance;
 // Speed (x100) by the angle between heading and the wind's source, one row per hull family (eShipType % 9), read by
 // GetPointOfSailSpeed. Column i is centred on 22.5 * i - 11.25 degrees: 0 is into the wind, 180 dead downwind.
 // The angle is an absolute value, so only columns 0..9 are read; 10..15 mirror the other tack and are never used.
+#ifdef PIRATES_DC
+signed char g_pointsOfSail[DC_SHIP_KIND_SLOTS][16] = {
+#else
 signed char g_pointsOfSail[9][16] = {
+#endif
     //  -11  11  34  56  79 101 124 146 169 191 | 214 236 259 281 304 326
     {   -1,  2,  4,  5,  7,  8,  7,  6,  4,  6,    7,  8,  7,  5,  4,  2 },  // war canoe, pinnace, mail runner
     {   -1, -1,  3,  4,  6,  7,  7,  6,  5,  6,    7,  7,  6,  4,  3, -1 },  // sloop, sloop of war, royal sloop
@@ -532,6 +544,10 @@ signed char g_pointsOfSail[9][16] = {
     {   -1, -1,  2,  3,  5,  6,  7,  7,  7,  7,    7,  7,  5,  3,  2, -1 },  // frigate, large frigate, ship of the line
     {   -1, -1,  1,  2,  4,  5,  6,  6,  6,  6,    6,  5,  4,  2,  1, -1 },  // fast galleon, war galleon, flag galleon
     {   -2, -1, -1,  2,  3,  4,  5,  6,  6,  6,    5,  4,  3,  2, -1, -1 },  // trade galleon, royal galleon, treasure galleon
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack (2004: the 10th row of the moved table): top 8, forward from 45 degrees off the wind.
+    {   -1, -1,  2,  4,  6,  7,  8,  8,  8,  8,    8,  7,  6,  4,  2, -1 },  // carrack
+#endif
 };
 int g_unusedSavedValue;
 int g_inputLogTimerCounter;
@@ -683,7 +699,11 @@ char g_bDrawingBattleMap;
 Sound3D* g_reefSound;
 SceneModel* g_fortCornerModel;
 SceneModel* g_cityFlagModel;
+#ifdef PIRATES_DC
+SceneModel* g_cityModels[NATION_SLOTS][CITY_MODEL_COUNT];  // Director's Cut: large Indian towns (5) and Venice (7)
+#else
 SceneModel* g_cityModels[NAT_Pirate + 1][CITY_MODEL_COUNT];
+#endif
 int g_cityWealthModelTimes[4] = {66, 66, 34};
 int g_townSizeStep;
 char g_mapCellDebugText[12];

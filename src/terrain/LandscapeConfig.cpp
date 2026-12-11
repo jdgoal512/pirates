@@ -919,7 +919,7 @@ void LandscapeManager::PrepareTerrains(bool atFlagship)
     }
 #endif
     DeleteFlatSpots();
-    for (int i = MAJOR_CITY_COUNT; i < CITY_COUNT; i++) {
+    for (int i = MAJOR_CITIES; i < CITY_COUNT; i++) {
         LandscapeFlatSpot* spot = new LandscapeFlatSpot();
         spot->x = (float)(g_cityStats[i].xPosLo * s_landscapeMapCellSize);
         spot->y = (float)(g_cityStats[i].yPosLo * s_landscapeMapCellSize);

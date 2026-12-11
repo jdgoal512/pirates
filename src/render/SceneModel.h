@@ -118,6 +118,9 @@ enum eSceneModelFlags {
     SMF_LOAD_ANIMATIONS = 0x10000,    // a .kfm model loads every animation with the model (and drops the .kfm)
     SMF_COPY_GEOMETRY = 0x20000,      // clones get their own geometry data (CopyGeometryData)
     SMF_NO_SORTER = 0x40000,          // the geometry is drawn unsorted (SetNoSorterAll) once the background load is in
+#ifdef PIRATES_DC
+    SMF_FLAG_VENICE = 0x80000,        // Director's Cut: SetShipNation("ven")
+#endif
     SMF_CLONED_FLAGS = SMF_UPDATE_CULLED | SMF_COPY_GEOMETRY,
 };
 
@@ -455,9 +458,17 @@ extern const char* g_object3dRemarkGroup;
 extern char g_endOfStaticData;
 
 // A ship type's model is g_shipTypeModels[type % 9]; each villain ship's model is a clone of it.
+#ifdef PIRATES_DC
+extern SceneModel g_shipTypeModels[DC_SHIP_KIND_SLOTS];  // Director's Cut: [DC_CARRACK_KIND] carrack.kfm
+#else
 extern SceneModel g_shipTypeModels[9];
+#endif
 // One per ship upgrade (bit of eShipUpgrades).
+#ifdef PIRATES_DC
+extern SceneModel g_upgradeIconModels[9];
+#else
 extern SceneModel g_upgradeIconModels[8];
+#endif
 
 bool OutputObject3DRemarksF(int level, const char* format, ...);
 // Unloads (static ones) or deletes every model, when the engine shuts down.

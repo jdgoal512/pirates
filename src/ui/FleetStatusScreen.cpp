@@ -24,10 +24,17 @@
 #include "render/SceneModel.h"
 #include "ui/FxWidgets.h"
 #include "ui/MessageBox.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 static const int s_fleetShipIconCount = SHIP_KINDS;  // a ship type's icon is [type % SHIP_KINDS], as its model
 static const int s_fleetSpecialistCount = 8;
+#ifdef PIRATES_DC
+static const int s_fleetUpgradeCount = 9;  // Director's Cut: with the Boarding Platform (bit 8)
+#else
 static const int s_fleetUpgradeCount = 8;
+#endif
 static const int s_fleetRowHeight = 40;
 static const int s_fleetTextX = 108;
 static const int s_fleetIconX = 44;
@@ -192,7 +199,12 @@ void ShowFleetScreen(bool editable)
                          MENU_BAR_COLOUR, MENU_BAR_FLAGS);
                 colour = MENU_GOLD_COLOUR;
             }
+#ifdef PIRATES_DC
+            // The Carrack has the treasure galleon's icon (2004: helper C8).
+            DrawSceneModelScaled(shipIcons[DcSharedShipKind(g_ships[ship].type)], s_fleetIconX, y - 20, 40.0f);
+#else
             DrawSceneModelScaled(shipIcons[g_ships[ship].type % s_fleetShipIconCount], s_fleetIconX, y - 20, 40.0f);
+#endif
             if (ship == 0) {
                 g_textFormatter.SetText("Your flagship...");
                 g_hudTextSize = 50;

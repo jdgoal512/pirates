@@ -1,4 +1,5 @@
 #include "scene/PirateCaptainEncounter.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -114,8 +115,16 @@ void BeginPirateCaptainScene(int cityIndex, int captain)
     if (captain < 0) {
         captain = PIRATE_CAPTAIN_FIRST_MATE;
     }
-    g_spPirateCaptain = new SceneModel(s_pirateCaptainModels[captain], 0, g_spCutsceneRoot, 0, 0, 0, 0, HUD_WHITE, 0, 0,
-                                       0, 0);
+    const char* captainModel = s_pirateCaptainModels[captain];
+#ifdef PIRATES_DC
+    // Director's Cut: a large Pirate town (Bermuda, a captured town) is led by the unused pirate captain actor
+    // (Pak9's pirate_haven_captain.kfm) instead of the first mate.
+    if (captain == PIRATE_CAPTAIN_FIRST_MATE && DcIsLargeOwnerTown(cityIndex)
+        && g_cityStats[cityIndex].nation == NAT_Pirate) {
+        captainModel = "pirate_haven_captain.kfm";
+    }
+#endif
+    g_spPirateCaptain = new SceneModel(captainModel, 0, g_spCutsceneRoot, 0, 0, 0, 0, HUD_WHITE, 0, 0, 0, 0);
     s_spPirateCaptainPlayer = LoadCharacterModel(g_spCutsceneRoot, "pc_govm.kfm", 0, 0, 0, 0, HUD_WHITE, 0, 0, 0, 0, 0);
 
     // Dressed for the nation that holds the haven, in his rank with it; for a pirate or native haven as he started.

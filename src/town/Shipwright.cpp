@@ -43,6 +43,9 @@
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
 #endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // The yard's models, made by Open and released by Close.
 enum {
@@ -85,7 +88,11 @@ static const int s_shipwrightScreenId = SCREEN_WORLD_GLOW | SCREEN_DRAW_SKY | SC
 static const int s_shipwrightTimeOfDay = 750;  // hhmm
 static const int s_shipwrightSlotWidth = 800;
 static const int s_shipwrightTypeCount = sizeof(g_shipTypes) / sizeof(g_shipTypes[0]);
+#ifdef PIRATES_DC
+static const int s_shipwrightUpgradeCount = 9;  // Director's Cut: with the Boarding Platform (bit 8)
+#else
 static const int s_shipwrightUpgradeCount = 8;  // the bits of eShipUpgrades
+#endif
 
 // The ship models' flag animations (the hulls' .kfm: main_flag, aft_flag).
 static const int s_shipwrightMainFlagAnimation = 9;
@@ -336,7 +343,11 @@ void Shipwright::Open()
         s_shipwrightFleetModels[i] = NULL;
         const Ship& s = g_ships[i];
         if (s.type != ST_None) {
+#ifdef PIRATES_DC
+            s_shipwrightFleetModels[i] = g_shipTypeModels[DcShipKind(s.type)].Clone(false);  // 2004: helper C9
+#else
             s_shipwrightFleetModels[i] = g_shipTypeModels[s.type % SHIP_KINDS].Clone(false);
+#endif
             s_shipwrightFleetModels[i]->SetHullDamage(s.hullDamage);
             s_shipwrightFleetModels[i]->SetSailDamage(s.sailDamage);
             s_shipwrightFleetModels[i]->SetCopperPlating((unsigned char)s.upgrades & SU_CopperPlating);
@@ -457,7 +468,12 @@ void Shipwright::Run()
         g_bHudDepthReversed = false;
 
         // The ship: her type, her name, her damage.
+#ifdef PIRATES_DC
+        // The original takes the type % 27; with the Carrack % 28 (2004: fixes_b, 0x4D6893).
+        int type = g_ships[s_shipwrightShip].type % DcShipTypeCount();
+#else
         int type = g_ships[s_shipwrightShip].type % s_shipwrightTypeCount;
+#endif
         g_textFormatter.SetText("@SHIPTYPE (@NUM tons)", type, g_shipTypes[type].maxCargo);
         DrawHudText(NULL, g_strBuffer, ShipwrightLeft() + 32, ShipwrightTop() + 22, 65, s_shipwrightTextColour,
                     HUD_ALIGN_LEFT, -1, 0);
@@ -1027,7 +1043,12 @@ int GetShipUpgradeCost(int cityIndex, int shipIndex)
 String GetShipwrightButtonModel(int button, int upgrade)
 {
     if (IsShipwrightShipButton(button)) {
+#ifdef PIRATES_DC
+        // The Carrack has the treasure galleon's button (2004: helper C8).
+        return GetShipButtonModel(DcSharedShipKind(g_ships[button - SHIPWRIGHT_BUTTON_SHIP].type));
+#else
         return GetShipButtonModel(g_ships[button - SHIPWRIGHT_BUTTON_SHIP].type % SHIP_KINDS);
+#endif
     }
     switch (button) {
     case SA_Repair:
@@ -1215,7 +1236,11 @@ void DrawShipwrightScene()
             SceneModel* drawn = s_shipwrightFleetModels[i]->Draw(
                 x + (g_shipTypes[g_ships[i].type].size - 8) * 3, size * 180 + 500, 0,
                 MakeEulerRotation(0.0f, HeadingToRadians(roll / 6), HeadingToRadians(roll)),
+#ifdef PIRATES_DC
+                (DcShipTier(g_ships[i].type) + 4) * 20, -1, 0);  // Carrack tier 1
+#else
                 (g_ships[i].type / SHIP_KINDS + 4) * 20, -1, 0);
+#endif
 #ifdef PIRATES_MODERN
             // The flags at exact times: whole ms stepped them above 1000 frames a second.
             drawn->SetAnimationTime(s_shipwrightMainFlagAnimation, g_currentScaledInputLogTimeMs / 2);
@@ -1249,6 +1274,10 @@ String GetUpgradeButtonModel(int upgrade)
         return "button_grapeShot.kfm";
     case SU_FinePowder:
         return "button_fineGrainPowder.kfm";
+#ifdef PIRATES_DC
+    case 1 << DC_UPGRADE_BOARDING_PLATFORM:
+        return "button_boardingplatform.kfm";  // Pak9 (the original fell back to the bronze cannon's)
+#endif
     default:
         return "button_bronzeCannon.kfm";
     }

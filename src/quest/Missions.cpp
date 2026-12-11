@@ -1,4 +1,6 @@
 #include "quest/Missions.h"
+#include "dc/DcWorld.h"
+#include "dc/DcVillains.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -66,12 +68,21 @@ static const int s_missionDuelTextWidth = 48;
 static const int s_missionMessageWidth = 32;
 
 // A Spanish port at random among the major cities (any port after s_missionHomePortTries draws).
+#ifdef PIRATES_DC
+// Director's Cut: a port of the villain's own nation (DC_VillainPools).
+static __forceinline int PickVillainHomePort(int nation = NAT_Spanish)
+#else
 static __forceinline int PickVillainHomePort()
+#endif
 {
     int tries = 0;
     for (;;) {
-        int city = rand() % MAJOR_CITY_COUNT;
+        int city = rand() % MAJOR_CITIES;
+#ifdef PIRATES_DC
+        if (g_cityStats[city].nation != nation && ++tries < s_missionHomePortTries) {
+#else
         if (g_cityStats[city].nation != NAT_Spanish && ++tries < s_missionHomePortTries) {
+#endif
             continue;
         }
         if ((g_cityStats[city].flags & CF_HasPort) && !(g_cityStats[city].flags & CF_Invisible)) {
@@ -117,11 +128,24 @@ int CreateMendozaQuest(int cityIndex)
 {
     int shipIndex;
     int missionIndex = GetClosestCityMission(-1, BMT_VillainRoaming, MT_DefeatMendoza);
+#ifdef PIRATES_DC
+    if (IsDcEnabled(DC_VillainPools)) {
+        missionIndex = DcFindKidnapperMission(cityIndex);  // the one holding this town's daughter, not the first
+    }
+#endif
     if (missionIndex != -1 && g_missions[missionIndex].city == cityIndex) {
         shipIndex = g_missions[missionIndex].ship;
     } else {
+#ifdef PIRATES_DC
+        DcPickKidnapper();  // his identity: one not already sailing
+        shipIndex = CreateVillainShip(PickVillainHomePort(DcVillainHomeNation(V_Mendoza, NAT_Spanish)),
+                                      DcVillainShipType(V_Mendoza, ST_FastGalleon));
+        missionIndex = AddMission(shipIndex, BMT_VillainRoaming, cityIndex, MT_DefeatMendoza);
+        DcVillainSpawned(V_Mendoza, missionIndex);
+#else
         shipIndex = CreateVillainShip(PickVillainHomePort(), ST_FastGalleon);
         missionIndex = AddMission(shipIndex, BMT_VillainRoaming, cityIndex, MT_DefeatMendoza);
+#endif
         int questIndex = AddVillainQuest(VQ_HuntMendoza, shipIndex, missionIndex, V_Mendoza);
         g_missions[missionIndex].villainQuestIndex = questIndex;
         g_villainQuests[questIndex].baseCity = -1;
@@ -133,12 +157,21 @@ int CreateMendozaQuest(int cityIndex)
         g_ships[shipIndex].stock.normal.luxuries = s_mendozaLuxuries;
         RemoveExcessLuxuriesFoodAndCannon(shipIndex);
     }
+#ifdef PIRATES_DC
+    DcFocusVillainMission(missionIndex);  // the dialog's kidnapper
+#endif
     g_textFormatter.SetText("'Oh @RANK @PCNAME, I am so glad you are here. ",
                       (unsigned char)g_player.promotions[g_cityStats[cityIndex].nation], g_playerName);
+#ifdef PIRATES_DC
+    if (!DcAppendVillainIntro(V_Mendoza))
+#endif
     g_textFormatter.AppendText("My daughter has been kidnapped by the evil spaniard: Colonel Mendoza. ");
     const Ship& villainShip = g_ships[shipIndex];
     if (!(villainShip.flags & SF_Docked)) {
         GetShipName(shipIndex);
+#ifdef PIRATES_DC
+        if (!DcAppendVillainTravel(V_Mendoza, villainShip.destinationCity))
+#endif
         g_textFormatter.AppendText("He is said to be traveling to @CITYNAME on the fast galleon '@SHIPNAME'.'\n",
                              g_cityNames[villainShip.destinationCity], g_sTmpShipName);
     } else {
@@ -153,6 +186,9 @@ int CreateMendozaQuest(int cityIndex)
 
 int CreateRaymondoQuest()
 {
+#ifdef PIRATES_DC
+    DcRefreshVillains();  // the living evil foreigner, else the next one
+#endif
     if (g_player.nRelativesFound >= s_missionRelativeCount) {
         return -1;
     }
@@ -161,8 +197,15 @@ int CreateRaymondoQuest()
     if (missionIndex != -1) {
         shipIndex = g_missions[missionIndex].ship;
     } else {
+#ifdef PIRATES_DC
+        shipIndex = CreateVillainShip(PickVillainHomePort(DcVillainHomeNation(V_Raymondo, NAT_Spanish)),
+                                      DcVillainShipType(V_Raymondo, ST_WarGalleon));
+        missionIndex = AddMission(shipIndex, BMT_VillainRoaming, -1, MT_DefeatRaymondo);
+        DcVillainSpawned(V_Raymondo, missionIndex);
+#else
         shipIndex = CreateVillainShip(PickVillainHomePort(), ST_WarGalleon);
         missionIndex = AddMission(shipIndex, BMT_VillainRoaming, -1, MT_DefeatRaymondo);
+#endif
         int questIndex = AddVillainQuest(VQ_HuntRaymondo, shipIndex, missionIndex, V_Raymondo);
         g_missions[missionIndex].villainQuestIndex = questIndex;
         g_villainQuests[questIndex].baseCity = -1;
@@ -176,11 +219,17 @@ int CreateRaymondoQuest()
     }
     g_textFormatter.SetText("I believe you have @ARELATIVE who has been missing for many years. ",
                       g_player.nRelativesFound);
+#ifdef PIRATES_DC
+    if (!DcAppendVillainIntro(V_Raymondo))
+#endif
     g_textFormatter.AppendText("The Evil Spaniard: Baron Raymondo, has information which will be of great value to "
                          "you. ");
     const Ship& villainShip = g_ships[shipIndex];
     if (!(villainShip.flags & SF_Docked)) {
         GetShipName(shipIndex);
+#ifdef PIRATES_DC
+        if (!DcAppendVillainTravel(V_Raymondo, villainShip.destinationCity))
+#endif
         g_textFormatter.AppendText("At the moment he is traveling to @CITYNAME on the fast galleon '@SHIPNAME'.\n",
                              g_cityNames[villainShip.destinationCity], g_sTmpShipName);
     } else {
@@ -269,6 +318,9 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
     const CityStats& targetStats = g_cityStats[target];
     switch (delivery.type) {
         case MT_DeliverMedicineMan:
+#ifdef PIRATES_DC
+            DcSendMedicineMan(delivery);  // Director's Cut: hearing of the illness sends the medicine man
+#endif
             g_textFormatter.AppendText("'I've heard that some people in the @NATIONALITY city of @CITYNAME have come down "
                                  "with a mysterious illness. I understand the indians are quite familiar with these "
                                  "local diseases.'\n",
@@ -284,8 +336,12 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
                 int nation = targetStats.nation;
                 int start = GetClosestCityEx(targetStats.xPosLo, targetStats.yPosLo, 1 << nation,
                                              ANY_DISTANCE, CT_Settlement, CF_Invisible | CF_Inland);
-                LaunchDeliveryShip(delivery, target, start, nation != NAT_Spanish ? ST_Merchantman : ST_TradeGalleon,
-                                   MT_DeliverImmigrants);
+                eShipType shipType = nation != NAT_Spanish ? ST_Merchantman : ST_TradeGalleon;
+#ifdef PIRATES_DC
+                // Director's Cut (2004 'missions' tavern sites): a Pirate, Indian or Jesuit town's own source and ship.
+                DcOwnerSupply(target, &start, &shipType);
+#endif
+                LaunchDeliveryShip(delivery, target, start, shipType, MT_DeliverImmigrants);
             }
             GetShipName(delivery.ship);
             g_textFormatter.AppendText("'I've heard that a large group of immigrants from @NATION is traveling to "
@@ -309,8 +365,12 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
                 int nation = targetStats.nation;
                 int start = GetClosestCityEx(targetStats.xPosLo, targetStats.yPosLo, 1 << nation,
                                              ANY_DISTANCE, CT_Settlement, CF_Invisible | CF_Inland);
-                LaunchDeliveryShip(delivery, target, start, nation != NAT_Spanish ? ST_Frigate : ST_FastGalleon,
-                                   MT_DeliverTroops);
+                eShipType shipType = nation != NAT_Spanish ? ST_Frigate : ST_FastGalleon;
+#ifdef PIRATES_DC
+                // Director's Cut (2004 'missions' tavern sites): a Pirate, Indian or Jesuit town's own source and ship.
+                DcOwnerSupply(target, &start, &shipType);
+#endif
+                LaunchDeliveryShip(delivery, target, start, shipType, MT_DeliverTroops);
             }
             GetShipName(delivery.ship);
             g_textFormatter.AppendText("'I've heard that a fresh battalion of soldiers from @NATION is headed for "
@@ -321,7 +381,12 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
             if (delivery.ship == -1) {
                 int start = GetClosestCityEx(targetStats.xPosLo, targetStats.yPosLo, 1 << targetStats.nation,
                                              ANY_DISTANCE, CT_Settlement, CF_Invisible | CF_Inland);
-                LaunchDeliveryShip(delivery, target, start, ST_Sloop, MT_DeliverNewGovernor);
+                eShipType shipType = ST_Sloop;
+#ifdef PIRATES_DC
+                // Director's Cut (2004 'missions' tavern sites): a Pirate, Indian or Jesuit town's own source and ship.
+                DcOwnerSupply(target, &start, &shipType);
+#endif
+                LaunchDeliveryShip(delivery, target, start, shipType, MT_DeliverNewGovernor);
             }
             g_textFormatter.AppendText("'I've heard they're expecting a new governor in @NATIONALITY city of @CITYNAME. "
                                  "He's the mayor of one of the local settlements I believe.'\n",
@@ -399,6 +464,13 @@ void AppendShipMissionDescription(int missionIndex)
             g_textFormatter.AppendText("Transporting sugar plants");
             return;
         case MT_NationAttacksIndians:
+#ifdef PIRATES_DC
+            if (IsDcEnabled(DC_VillageBombard) && g_missions[missionIndex].ship > 0
+                && g_ships[g_missions[missionIndex].ship].nation == NAT_Indian) {
+                g_textFormatter.AppendText("Indian war party");
+                return;
+            }
+#endif
             g_textFormatter.AppendText("Bombard Indian village");
             return;
         case MT_DefeatRaymondo:
@@ -406,12 +478,20 @@ void AppendShipMissionDescription(int missionIndex)
         case MT_DefeatMontalban: {
             int questIndex = g_missions[missionIndex].villainQuestIndex;
             if (questIndex <= 0) {
+#ifdef PIRATES_DC
+                g_textFormatter.AppendText(IsDcEnabled(DC_VillainPools) ? "Evil Foreigner!" : "Evil Spaniard!");
+#else
                 g_textFormatter.AppendText("Evil Spaniard!");
+#endif
                 return;
             }
             int villain = g_villainQuests[questIndex].villain;
             if (villain >= V_Mendoza) {
+#ifdef PIRATES_DC
+                g_textFormatter.AppendText("@EVILNAME", DcEvilName(villain, missionIndex));  // this mission's own
+#else
                 g_textFormatter.AppendText("@EVILNAME", g_evilNames[villain - V_Mendoza]);
+#endif
             } else if (villain >= V_Chatterly) {
                 g_textFormatter.AppendText("Mr. @CHAR. @NPCNAME", (char)(missionIndex % s_missionCriminalLetters + 'A'),
                                      g_criminalNames[villain - V_Chatterly]);
@@ -646,6 +726,13 @@ void HandleMissionOutcome(int missionIndex, eMissionStatus missionStatus)
                                           "@CITYNAME. The dreaded plague has been averted.\n",
                                           g_cityNames[destination]);
                         AddCityPopulation(destinationStats, s_missionMedicinePopulation);
+#ifdef PIRATES_DC
+                        // Director's Cut: the player escorted the chief's medicine man.
+                        if (IsDcEnabled(DC_WorldEvents) && (missionShip.flags & SF_FollowingPlayer)) {
+                            g_player.favorWithNations[NAT_Indian] += 2;
+                            g_player.favorWithNations[destinationStats.nation] += 2;
+                        }
+#endif
                     } else {
                         g_textFormatter.SetText("The indian medicine man has been lost and soon the plague runs unchecked "
                                           "in @CITYNAME. Many citizens succumb to this dreaded disease.\n",
@@ -831,19 +918,51 @@ void HandleMissionOutcome(int missionIndex, eMissionStatus missionStatus)
                         GiveMapPiece(MQ_MontalbansHideout, destinationStats.xPosLo, destinationStats.yPosLo,
                                      MAP_PIECE_GIVE, true);
                     }
+#ifdef PIRATES_DC
+                    // arg2: which evil foreigner (the log names him)
+                    AddLogEvent(LE_PlayerCapturedVillain, outcomeMission.detailedType, DcVillainLogId(missionIndex), 0);
+#else
                     AddLogEvent(LE_PlayerCapturedVillain, outcomeMission.detailedType, 0, 0);
+#endif
                     g_strBuffer[0] = '\0';
                     break;
                 }
                 case MT_NationAttacksIndians:
                     if (missionStatus == MS_ShipDestroyed || missionStatus == MS_ShipCaptured) {
+#ifdef PIRATES_DC
+                        if (IsDcEnabled(DC_VillageBombard) && missionShip.nation == NAT_Indian) {
+                            g_textFormatter.SetText("The settlers of @CITYNAME have been saved from attack. Your good deed "
+                                              "will not go unrewarded.\n",
+                                              g_cityNames[city]);
+                        } else
+#endif
                         g_textFormatter.SetText("The Indians of @CITYNAME have been saved from attack. Your good deed will "
                                           "not go unrewarded.\n",
                                           g_cityNames[city]);
                         g_cityStats[city].flags =
                             (eCityFlags)(g_cityStats[city].flags | CF_FriendlyToPlayer);
                     }
+#ifdef PIRATES_DC
+                    // Director's Cut: the mission runs both ways (Indians drive settlers out), Venice may settle too,
+                    // and a nation keeps its last town.
+                    if (IsDcEnabled(DC_VillageBombard) && missionStatus == MS_ShipArrived) {
+                        if (DcTownCount(g_cityStats[city].nation) <= 1) {
+                            break;
+                        }
+                        if (missionShip.nation == NAT_Indian) {
+                            g_textFormatter.SetText("The Indians have burned the settlement of @CITYNAME and returned the "
+                                              "land to their people.\n",
+                                              g_cityNames[city]);
+                            g_cityStats[city].type = CT_IndianVillage;
+                            g_cityStats[city].nation = NAT_Indian;
+                            break;
+                        }
+                    }
+                    if (missionStatus == MS_ShipArrived
+                        && (missionShip.nation <= NAT_Dutch || (IsDcEnabled(DC_VillageBombard) && missionShip.nation == 7))) {
+#else
                     if (missionStatus == MS_ShipArrived && missionShip.nation <= NAT_Dutch) {
+#endif
                         g_textFormatter.SetText("The @NATIONALITY have destroyed the village of @CITYNAME and founded a "
                                           "settlement in its place.",
                                           missionShip.nation, g_cityNames[city]);
@@ -859,11 +978,24 @@ void HandleMissionOutcome(int missionIndex, eMissionStatus missionStatus)
                 case MT_NationAttacksTown:
                     if (missionStatus == MS_ShipArrived) {
                         if (destinationStats.garrisonLevel * 2 < g_cityStats[missionShip.startingCity].garrisonLevel &&
-                            g_cities[destination].romanceProgress < RP_Kidnapped) {
+                            g_cities[destination].romanceProgress < RP_Kidnapped
+#ifdef PIRATES_DC
+                            && (!IsDcEnabled(DC_Raids) || DcTownCount(destinationStats.nation) > 1)
+#endif
+                            ) {
                             g_textFormatter.SetText("@NATIONALITY fleet captures the city of @CITYNAME!\n",
                                               missionShip.nation, g_cityNames[destination]);
                             destinationStats.nation = (char)missionShip.nation;
-                            if (destination < MAJOR_CITY_COUNT) {
+                            if (destination < MAJOR_CITIES) {
+#ifdef PIRATES_DC
+                                // Director's Cut: Venice keeps a crown town's type (the original made it a
+                                // settlement); a captured haven, village or mission becomes a Spanish-style town.
+                                if (destinationStats.nation == NAT_Venice && IsDcEnabled(DC_Venice)) {
+                                    if (destinationStats.type > CT_DutchCity) {
+                                        destinationStats.type = CT_SpanishCity;
+                                    }
+                                } else
+#endif
                                 destinationStats.type = (eCityType)destinationStats.nation;
                             }
                             if (g_cities[destination].playerFavor < 0) {
@@ -937,7 +1069,7 @@ void HandleMissionOutcome(int missionIndex, eMissionStatus missionStatus)
             g_cities[city].unusedMission = 0;
         }
     }
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         if (g_cities[i].criminalMission == missionIndex) {
             g_cities[i].criminalMission = -1;
         }

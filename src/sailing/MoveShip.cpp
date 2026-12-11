@@ -1,4 +1,5 @@
 #include "sailing/MoveShip.h"
+#include "dc/DcWorld.h"
 
 #include <mmsystem.h>
 #include <stdlib.h>
@@ -332,6 +333,49 @@ static __forceinline void StepMapFight(Ship& s, int enemy, int fightDistance)
 static double s_turnRateCarry[SHIP_COUNT];
 #endif
 
+#ifdef PIRATES_DC
+// Director's Cut (DC_ShipRoutes): a ship whose route search found nothing. The search only looks within a band
+// around the straight line to the destination, so a route that must first lead away (round Cuba) fails: retry with
+// a wide band. A random port can sit in a land-locked inlet, so a ship leaving it never finds a route: if the ship is
+// not yet in open water, move it to the nearest open-water cell (two cells from land, no reef) within 8 cells and
+// steer on from there. Otherwise *dock asks the caller to put a ship within 12 cells of its destination into port
+// (as it does with persistent ships) instead of deleting it. Returns the direction to sail, or -1.
+static int DcRescueRoute(int shipIndex, int heading, int destX, int destY, int cellX, int cellY, bool* dock)
+{
+    g_dcSearchSlack = 90;
+    int direction = ChooseSailingDirection(heading, shipIndex, destX, destY, cellX, cellY);
+    g_dcSearchSlack = 0;
+    if (direction != -1) {
+        return direction;
+    }
+    Ship& s = g_ships[shipIndex];
+    bool onMap = cellX >= 0 && cellX < MAP_WIDTH && cellY >= 0 && cellY < MAP_HEIGHT;
+    if (onMap && g_distFromLandMap[cellX * MAP_HEIGHT + cellY] < 2) {
+        for (int r = 1; r <= 8; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dy = -r; dy <= r; dy++) {
+                    int nx = cellX + dx;
+                    int ny = cellY + dy;
+                    if (nx < 0 || nx >= MAP_WIDTH || ny < 0 || ny >= MAP_HEIGHT) {
+                        continue;
+                    }
+                    int cell = nx * MAP_HEIGHT + ny;
+                    if (g_distFromLandMap[cell] >= 2 && g_landCountMap[cell] == 0 && !(g_mapFlags[cell] & MF_Reef)) {
+                        s.xPosHi = nx * HI_PER_LO + HI_PER_LO / 2;
+                        s.yPosHi = ny * HI_PER_LO + HI_PER_LO / 2;
+                        return DIR_N;
+                    }
+                }
+            }
+        }
+    }
+    if (abs(cellX - destX) + abs(cellY - destY) <= 12) {
+        *dock = true;
+    }
+    return -1;
+}
+#endif
+
 void MoveShip(int shipIndex)
 {
     Ship& s = g_ships[shipIndex];
@@ -554,7 +598,12 @@ void MoveShip(int shipIndex)
         }
         int wind = CalculateWindSpeed(s.xPosHi, s.yPosHi, 0);
         if (speed >= 0) {
+#ifdef PIRATES_DC
+            // The original reads the low-tier row's handling (type % 9); the Carrack its own row (2004: ROW).
+            int handling = g_shipTypes[g_ships[0].type == ST_Carrack ? ST_Carrack : g_ships[0].type % 9].handling;
+#else
             int handling = g_shipTypes[g_ships[0].type % 9].handling;
+#endif
             speed = (wind * speed / 12 * handling + (14 - handling) * speed) / 14;
         }
     } else if (speed < 200) {
@@ -911,7 +960,7 @@ void MoveShip(int shipIndex)
                     eCityFlags cityFlags;
                     do {
                         do {
-                            city = rand() % MAJOR_CITY_COUNT;
+                            city = rand() % MAJOR_CITIES;
                         } while (g_cityStats[city].nation != NAT_Spanish && ++tries < 1000);
                         cityFlags = g_cityStats[city].flags;
                     } while (!(cityFlags & CF_HasPort) || GetRoughDistanceBetweenCities(city, s.startingCity) > 154
@@ -1086,7 +1135,7 @@ void MoveShip(int shipIndex)
                 watched = 0;
             }
             s.watchedShip = (short)watched;
-            for (int city = 0; city < MAJOR_CITY_COUNT; city++) {
+            for (int city = 0; city < MAJOR_CITIES; city++) {
                 if (g_cityStats[city].flags & (CF_Invisible | CF_NoHarbour)) {
                     continue;
                 }
@@ -1212,7 +1261,14 @@ void MoveShip(int shipIndex)
                     if (s.missionIndex > 0) {
                         HandleMissionOutcome(s.missionIndex, MS_ShipArrived);
                     }
+#ifdef PIRATES_DC
+                    if (IsDcEnabled(DC_FamousPirates) && (s.flags & SF_HasTopPirate)) {
+                        DcTopPirateSack(shipIndex, nearestCity);
+                    }
+                    if (raided.type == CT_Settlement && DcCaptureAllowed(s, nearestCity)) {
+#else
                     if (raided.type == CT_Settlement) {
+#endif
                         raided.nation = (char)s.nation;
                         AddLogEvent(LE_NationCapturedSettlement, s.nation, nearestCity, 0);
                     }
@@ -1257,18 +1313,18 @@ void MoveShip(int shipIndex)
                 // not one of the first MAJOR_CITY_COUNT; then take that port, or with none any major city.
                 int nearest = GetClosestCity(CellOf(g_ships[0].xPosHi), CellOf(g_ships[0].yPosHi), -1, ANY_DISTANCE,
                                              CF_Invisible | CF_NoHarbour | CF_Inland);
-                if (nearest >= MAJOR_CITY_COUNT) {
+                if (nearest >= MAJOR_CITIES) {
                     city = nearest;
                 } else if (nearest < 0) {
-                    city = rand() % MAJOR_CITY_COUNT;
+                    city = rand() % MAJOR_CITIES;
                 } else {
                     do {
-                        city = rand() % MAJOR_CITY_COUNT;
+                        city = rand() % MAJOR_CITIES;
                     } while (city != nearest);
                 }
 #else
                 do {
-                    city = rand() % MAJOR_CITY_COUNT;
+                    city = rand() % MAJOR_CITIES;
                 } while (GetClosestCity(CellOf(g_ships[0].xPosHi), CellOf(g_ships[0].yPosHi), -1, ANY_DISTANCE,
                                         CF_Invisible | CF_NoHarbour | CF_Inland) != city);
 #endif
@@ -1333,6 +1389,17 @@ void MoveShip(int shipIndex)
                 }
             }
             if (prey == -1) {
+#ifdef PIRATES_DC
+                // Director's Cut: the original's pirates are always at war with the four crowns; with the pirates in
+                // the diplomacy a top pirate can find no prey at all, and must not vanish for it: he sails home.
+                if (IsDcEnabled(DC_FamousPirates) && (s.flags & SF_HasTopPirate)) {
+                    s.flags = (eShipFlags)(s.flags | SF_ReturningHome);
+                    s.destinationCity = s.startingCity;
+                    destX = g_cityStats[s.startingCity].xPosLo;
+                    destY = g_cityStats[s.startingCity].yPosLo;
+                    approach = -1;
+                } else
+#endif
                 s.type = ST_None;
             } else {
                 destX = CellOf(g_ships[prey].xPosHi);
@@ -1369,7 +1436,11 @@ void MoveShip(int shipIndex)
                 // A raider at an enemy settlement takes it, unless the governor's daughter has been kidnapped.
                 int nation = s.nation;
                 if (g_warPeace[nation * 8 + g_cityStats[destCity].nation] == WP_War
-                    && g_cities[destCity].romanceProgress < RP_Kidnapped) {
+                    && g_cities[destCity].romanceProgress < RP_Kidnapped
+#ifdef PIRATES_DC
+                    && DcCaptureAllowed(s, destCity)
+#endif
+                    ) {
                     g_cityStats[destCity].nation = (char)s.nation;
                     AddLogEvent(LE_NationCapturedSettlement, nation, destCity, 0);
                     if ((s.flags & SF_InView) && !(g_gameFlags & GF_PassingTime)) {
@@ -1486,8 +1557,16 @@ void MoveShip(int shipIndex)
             if (direction == DIR_E) {
                 s.targetHeading = direction;
             }
+            bool dcDock = false;
             if (s.targetHeading == -1) {
-                if (!(s.flags & SF_Persistent)) {
+#ifdef PIRATES_DC
+                if (IsDcEnabled(DC_ShipRoutes)) {
+                    s.targetHeading = DcRescueRoute(shipIndex, heading, destX, destY, cellX, cellY, &dcDock);
+                }
+            }
+            if (s.targetHeading == -1) {
+#endif
+                if (!(s.flags & SF_Persistent) && !dcDock) {
                     EndShipGroupMission(shipIndex, MS_ShipArrived);
                     return;
                 }

@@ -1,4 +1,5 @@
 #include "scene/CrewModels.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 
@@ -433,6 +434,13 @@ SceneModel* CreateGovernorPropsModel(int cityIndex)
 
 SceneModel* CreateGovernorModel(int cityIndex, int nation, const char* texture)
 {
+#ifdef PIRATES_DC
+    if (nation == NAT_Venice && IsDcEnabled(DC_Venice)) {
+        SceneModel* venetian = DcCreateVenetianGovernor(cityIndex, texture);
+        SimplifyForSlowMachine(venetian->GetRoot());
+        return venetian;
+    }
+#endif
     String path;
     String newTexture;
     String oldTexture;
@@ -476,7 +484,7 @@ SceneModel* CreateMayorModel(int cityIndex, int nation)
 {
     int variant = cityIndex % 3 + 1;
     String texture;
-    texture.Format("mayo_%c%1d.dds", "sefd"[nation], variant);
+    texture.Format("mayo_%c%1d.dds", DcNationLetter("sefd", nation), variant);
     String path;
     SceneModel* mayor;
     switch (nation) {
@@ -511,7 +519,7 @@ SceneModel* CreateShipwrightModel(int cityIndex, int nation)
     SceneModel* shipwright = new SceneModel("shipw_e.kfm", SMF_BACKGROUND, g_spActorRoot, 0, 0, 0, 0,
                                             MODEL_WHITE, 0, 0, 0, 0);
     String texture;
-    texture.Format("shipw_%c.dds", "sefdp"[nation]);
+    texture.Format("shipw_%c.dds", DcNationLetter("sefdp", nation));
     ReplaceTexture(shipwright->GetRoot(), NULL, "shipw_e.dds", texture.m_chars);
     return shipwright;
 }
@@ -554,9 +562,9 @@ SceneModel* CreateBartenderModel(int cityIndex, int nation)
     String texture;
     SceneModel* bartender;
     if (nation != NAT_Pirate) {
-        path.Format(s_crewModelPaths[CREW_MODEL_BARTENDER], "sefdp"[nation]);
+        path.Format(s_crewModelPaths[CREW_MODEL_BARTENDER], DcNationLetter("sefdp", nation));
         bartender = new SceneModel(path.m_chars, 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
-        texture.Format("bartender_%c.dds", "sefdp"[nation]);
+        texture.Format("bartender_%c.dds", DcNationLetter("sefdp", nation));
         ReplaceTexture(bartender->GetRoot(), NULL, "bartender_e.dds", texture.m_chars);
     } else {
         bartender = new SceneModel("bart_p.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
@@ -579,6 +587,15 @@ SceneModel* CreateCrewModel(int nation, int kind, int city)
     if (city != -1) {
         nation = g_cityStats[city].nation;
     }
+#ifdef PIRATES_DC
+    // Director's Cut: Venice skips the clamp (2004 'char_owner'); the scene tables have its letters.
+    bool venice = nation == NAT_Venice && IsDcEnabled(DC_Venice);
+    if (venice) {
+        if (kind == CREW_MODEL_BUTLER) {
+            nation = DC_VENICE_SCENES;
+        }
+    } else
+#endif
 #ifdef PIRATES_BUGFIX
     // The table has no entry for the foreigner and the annoying captain (kinds 8 and 9): no pirate model.
     if (kind < CREW_MODEL_KINDS && g_bCrewModelHasPirateNation[kind]) {
@@ -617,7 +634,7 @@ SceneModel* CreateCrewModel(int nation, int kind, int city)
             path.Format(s_crewModelPaths[CREW_MODEL_FOREIGNER], city % 4 + 1);
         }
     } else {
-        path.Format(s_crewModelPaths[kind], "sefdp"[nation]);
+        path.Format(s_crewModelPaths[kind], DcNationLetter("sefdp", nation));
     }
     SceneModel* person = new SceneModel(path.m_chars, SMF_BACKGROUND, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE,
                                         0, 0, 0, 0);
@@ -625,11 +642,11 @@ SceneModel* CreateCrewModel(int nation, int kind, int city)
     switch (kind) {
     case CREW_MODEL_BARMAID:
     case CREW_MODEL_BARMAID_DUEL:
-        texture.Format("barmaid_%c.dds", "sefdp"[nation]);
+        texture.Format("barmaid_%c.dds", DcNationLetter("sefdp", nation));
         ReplaceTexture(person->GetRoot(), NULL, "barmaid_e.dds", texture.m_chars);
         break;
     case CREW_MODEL_MAYOR:
-        texture.Format("mayo_%c%1d.dds", "sefdp"[nation], city % 3 + 1);
+        texture.Format("mayo_%c%1d.dds", DcNationLetter("sefdp", nation), city % 3 + 1);
         ReplaceTexture(person->GetRoot(), NULL, "governor_french512.dds", texture.m_chars);
         break;
     case CREW_MODEL_MERCHANT:

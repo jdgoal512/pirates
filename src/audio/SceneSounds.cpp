@@ -370,6 +370,9 @@ int GetShipSoundVariant(int shipType) {
     case ST_RoyalGalleon:
     case ST_FlagGalleon:
     case ST_TreasureGalleon:
+#ifdef PIRATES_DC
+    case ST_Carrack:  // Director's Cut: the treasure galleon's sounds (the 2004 patch left the default, 0)
+#endif
         return 8;
     case ST_WarCanoe:
     case ST_Pinnace:

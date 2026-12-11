@@ -182,6 +182,9 @@ enum eShipType
     ST_ShipOfTheLine = 24,
     ST_FlagGalleon = 25,
     ST_TreasureGalleon = 26,
+#ifdef PIRATES_DC
+    ST_Carrack = 27,  // Director's Cut (DC_Carrack): Venice's ship; its own hull (kind 9), tier 1
+#endif
     ST_None = -1,  // a free g_ships slot
 };
 
@@ -220,6 +223,9 @@ enum eNation
     NAT_Pirate = 4,
     NAT_Indian = 5,
     NAT_Jesuit = 6,
+#ifdef PIRATES_DC
+    NAT_Venice = 7,  // Director's Cut: the eighth owner (DC_Venice); the settlements' slot of the per-nation tables
+#endif
     NAT_None = -1,
 };
 
@@ -488,6 +494,9 @@ enum eNationMask
     NM_Pirate = 16,
     NM_Indian = 32,
     NM_Jesuit = 64,
+#ifdef PIRATES_DC
+    NM_Venice = 128,
+#endif
     NM_All = -1,
 };
 
@@ -586,6 +595,15 @@ enum {
     SHIP_TIERS = SHIP_TYPE_COUNT / SHIP_KINDS,  // eShipType / SHIP_KINDS
     CITY_COUNT = 128,
     MAJOR_CITY_COUNT = 44,                      // the cities with fixed data; the rest are placed per game
+#ifdef PIRATES_DC
+    DC_MAJOR_CITY_SLOTS = 45,                   // Director's Cut: room for Bermuda (slot 44) in the per-major tables
+    DC_BERMUDA = 44,
+    // Director's Cut: room for the Carrack (type 27) in the tables by ship type (not saved), and for its hull kind 9
+    // (own model and speed row) in the tables by hull kind it does not share with the treasure galleon.
+    DC_SHIP_TYPE_SLOTS = ST_Carrack + 1,
+    DC_CARRACK_KIND = SHIP_KINDS,
+    DC_SHIP_KIND_SLOTS = DC_CARRACK_KIND + 1,
+#endif
     FIXED_PLACE_COUNT = C_Europe2 + 1,          // eCity's places: the major cities and the three special ones
     NATION_SLOTS = 8,                           // per-nation tables: eNation's seven and the settlements'
     MISSION_COUNT = 64,
@@ -600,6 +618,19 @@ enum {
     TICKS_PER_MONTH = 6000,
     TICKS_PER_YEAR = 12 * TICKS_PER_MONTH,
 };
+
+#ifdef PIRATES_DC
+#define MAJOR_CITY_SLOTS DC_MAJOR_CITY_SLOTS
+#else
+#define MAJOR_CITY_SLOTS MAJOR_CITY_COUNT
+#endif
+#ifdef PIRATES_DC
+// The major towns in this world: 45 with Bermuda (DC_Bermuda, in a career begun with it), else MAJOR_CITY_COUNT.
+int DcMajorCityCount();
+#define MAJOR_CITIES DcMajorCityCount()
+#else
+#define MAJOR_CITIES MAJOR_CITY_COUNT
+#endif
 
 enum eDifficulty
 {
@@ -1049,6 +1080,7 @@ struct CityStats
 };
 #ifndef PIRATES_MODERN
 typedef char _check_size_CityStats[sizeof(CityStats) == 32 ? 1 : -1];
+
 #endif
 // The highest population and garrison levels the original's fields hold.
 enum {

@@ -1,4 +1,5 @@
 #include "render/SceneModelSetup.h"
+#include "dc/DcVenice.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -164,6 +165,10 @@ void SceneModel::SetShipNation(const char* code, bool ownFlag, bool plainSails) 
         m_flags |= SMF_FLAG_INDIAN;
     } else if (_stricmp(code, "mis") == 0) {
         m_flags |= SMF_FLAG_MISSION;
+#ifdef PIRATES_DC
+    } else if (_stricmp(code, "ven") == 0) {
+        m_flags |= SMF_FLAG_VENICE;
+#endif
     } else {
         return;
     }
@@ -297,7 +302,7 @@ void DressPlayerModel(SceneModel* model, eRank rank, eNation nation, int aging) 
     char gloss[256];
     char outfit[256];
     sprintf(head, "Player_head_%s.dds", g_ageSkins[aging]);
-    sprintf(outfit, "PC_%s_%c.dds", g_rankOutfitNames[rank], "SEFD"[nation]);
+    sprintf(outfit, "PC_%s_%c.dds", g_rankOutfitNames[rank], DcNationLetter("SEFD", nation));
     sprintf(gloss, "%s_Gloss.dds", g_rankOutfitNames[rank]);
     ReplaceTexture(model->m_pRoot, "PC_rank:1", "", head);
     NiTexturingProperty* property = static_cast<NiTexturingProperty*>(

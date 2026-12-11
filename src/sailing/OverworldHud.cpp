@@ -1,4 +1,5 @@
 #include "sailing/OverworldHud.h"
+#include "dc/DcVillains.h"
 
 #include "audio/AudioScripts.h"
 #include "audio/GameAudio.h"
@@ -181,7 +182,11 @@ void OverworldHudDraw()
             tooltipX = x;
             tooltipY = s_hudTooltipY;
             if (villain >= V_Mendoza) {
+#ifdef PIRATES_DC
+                g_textFormatter.SetText("@EVILNAME", DcEvilName(villain, vq.missionIndex));  // this icon's own
+#else
                 g_textFormatter.SetText("@EVILNAME", g_evilNames[villain - V_Mendoza]);
+#endif
             } else if (villain >= V_Chatterly) {
                 g_textFormatter.SetText("Mr. @CHAR. @NPCNAME", (char)(vq.missionIndex % 26 + 'A'),
                                   g_criminalNames[villain - V_Chatterly]);

@@ -20,6 +20,9 @@
 #include "render/Widescreen.h"
 #include "sailing/SailingLoop.h"
 #include "terrain/LandscapeConfig.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // The battle keypad's keys lit: the selected shot (round shot on 3, chain on 7, grape on 1), and the sail setting
 // (full sails on 8, battle sails on 2: the highlight bits of keys 1 and 7).
@@ -165,10 +168,19 @@ bool DrawBowFroth(SceneModel* model, int side, int slot)
     int z = (int)froth.z;
     int y = (int)froth.y;
     int x = (int)froth.x;
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8).
+    int kind = DcSharedShipKind(ship.type);
+    DrawModelAt(&g_bowFrothModel, x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1, g_currentScaledInputLogTimeMs,
+                 (int)(scale * g_bowFrothScales[kind] * 100.0f));
+    DrawModelAt(&g_sideFrothModels[kind], x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1,
+                 g_currentScaledInputLogTimeMs, (int)(scale * g_sideFrothScales[kind] * 100.0f));
+#else
     DrawModelAt(&g_bowFrothModel, x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1, g_currentScaledInputLogTimeMs,
                  (int)(scale * g_bowFrothScales[ship.type % SHIP_KINDS] * 100.0f));
     DrawModelAt(&g_sideFrothModels[ship.type % SHIP_KINDS], x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1,
                  g_currentScaledInputLogTimeMs, (int)(scale * g_sideFrothScales[ship.type % SHIP_KINDS] * 100.0f));
+#endif
     return true;
 }
 
@@ -399,7 +411,11 @@ int GetPointOfSailSpeed(int shipHeading, int windFromHeading, eShipType shipType
         angle = 0;
     }
     int fraction = angle & 0xff;
+#ifdef PIRATES_DC
+    const signed char* speeds = &g_pointsOfSail[DcShipKind(shipType)][angle >> 8];  // Carrack: row 9 (2004: C9)
+#else
     const signed char* speeds = &g_pointsOfSail[shipType % SHIP_KINDS][angle >> 8];
+#endif
     int speed0 = speeds[0];
     int speed1 = speeds[1];
     if (Sign(speed0) != Sign(speed1)) {

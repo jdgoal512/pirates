@@ -22,6 +22,9 @@
 #include "quest/MapFeatures.h"
 #include "quest/Missions.h"
 #include "quest/TreasureMaps.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 bool g_bCheatsEnabled = true;
 bool g_bCheatInvulnerable;
@@ -182,7 +185,11 @@ static int GetNameCount(eCheatNameList list) {
     case CNL_Difficulty:
         return DIF_Swashbuckler + 1;
     case CNL_ShipType:
+#ifdef PIRATES_DC
+        return DcShipTypeCount();  // with the Carrack
+#else
         return SHIP_TYPE_COUNT;
+#endif
     case CNL_TopPirate:
         return TOP_PIRATE_COUNT;
     case CNL_Villain:

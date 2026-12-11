@@ -145,8 +145,16 @@ SceneModel g_sailButtonModels[2][2];
 SceneModel g_systemButtonModels[2];
 SceneModel g_bowFrothModel;
 SceneModel g_sideFrothModels[SHIP_KINDS];
+#ifdef PIRATES_DC
+SceneModel g_shipTypeModels[DC_SHIP_KIND_SLOTS];  // Director's Cut: [9] the Carrack (the original's unused slot 9)
+#else
 SceneModel g_shipTypeModels[9];
+#endif
+#ifdef PIRATES_DC
+SceneModel g_upgradeIconModels[DC_UPGRADE_SLOTS];  // Director's Cut: [8] the Boarding Platform
+#else
 SceneModel g_upgradeIconModels[8];
+#endif
 SceneModel g_dolphinModel;
 SceneModel g_cloudModel;
 SceneModel g_stormModel;

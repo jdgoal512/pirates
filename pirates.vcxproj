@@ -186,7 +186,7 @@
       <StringPooling>true</StringPooling>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <PreprocessorDefinitions>PIRATES_BUGFIX;PIRATES_MODERN;_HAS_EXCEPTIONS=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PIRATES_BUGFIX;PIRATES_MODERN;PIRATES_DC;_HAS_EXCEPTIONS=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <!-- Unity files of at most 32 sources, one directory each, built in parallel. File-scope static names must be
            unique across translation units. -->
@@ -249,6 +249,12 @@
     <ClCompile Include="src\game\GameObjects.cpp" />
     <ClCompile Include="src\game\GameState.cpp" />
     <ClCompile Include="src\game\MonthlyUpdate.cpp" />
+    <ClCompile Include="src\dc\DcWorld.cpp" />
+    <ClCompile Include="src\dc\DcTavern.cpp" />
+    <ClCompile Include="src\dc\DcMissions.cpp" />
+    <ClCompile Include="src\dc\DcVenice.cpp" />
+    <ClCompile Include="src\dc\DcShips.cpp" />
+    <ClCompile Include="src\dc\DcVillains.cpp" />
     <ClCompile Include="src\game\SaveGame.cpp" />
     <ClCompile Include="src\battle\BattleCannon.cpp" />
     <ClCompile Include="src\battle\BattleSetup.cpp" />

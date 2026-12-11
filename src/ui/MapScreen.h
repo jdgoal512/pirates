@@ -98,7 +98,7 @@ void FreeMapImages();
 // The labels of the map: for each of the three zooms (2, 4, 6) and each city, where its name goes and how.
 enum {
     MAP_LABEL_ZOOMS = 3,
-    MAP_LABEL_CITIES = MAJOR_CITY_COUNT,
+    MAP_LABEL_CITIES = MAJOR_CITY_COUNT,  // (maplabel.dta's layout; DC: Bermuda's labels are the reset values)
     MAP_LABEL_SETS = 2,
 };
 struct MapLabelSet {

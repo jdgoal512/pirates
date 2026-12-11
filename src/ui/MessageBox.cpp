@@ -1,4 +1,5 @@
 #include "ui/MessageBox.h"
+#include "dc/DcVillains.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,9 @@
 #ifdef PIRATES_MODERN
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
+#endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
 #endif
 
 // Lines of a box's text.
@@ -265,6 +269,9 @@ SceneModelPtr CreatePortraitModel(int portrait)
         strcpy(path, "cook_128.dds");
         break;
     }
+#ifdef PIRATES_DC
+    DcVillainPortrait(portrait - PORTRAIT_EVIL_SPANIARD + V_Mendoza, path);  // the evil foreigner in focus
+#endif
     return new SceneModel(path, 0, g_spInterfaceRoot, 0, 0, 0, 0, 0xffffffff, 0, 0, 0, 0);
 }
 
@@ -288,7 +295,11 @@ void SetMessagePicture(int picture, int nation)
         g_bMessagePictureIsModel = 1;
         break;
     case PIC_SHIP_CLASS:
+#ifdef PIRATES_DC
+        g_messagePicture = g_shipTypeModels[DcKeepShipKind(index)].Clone(false);  // the Carrack's kind 9 kept
+#else
         g_messagePicture = g_shipTypeModels[index % SHIP_KINDS].Clone(false);
+#endif
         g_messagePicture->SetShipNation(g_nationCodes[nation], false, false);
         break;
     case PIC_VILLAIN: {

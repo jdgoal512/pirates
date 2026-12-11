@@ -382,7 +382,7 @@ void PlayCareer(int quickStart)
     rand();
     int city;
     do {
-        city = rand() % MAJOR_CITY_COUNT;
+        city = rand() % MAJOR_CITIES;
     } while (g_cityStats[city].nation == NAT_Spanish || g_cityStats[city].populationLevel < s_startCityMinPopulation
              || (g_cityStats[city].flags & (CF_Invisible | CF_NoHarbour)));
     InitializeGameData();
@@ -397,7 +397,7 @@ void PlayCareer(int quickStart)
         int tries = 0;
         do {
             do {
-                city = rand() % MAJOR_CITY_COUNT;
+                city = rand() % MAJOR_CITIES;
             } while (g_cityStats[city].nation != g_cityStats[g_playersInitialCity].nation);
         } while (((g_cityStats[city].populationLevel < s_startCityMinPopulation
                    || g_cityStats[city].wealthLevel < s_startCityMinWealth)

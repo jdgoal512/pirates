@@ -30,6 +30,9 @@
 #include "sailing/GameModels.h"
 #include "scene/PlunderScene.h"
 #include "ui/MessageBox.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // How far ahead (battle units) the enemy looks for land.
 static const int s_landLookahead = 300000;
@@ -205,7 +208,12 @@ void MoveBattleShip(int side, int slot, bool playerSteered)
     // The speed: the point of sail, the wind (more for a handy ship), less in a turn and with damage.
     int speed = GetPointOfSailSpeed(ship.heading, g_battleWindFromHeading, (eShipType)ship.type);
     if (speed >= 0) {
+#ifdef PIRATES_DC
+        // The original reads the handling of the type's low-tier row (type % 9); the Carrack its own row (2004: ROW).
+        int kind = ship.type == ST_Carrack ? ST_Carrack : ship.type % SHIP_KINDS;
+#else
         int kind = ship.type % SHIP_KINDS;
+#endif
         speed = (g_windSpeed * speed / 12 * g_shipTypes[kind].handling + (14 - g_shipTypes[kind].handling) * speed) /
                 14;
     }
@@ -551,7 +559,11 @@ void CheckBattleShipsOnReef(int xLo, int yLo)
 void ShowCrewOnDeck(SceneModel* model, int crewCount, int shipType)
 {
     int most;
+#ifdef PIRATES_DC
+    switch (DcSharedShipKind(shipType)) {  // the Carrack's deck crew is the treasure galleon's (2004: helper C8)
+#else
     switch (shipType % SHIP_KINDS) {
+#endif
         case SC_VerySmall:
             most = 8;
             break;
@@ -1016,10 +1028,21 @@ int RunBattleShipAI(int side, int slot)
                     stage = rand() % 2 + 1;
                 }
                 DuelOutcome outcome;
+#ifdef PIRATES_DC
+                g_dcBoardingPlatformDuel = IsDcEnabled(DC_BoardingPlatform) && (g_ships[0].upgrades & (1 << DC_UPGRADE_BOARDING_PLATFORM));
+#endif
                 const DuelOutcome* fought =
+#ifdef PIRATES_DC
+                    Duel(stage, &outcome, g_battleShips[0].crewCount, g_battleShips[0].maneuverability, DcBoardingEnemyCrew(ship.crewCount),
+                         ship.maneuverability + 1, ship.nation, (eVillain)villain, g_battleEnemyShip, NULL, NULL);
+#else
                     Duel(stage, &outcome, g_battleShips[0].crewCount, g_battleShips[0].maneuverability, ship.crewCount,
                          ship.maneuverability + 1, ship.nation, (eVillain)villain, g_battleEnemyShip, NULL, NULL);
+#endif
                 int result = fought->wonLost;
+#ifdef PIRATES_DC
+                g_dcBoardingPlatformDuel = false;
+#endif
                 int playerCrew = fought->playerCrew;
                 int enemyCrew = fought->enemyCrew;
                 if (g_bQuitting) {

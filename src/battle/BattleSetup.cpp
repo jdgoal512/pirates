@@ -1,4 +1,5 @@
 #include "battle/BattleSetup.h"
+#include "dc/DcVillains.h"
 
 #include <NiD3DShaderFactory.h>
 #include <NiNode.h>
@@ -52,6 +53,9 @@ int CreateBattleShipsAndDoBattle(int shipIndex)
     // position as the scene's offset.
     int playerHeading = g_ships[0].heading;
     int metShip = shipIndex;
+#ifdef PIRATES_DC
+    DcFocusVillainShip(shipIndex);  // the evil foreigner fought: crew label, duel
+#endif
     g_battleOriginXPosMed = g_ships[0].xPosHi / 1000;
     g_battleEnemyShip = shipIndex;
     g_battleOriginYPosMed = g_ships[0].yPosHi / 1000;

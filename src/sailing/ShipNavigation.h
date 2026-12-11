@@ -8,6 +8,9 @@
 // sail due east, and follow the route planned last time (Ship.pathX / pathY) while the destination is the same;
 // shipIndex -1 asks for a ship that is not on the map.
 int ChooseSailingDirection(int heading, int shipIndex, int destX, int destY, int x, int y);
+#ifdef PIRATES_DC
+extern int g_dcSearchSlack;
+#endif
 // Plans the ship's route from (x, y) on with the costs ChooseSailingDirection's search left in g_pathCost: up to
 // seven cells, each step downhill; direction is the one the ship sails into (x, y) in.
 void RecordShipPath(int shipIndex, int x, int y, int destX, int destY, int direction);

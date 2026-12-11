@@ -1,4 +1,5 @@
 #include "quest/VillainQuests.h"
+#include "dc/DcVillains.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -34,10 +35,17 @@
 #include "menu/PauseMenu.h"
 #endif
 #endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // A hint is drawn at random among those not given yet; after this many draws of given ones there is none.
 static const int s_villainHintTries = 100;
+#ifdef PIRATES_DC
+static const int s_villainUpgradeCount = 9;  // Director's Cut: with the Boarding Platform (bit 8)
+#else
 static const int s_villainUpgradeCount = 8;
+#endif
 // Every hint of a quest given (the VQF_ bits below the top bit).
 static const int s_villainAllHints = (1 << VILLAIN_QUEST_HINT_COUNT) - 1;
 // Farther than any two places on the map.
@@ -427,7 +435,11 @@ void SummarizeVillainQuest(int questIndex)
             g_textFormatter.AppendText("Evil villain who wronged your family");
             break;
         default:
+#ifdef PIRATES_DC
+            g_textFormatter.AppendText(IsDcEnabled(DC_VillainPools) ? "Evil Foreigner" : "Evil Spaniard");
+#else
             g_textFormatter.AppendText("Evil Spaniard");
+#endif
             break;
     }
 }
@@ -488,6 +500,9 @@ SceneModel* CreateVillainModel(int villain)
             fileName = "uber_villain.kfm";
             break;
     }
+#ifdef PIRATES_DC
+    DcVillainSceneModel(villain, &fileName);  // the evil foreigner in focus
+#endif
     return new SceneModel(fileName.m_chars, 0, g_spInterfaceRoot, 0, 0, 0, 0, 0xffffffff, 0, 0, 0, 0);
 }
 
@@ -531,6 +546,9 @@ void ShowVillainQuestSummary(int questIndex)
     bool done = false;
     int exitAnimation = FXB_Normal;
     NiD3DShaderFactory::UpdateGlobalShaderConstant("f4Depths", sizeof(g_f4DepthsOverlay), g_f4DepthsOverlay);
+#ifdef PIRATES_DC
+    DcFocusVillainMission(quest.missionIndex);  // the summary's evil foreigner: model and name
+#endif
     spVillain = CreateVillainModel(quest.villain);
     spXMark = new SceneModel("xMark.dds", 0, g_spInterfaceRoot, 0, 0, 0, 0, 0xffffffff, 0, 0, 0, 0);
     spTownIcon = new SceneModel("townIcon_0.dds", 0, g_spInterfaceRoot, 0, 0, 0, 0, 0xffffffff, 0, 0, 0, 0);
@@ -545,7 +563,11 @@ void ShowVillainQuestSummary(int questIndex)
 #endif
     if (shipIndex > 0 && g_ships[shipIndex].type != ST_None) {
         const Ship& villainShip = g_ships[shipIndex];
+#ifdef PIRATES_DC
+        spShip = g_shipTypeModels[DcShipKind(villainShip.type)].Clone(0);  // the Carrack's own (2004: helper C9)
+#else
         spShip = g_shipTypeModels[villainShip.type % 9].Clone(0);
+#endif
         spShip->m_pParent = g_spInterfaceRoot;
         spShip->m_pLowDetail->m_pParent = g_spInterfaceRoot;
         spShip->SetLitNode(spShip->GetRoot());

@@ -197,13 +197,17 @@ bool IsMapPointUnderPauseMenu(int x, int y)
     return GetRoughDistanceFromComponents(y - 350, x - 473) < 30;
 }
 
+// A city's label value; past the label tables (Bermuda, DC) the values ResetMapLabels gives every city (2004
+// 'bermuda_gaps': the original read the next zoom level's town 0).
+#define MAP_LABEL(set, field, level, city, reset) ((city) < MAP_LABEL_CITIES ? (set).field[level][city] : (reset))
+
 void GetCityDescription(int cityIndex)
 {
     if ((g_cityStats[cityIndex].flags & (CF_DetailsKnown | CF_LocationKnown)) == 0 && (g_gameFlags & GF_DebugMode) == 0) {
         g_textFormatter.SetText("@CITYNAME is @ANATIONALITY city. ", g_cityNames[cityIndex],
                           g_cityStats[cityIndex].nation);
-        if ((g_cityStats[cityIndex].flags & CF_ChangedHands) == 0) {
-            g_textFormatter.AppendText("@UNIQUES", cityIndex);
+        if ((g_cityStats[cityIndex].flags & CF_ChangedHands) == 0 && cityIndex < MAJOR_CITY_COUNT) {
+            g_textFormatter.AppendText("@UNIQUES", cityIndex);  // (the list has the original 44 entries)
             strcat(g_strBuffer, " ");
         }
     } else {
@@ -219,10 +223,14 @@ void GetCityDescription(int cityIndex)
         } else {
             g_textFormatter.AppendText(" There are no soldiers guarding the town. ");
         }
-        if ((g_cityStats[cityIndex].flags & CF_ChangedHands) == 0) {
+        if ((g_cityStats[cityIndex].flags & CF_ChangedHands) == 0 && cityIndex < MAJOR_CITY_COUNT) {
             g_textFormatter.AppendText("@UNIQUES", cityIndex);
         }
+        #ifdef PIRATES_DC
+        int upgrade = (g_cities[cityIndex].daughterBeauty + cityIndex) % DcUpgradeKinds();
+#else
         int upgrade = (g_cities[cityIndex].daughterBeauty + cityIndex) % 8;
+#endif
         String text;
         text = g_strBuffer;
         text.TrimEnd();
@@ -361,7 +369,11 @@ int DrawShipRouteOverlay(const MapView* view)
             g_strBuffer[0] = '\0';
             break;
         case SRK_EvilSpaniard:
+#ifdef PIRATES_DC
+            g_textFormatter.SetText(IsDcEnabled(DC_VillainPools) ? "Evil Foreigner" : "Evil Spaniard");
+#else
             g_textFormatter.SetText("Evil Spaniard");
+#endif
             break;
         case SRK_Smuggler:
             g_textFormatter.SetText("Smuggler");
@@ -1038,7 +1050,7 @@ static int TrackMapDrag(MapDrag& drag, int input, int* originX, int* originY, in
         // its buttons) goes through untouched.
         bool onMap = input == INPUT_KEY_VIRTUAL + VK_LBUTTON
                      || (input >= INPUT_KEY_REGION + MAP_REGION_CITY
-                         && input < INPUT_KEY_REGION + MAP_REGION_CITY + MAJOR_CITY_COUNT);
+                         && input < INPUT_KEY_REGION + MAP_REGION_CITY + MAJOR_CITIES);
         if (!onMap) {
             return input;
         }
@@ -1098,8 +1110,8 @@ struct MapCityList {
     int count;
     int selected;  // the index in cities
     int first;     // the first line shown
-    int cities[MAJOR_CITY_COUNT];
-    char names[MAJOR_CITY_COUNT][s_mapListNameCapacity];
+    int cities[MAJOR_CITY_SLOTS];
+    char names[MAJOR_CITY_SLOTS][s_mapListNameCapacity];
 };
 
 static int CompareMapListNames(const void* a, const void* b)
@@ -1114,9 +1126,9 @@ static bool BuildMapCityList(MapCityList& list)
         char name[s_mapListNameCapacity];
         int city;
     };
-    Entry entries[MAJOR_CITY_COUNT];
+    Entry entries[MAJOR_CITY_SLOTS];
     int count = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         const CityStats& stats = g_cityStats[city];
         if ((int)stats.flags < 0
             || ((stats.flags & (CF_DetailsKnown | CF_LocationKnown)) == 0 && (g_gameFlags & GF_DebugMode) == 0)) {
@@ -1471,7 +1483,7 @@ void ShowMap(int xPosLo, int yPosLo, int zoom, int mode, MapOverlayFn overlay, b
                     hovered = true;
                 }
                 int level = (zoom - 1) / 2;
-                if (city < MAJOR_CITY_COUNT) {
+                if (city < MAJOR_CITIES) {
                     bool clickable = inPauseMenu && !IsMapPointUnderPauseMenu(x, y);
                     if (pass == MAP_PASS_ICONS) {
                         if (clickable) {
@@ -1488,10 +1500,10 @@ void ShowMap(int xPosLo, int yPosLo, int zoom, int mode, MapOverlayFn overlay, b
                             }
                         }
                         const MapLabelSet& icons = s_mapLabels[1];
-                        int iconX = icons.xOffset[level][city];
-                        int iconY = icons.yOffset[level][city];
-                        int iconSize = icons.size[level][city] / 3;
-                        int angle = icons.angle[level][city];
+                        int iconX = MAP_LABEL(icons, xOffset, level, city, 0);
+                        int iconY = MAP_LABEL(icons, yOffset, level, city, -10);
+                        int iconSize = MAP_LABEL(icons, size, level, city, 40 + level * 10) / 3;
+                        int angle = MAP_LABEL(icons, angle, level, city, 0);
                         // The filters' icons are lined up from (iconX, iconY) along the label's angle.
                         int stepX = SafeGetAxisAlignedDistance(0x40000000 - X87Ftol(angle * -MAP_HEADING_PER_DEGREE),
                                                                iconSize);
@@ -1559,11 +1571,11 @@ void ShowMap(int xPosLo, int yPosLo, int zoom, int mode, MapOverlayFn overlay, b
                         }
                     } else if (pass == MAP_PASS_LABELS && (focus == -1 || focus == city)) {
                         const MapLabelSet& labels = s_mapLabels[0];
-                        int labelX = labels.xOffset[level][city] + x;
-                        int labelY = labels.yOffset[level][city] + y;
+                        int labelX = MAP_LABEL(labels, xOffset, level, city, 0) + x;
+                        int labelY = MAP_LABEL(labels, yOffset, level, city, -10) + y;
                         unsigned int colour = 0xff000000 | labels.red << 16 | labels.green << 8 | labels.blue;
-                        int size = labels.size[level][city];
-                        int angle = labels.angle[level][city];
+                        int size = MAP_LABEL(labels, size, level, city, 40 + level * 10);
+                        int angle = MAP_LABEL(labels, angle, level, city, 0);
                         int space = size * 16 / 100;
                         if (hovered) {
                             colour = 0xffff0000;
@@ -2061,7 +2073,7 @@ void ShowMap(int xPosLo, int yPosLo, int zoom, int mode, MapOverlayFn overlay, b
         }
 #endif
         if (input >= INPUT_KEY_REGION + MAP_REGION_CITY
-            && input < INPUT_KEY_REGION + MAP_REGION_CITY + MAJOR_CITY_COUNT) {
+            && input < INPUT_KEY_REGION + MAP_REGION_CITY + MAJOR_CITIES) {
             // A city clicked on the pause menu's map: shown close up, as a focus city, until Escape.
             PlayMenuSound(MNS_Select);
             view.zoom = zoom;

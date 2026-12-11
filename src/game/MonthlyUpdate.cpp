@@ -1,4 +1,7 @@
 #include "game/MonthlyUpdate.h"
+#include "dc/DcVillains.h"
+#include "dc/DcVenice.h"
+#include "dc/DcWorld.h"
 
 #include "audio/AudioControl.h"
 #include "audio/AudioScripts.h"
@@ -45,7 +48,7 @@ void SpawnDeliveryMissionsNearPlayer()
 #else
     int citiesPerNation[NAT_Pirate + 1] = { 0 };
 #endif
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         char nation = g_cityStats[i].nation;
         if (nation != NAT_None) {
             ++citiesPerNation[nation];
@@ -55,7 +58,7 @@ void SpawnDeliveryMissionsNearPlayer()
     int tries = 0;
     int cityIndex;
     for (;;) {
-        cityIndex = rand() % MAJOR_CITY_COUNT;
+        cityIndex = rand() % MAJOR_CITIES;
         if (++tries < s_nearbyCityTries
             && GetRoughDistanceFromComponents(g_playerXPosLo - g_cityStats[cityIndex].xPosLo,
                                               g_playerYPosLo - g_cityStats[cityIndex].yPosLo) > s_nearbyCityDistance) {
@@ -71,16 +74,35 @@ void SpawnDeliveryMissionsNearPlayer()
     city.flags = city.flags | CF_HadMonthlyEvent;
 #ifdef PIRATES_BUGFIX
     // An unowned town has no count (the original read [-1]) and no enemies to send.
-    if (rand1(city.wealthLevel) > city.garrisonLevel * 5 && city.nation != NAT_None && citiesPerNation[city.nation] > 2) {
+    bool invadable = city.nation != NAT_None && citiesPerNation[city.nation] > 2;
 #else
-    if (rand1(city.wealthLevel) > city.garrisonLevel * 5 && citiesPerNation[city.nation] > 2) {
+    bool invadable = citiesPerNation[city.nation] > 2;
 #endif
+#ifdef PIRATES_DC
+    // Director's Cut: Pirate, Indian and Jesuit towns can always be invaded; any owner at war may invade.
+    bool allOwners = IsDcEnabled(DC_AllOwners);
+    if (allOwners && city.nation >= NAT_Pirate && city.nation <= NAT_Jesuit) {
+        invadable = true;
+    }
+#endif
+    if (rand1(city.wealthLevel) > city.garrisonLevel * 5 && invadable) {
         int attacker = PickNationAtWarWith(city.nation);
-        if (attacker < s_europeanNationCount) {
+        bool canInvade = attacker < s_europeanNationCount;
+#ifdef PIRATES_DC
+        if (allOwners) {
+            canInvade = attacker >= 0 && attacker <= 7 && g_warPeace[city.nation * 8 + attacker] == WP_War;
+        }
+#endif
+        if (canInvade) {
             int fromCity = GetClosestCity(city.xPosLo, city.yPosLo, 1 << attacker, ANY_DISTANCE,
                                           CF_Unreachable);
             if (fromCity != -1 && g_cityStats[fromCity].garrisonLevel > city.garrisonLevel * 2) {
                 eShipType invader = g_cityStats[fromCity].nation != NAT_Spanish ? ST_Frigate : ST_WarGalleon;
+#ifdef PIRATES_DC
+                if (allOwners) {
+                    invader = DcInvasionShip(g_cityStats[fromCity].nation);
+                }
+#endif
                 int mission = SpawnDeliveryMission(fromCity, cityIndex, invader, NAT_None,
                                                    MT_NationAttacksTown);
                 if (mission != -1) {
@@ -141,14 +163,53 @@ void SpawnDeliveryMissionsNearPlayer()
         shipType = rand() % 2 != 0 ? ST_Sloop : ST_Brigantine;
         break;
     }
+#ifdef PIRATES_DC
+    bool flyTargetFlag = false;
+    if (allOwners && city.nation >= NAT_Pirate && city.nation <= NAT_Jesuit) {
+        if ((missionType == MT_PiratesAttackTown && city.nation == NAT_Pirate)
+            || (missionType == MT_IndiansAttackTown && city.nation == NAT_Indian)) {
+            return;  // no raids on their own towns
+        }
+        if (missionType == MT_DeliverTroops || missionType == MT_DeliverImmigrants || missionType == MT_DeliverNewGovernor) {
+            // From their own kind of minor town (haven, village, mission), on their own kind of ship.
+            // Minor towns only, as the 2004 patch searched (from town 45 on): the town itself is of that kind too
+            // and was picked as its own source - a ship docked outside, bound for its own port.
+            int own = DcNearestOwnMinorTown(city.xPosLo, city.yPosLo, city.nation, CF_HiddenOrInland);
+            if (own != -1) {
+                fromCity = own;
+            }
+            shipType = city.nation == NAT_Pirate ? ST_Brigantine
+                       : city.nation == NAT_Indian ? ST_WarCanoe : ST_MailRunner;
+            flyTargetFlag = true;
+        }
+    }
+#endif
+#ifdef PIRATES_DC
+    if (fromCity == cityIndex) {
+        return;  // never a ship bound for the port it starts in
+    }
+    // The 2004 patch flies the target's flag on every supply ship (the 'Europe' fallback source is Spanish).
+    if (allOwners && (missionType == MT_DeliverTroops || missionType == MT_DeliverImmigrants
+                      || missionType == MT_DeliverNewGovernor)) {
+        flyTargetFlag = true;
+    }
+#endif
     int mission = SpawnDeliveryMission(fromCity, cityIndex, shipType, NAT_None, missionType);
     if (mission != -1) {
         MarkDeliveryMissionShip(mission, cityIndex);
+#ifdef PIRATES_DC
+        if (flyTargetFlag) {
+            g_ships[g_missions[mission].ship].nation = city.nation;
+        }
+#endif
     }
 }
 
 void OnNewMonth()
 {
+#ifdef PIRATES_DC
+    DcRefreshVillains();  // the evil foreigners in focus (2004: ev_ref / mz_ref on this tick)
+#endif
     g_elapsedYears = g_elapsedGameTicks / (12 * TICKS_PER_MONTH);
 #ifdef PIRATES_MODERN
     // Indian relations: the Indians forgive, one month in four, by 1 a time until they are neutral again.
@@ -279,9 +340,20 @@ void OnNewMonth()
         }
     }
 
+#ifdef PIRATES_DC
+    DcMonthly();
+#endif
     // Four times in five, a delivery that has no ship takes effect on its own.
     for (int i = 0; i < DELIVERY_MISSION_COUNT; ++i) {
         DeliveryMission& delivery = g_deliveryMissions[i];
+#ifdef PIRATES_DC
+        // Director's Cut: one time in five (the news has time to spread), and a plague waits out its warning months.
+        if (IsDcEnabled(DC_WorldEvents)) {
+            if (delivery.type <= 0 || rand() % 5 != 0 || delivery.ship != -1 || DcPlagueWaiting(i)) {
+                continue;
+            }
+        } else
+#endif
         if (delivery.type <= 0 || rand() % 5 == 0 || delivery.ship != -1) {
             continue;
         }
@@ -317,7 +389,7 @@ void OnNewMonth()
         int tries = 0;
         int cityIndex;
         for (;;) {
-            cityIndex = rand() % MAJOR_CITY_COUNT;
+            cityIndex = rand() % MAJOR_CITIES;
             if (++tries < s_nearbyCityTries
                 && GetRoughDistanceFromComponents(g_playerXPosLo - g_cityStats[cityIndex].xPosLo,
                                                   g_playerYPosLo - g_cityStats[cityIndex].yPosLo)
@@ -350,7 +422,7 @@ void OnNewMonth()
 
     UpdateAllCityAveragesAndGoodStatsAndReduceAnger(g_sailingFrameCount != 0 ? 0 : -1);
 
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         if (rand() % 2 == 0) {
             g_cityStats[i].flags = g_cityStats[i].flags & ~CF_SentPirateHunter;
         }
@@ -391,6 +463,11 @@ void OnNewMonth()
     // Two European nations may change their relation: neutral nations go to war, or sign a treaty when
     // between them they already fight four wars; nations at war make a truce when both fight more than one;
     // a treaty is cancelled.
+#ifdef PIRATES_DC
+    if (DcDiplomacyEvent()) {
+        return;
+    }
+#endif
     int a = rand() % s_europeanNationCount;
     int b = rand() % s_europeanNationCount;
     if (a != b && rand() % 3 == 0) {
@@ -435,13 +512,24 @@ void OnNewMonth()
 
 // Map limits, in medium units.
 static const int s_seaCornerXMed = 215000;
+#ifdef PIRATES_DC
+// Director's Cut (2004 patch_bounds): the north-east corner opens to 287,500 so Bermuda is reachable, and the
+// landing party may walk to x 447,500 / y 287,500 (Barbados).
+static const int s_seaCornerYMed = 287500;
+#else
 static const int s_seaCornerYMed = 270000;
+#endif
 static const int s_seaEdgeXMed = 451200;
 static const int s_seaNotchXMed = 437300;
 static const int s_seaNotchYMed = 34680;
 static const int s_landMinMed = 15000;
+#ifdef PIRATES_DC
+static const int s_landMaxXMed = 447500;
+static const int s_landMaxYMed = 287500;
+#else
 static const int s_landMaxXMed = 437300;
 static const int s_landMaxYMed = 280000;
+#endif
 
 static int ClampInt(int value, int lo, int hi)
 {

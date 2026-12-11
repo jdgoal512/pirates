@@ -1,4 +1,5 @@
 #include "sailing/SailingRender.h"
+#include "dc/DcVillains.h"
 
 #include <NiAVObject.h>
 #include <NiCamera.h>
@@ -42,6 +43,9 @@
 #include "terrain/LandscapeConfig.h"
 #include "town/TownGossip.h"
 #include "ui/PadGlyphs.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
 // One degree as a binary angle, for whole degrees.
@@ -64,7 +68,11 @@ static const int s_clockWrap = 2400;
 static const int s_weatherSlots = 3;
 static const int s_weatherReturnDistance = 16000;
 // The town ambience's variants (g_townMusicVariant).
+#ifdef PIRATES_DC
+static const int s_townAmbienceCount = 18;  // Director's Cut: Venice's 15-17
+#else
 static const int s_townAmbienceCount = 15;
+#endif
 
 // The ships' shots at the flagship and its fleet are fired at this height.
 static const int s_shipShotHeight = 20;
@@ -372,7 +380,11 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
         pitch /= 10;
     }
     int seaLevel = (int)g_pWater->m_height;
+#ifdef PIRATES_DC
+    int kind = DcShipKind(g_ships[0].type);  // the Carrack's own model (2004: helper C9)
+#else
     int kind = g_ships[0].type % SHIP_KINDS;
+#endif
     SceneModel* model;
     if (g_shipTypes[g_ships[0].type].fullModel < 0) {
 #ifdef PIRATES_MODERN
@@ -384,7 +396,11 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
                                                            g_ships[0].sailTrimTimeMs);
 #endif
         model = GetShipModel(g_ships[0].type, 0, 1);
+#ifdef PIRATES_DC
+        int size = (DcShipTier(g_ships[0].type) + 6) * g_mapViewScale * 5  // Carrack tier 1
+#else
         int size = (g_ships[0].type / SHIP_KINDS + 6) * g_mapViewScale * 5
+#endif
                    / ((g_gameFlags & (GF_HalfScale | GF_InLandingParty)) == GF_HalfScale ? 4 : 2);
 #ifdef PIRATES_MODERN
         DrawModelAtF(model, (float)(g_ships[0].xPosHi / (double)HI_PER_MED),
@@ -408,7 +424,11 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
         RefreshPlayerSkin(model);
         model->SetZRotation(g_windFromHeading - g_ships[0].heading - ANGLE_HALF_TURN);
         if (g_shipTypes[g_ships[0].type].fullModel < 0) {
+#ifdef PIRATES_DC
+            model->SetHullShader(DcSharedShipKind(g_ships[0].type) != 0);
+#else
             model->SetHullShader(g_ships[0].type % SHIP_KINDS != 0);
+#endif
             int sailDamage = g_ships[0].sailDamage;
             if (sailDamage < 0) {
                 sailDamage = 0;
@@ -441,7 +461,11 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
 #endif
         }
     } else {
+#ifdef PIRATES_DC
+        int size = (DcShipTier(g_ships[0].type) + 6) * g_mapViewScale * 5 / 2;
+#else
         int size = (g_ships[0].type / SHIP_KINDS + 6) * g_mapViewScale * 5 / 2;
+#endif
 #ifdef PIRATES_MODERN
         model = DrawModelAtF(&g_shipTypeModels[kind], (float)(g_ships[0].xPosHi / (double)HI_PER_MED),
                              (float)(g_ships[0].yPosHi / (double)HI_PER_MED), (float)seaLevel,
@@ -566,13 +590,21 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
         short missionIndex = s.missionIndex;
         if (s.flags & SF_HasVillain) {
             if (missionIndex <= 0) {
+#ifdef PIRATES_DC
+                g_textFormatter.SetText(IsDcEnabled(DC_VillainPools) ? "Evil Foreigner!" : "Evil Spaniard!");
+#else
                 g_textFormatter.SetText("Evil Spaniard!");
+#endif
             } else {
                 int questIndex = g_missions[missionIndex].villainQuestIndex;
                 if (questIndex > 0) {
                     int villain = g_villainQuests[questIndex].villain;
                     if (villain >= V_Mendoza) {
+#ifdef PIRATES_DC
+                        g_textFormatter.SetText("@EVILNAME", DcEvilName(villain, missionIndex));  // this ship's own
+#else
                         g_textFormatter.SetText("@EVILNAME", g_evilNames[villain - V_Mendoza]);
+#endif
                     } else if (villain >= V_Chatterly) {
                         g_textFormatter.SetText("Mr. @NPCNAME", g_criminalNames[villain - V_Chatterly]);
                     } else {

@@ -38,6 +38,9 @@
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
 #endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 static const char* s_tradeFontFiles[TRADE_FONT_COUNT] = {"capt kidd 30pt.fnt", "capt kidd 48pt.fnt", "piratesHand.fnt"};
 
@@ -88,7 +91,11 @@ static const int s_tradeRepeatSpeedUp = 30;
 // A key held down gives its sounds at most this often.
 static const int s_tradeKeyFeedbackMs = 50;
 
+#ifdef PIRATES_DC
+static const int s_tradeUpgradeCount = 9;  // Director's Cut: with the Boarding Platform (bit 8)
+#else
 static const int s_tradeUpgradeCount = 8;  // the bits of eShipUpgrades
+#endif
 // The loot's gold is counted onto the pile this many coins a frame.
 static const int s_tradeCoinsPerFrame = 10;
 #ifdef PIRATES_MODERN
@@ -374,7 +381,11 @@ void TradeScreen::Run()
     PushWorldLightsOff();
     g_bUpdateEffects = 1;
     if (m_prizeShip != TRADE_NO_PRIZE && m_prizeOffered) {
+#ifdef PIRATES_DC
+        m_prizeModel = g_shipTypeModels[DcShipKind(g_ships[m_prizeShip].type)].Clone(false);  // 2004: helper C9
+#else
         m_prizeModel = g_shipTypeModels[g_ships[m_prizeShip].type % SHIP_KINDS].Clone(false);
+#endif
         m_prizeModel->m_pParent = g_spInterfaceRoot;
         m_prizeModel->m_pLowDetail->m_pParent = g_spInterfaceRoot;
         m_prizeModel->SetLitNode(m_prizeModel->m_pRoot);
@@ -1161,7 +1172,11 @@ void GetShipHudModelPose(int* xOffset, int* size, int* angle, int* yOffset, eShi
     *yOffset = 0;
     *size = 5;
     *angle = 0xe71c71c8;
+#ifdef PIRATES_DC
+    switch (DcSharedShipKind(type)) {  // the Carrack posed as the treasure galleon (2004: helper C8)
+#else
     switch (type % SHIP_KINDS) {
+#endif
     case ST_WarCanoe:
         *yOffset = -5;
         *size = 12;
@@ -1255,7 +1270,11 @@ bool TradeScreen::IsFleetSpeedReduced() const
         }
     }
     const ShipType& flagship = g_shipTypes[g_ships[0].type];
+#ifdef PIRATES_DC
+    int minimum = flagship.size + DcShipTier(g_ships[0].type) * flagship.size / 4;  // Carrack tier 1
+#else
     int minimum = flagship.size + g_ships[0].type / SHIP_KINDS * flagship.size / 4;
+#endif
     return crew[0] < (g_ships[0].sailDamage + g_ships[0].hullDamage) * (g_difficulty + 2) * minimum * 2 / 300 +
                          minimum * 2;
 }

@@ -24,6 +24,12 @@ inline void PopScreenState() {
     g_screenId = g_screenStack[g_screenDepth];
 }
 
+#ifdef PIRATES_DC
+// Director's Cut: the Pirates, Indians, Jesuits and Venice gain favour when their enemy is beaten and lose it for
+// attacks on their allies, but not below -5 (a 5,000 gold bounty at most).
+void DcFavorForOwners(int victim, int amount, bool hostile);
+#endif
+
 // The player attacked the nation (the last log entry records it): the nation and those at peace with it are
 // offended (not at Apprentice), those at war with it pleased.
 inline void ApplyAttackDiplomacy(int nation) {
@@ -46,6 +52,9 @@ inline void ApplyAttackDiplomacy(int nation) {
             entry.offended |= 1 << other;
         }
     }
+#ifdef PIRATES_DC
+    DcFavorForOwners(nation, 1, true);
+#endif
 }
 
 void InitializeGameData();

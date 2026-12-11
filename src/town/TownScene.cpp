@@ -1,4 +1,5 @@
 #include "town/TownScene.h"
+#include "dc/DcVenice.h"
 
 #include <NiTexture.h>
 
@@ -123,7 +124,7 @@ void BeginLeaderScene(int cityIndex, bool bMerchant)
         g_sceneBackdrop = new SceneModel(g_spSetRoot, "settlement_floor&lights.nif", 0, 0, 0, 0,
                                          LEADER_MODEL_WHITE, 0, 0, 0, 0);
         String texture;
-        texture.Format("my_%c_settlement.dds", "sefd"[g_cityStats[cityIndex].nation]);
+        texture.Format("my_%c_settlement.dds", DcNationLetter("sefd", g_cityStats[cityIndex].nation));
         s_spLeaderSceneBackdrop = LoadInterfaceTexture(texture.m_chars, 0, 0, &width, &height);
     } else {
         NiPoint3 light = LeaderMerchantLight();
@@ -183,7 +184,7 @@ void BeginLeaderScene(int cityIndex, bool bMerchant)
             nation = LEADER_LAST_NATION;
         }
         String path;
-        path.Format(s_merchantModelFormat, "sefdp"[nation]);
+        path.Format(s_merchantModelFormat, DcNationLetter("sefdp", nation));
         SceneModel* merchant = new SceneModel(path.m_chars, SMF_BACKGROUND, g_spActorRoot, 0, 0, 0, 0,
                                               LEADER_MODEL_WHITE, 0, 0, 0, 0);
         // The pirate merchant of every other haven wears the other coat.

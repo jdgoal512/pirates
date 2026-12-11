@@ -79,7 +79,17 @@ static const int s_careerRegionRomance = 27;
 static const int s_careerRegionLostCities = 28;  // + the city, 4
 // A rank's region: s_careerRegionRanks - 10 * nation - rank, for the ranks 2 .. 9 of the four nations.
 static const int s_careerRegionRanks = 199;
+#ifdef PIRATES_DC
+// Director's Cut (DC_Venice): the ranks of all eight owners, regions 120 .. 199; their rows are 33/58 of the
+// original's and the reward text sits on the icon line, right of the icons (2004 'status_ranks').
+static const int s_careerRegionFirstRank = s_careerRegionRanks - 80 + 1;
+static const int s_dcRankRowStart = 74;
+static const int s_dcMostBountyIcons = 6;
+static int DcRankRows() { return IsDcEnabled(DC_Venice) ? NATION_SLOTS : NAT_Pirate; }
+static int DcRankRowHeight() { return (g_hudHeight / 9 + 5) * 33 / 58; }
+#else
 static const int s_careerRegionFirstRank = s_careerRegionRanks - 40 + 1;
+#endif
 
 // The replays' scene: the screen id they run under, and the sky dome placed for them.
 static const int s_careerReplayScreenId = SCREEN_DRAW_ALL & ~SCREEN_DRAW_WIDGETS;
@@ -111,7 +121,7 @@ int GetFamePoints()
 {
     int points = 0;
     int estate = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         estate += g_cities[city].playerEstate;
     }
     int needed = 0;
@@ -135,7 +145,7 @@ int GetFamePoints()
         }
     }
     int romance = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         if (g_cities[city].romanceProgress != 0 && (g_cityStats[city].flags & CF_Invisible) == 0) {
             int score = g_cities[city].romanceProgress + (g_cities[city].daughterBeauty & s_careerRomanceBeautyMask);
             if (score > romance) {
@@ -163,6 +173,64 @@ int GetFamePoints()
     }
     return points;
 }
+#ifdef PIRATES_DC
+// The Director's Cut rank list: a row per owner, its name and rank over an icon line (insignia, letter of marque or
+// bounty) with the reward text right of the icons.
+static void DrawDcRanks(SceneModelPtr* rankModels, SceneModel* xMark)
+{
+    int rowHeight = DcRankRowHeight();
+    int y = g_infoRowY[1] + s_dcRankRowStart;
+    int left = g_infoColumnX[0] - 32;
+    for (int nation = 0; nation < DcRankRows(); ++nation, y += rowHeight) {
+        int rank = (unsigned char)g_player.promotions[nation];
+        int favor = g_player.favorWithNations[nation];
+        if (rank - 1 > 0) {
+            g_textFormatter.SetText("@NATIONALITY: @RANK (@NUM/@NUM)", nation, rank, rank - 1, s_careerMostRankPoints);
+        } else {
+            g_textFormatter.SetText("@NATIONALITY: No Rank (@NUM/@NUM)", nation, 0, s_careerMostRankPoints);
+        }
+        DrawHudText(NULL, g_strBuffer, left, y - 12, 60, s_careerTextColour, HUD_ALIGN_LEFT, -1, 0);
+        int textX = left + 24;
+        g_strBuffer[0] = '\0';
+        if (rank == R_None) {
+            if (favor < 0) {
+                int icons = (3 - favor) / 4;
+                icons = icons > s_dcMostBountyIcons ? s_dcMostBountyIcons : icons < 1 ? 1 : icons;
+                for (int icon = 0; icon < icons; ++icon) {
+                    DrawSceneModelScaled(&g_goodIcons[GT_Gold], left + 4 + icon * 12, y, 30.0f);
+                }
+                textX = left + 4 + icons * 12 + 12;
+                g_textFormatter.SetText("@NUM,000 gold reward", -favor);
+            } else {
+                DrawSceneModelScaled(xMark, left + 4, y, 38.0f);
+                g_textFormatter.SetText("No Rank");
+            }
+        } else if (rank == R_LetterOfMarque) {
+            // A nation that gave a letter and is now hostile shows its bounty too (2004 'cap_type_lm').
+            DrawSceneModelScaled(&g_mapIcon, left, y, 30.0f);
+            if (favor < 0) {
+                g_textFormatter.SetText("Letter of Marque, @NUM,000 gold reward", -favor);
+            } else {
+                g_textFormatter.SetText("Letter of Marque");
+            }
+        } else {
+            int shown = rank > s_careerMostRankIcons ? s_careerMostRankIcons : rank;
+            for (int won = R_Captain; won <= shown; ++won) {
+                int x = 46 + (won - R_Captain) * 23 + g_infoColumnX[0] - 78;
+                DrawSceneModelScaled(rankModels[won], x, y + 4, 30.0f);
+                AddClickRegion(s_careerRegionRanks - nation * 10 - won, x, y + 4, x + 24, y + 4 + 22);
+            }
+            // One rank name further right, so the hovered badge's name never covers it.
+            textX = 46 + (shown - R_Captain + 1) * 23 + g_infoColumnX[0] - 78 + 76;
+            if (favor < 0) {
+                g_textFormatter.SetText("@NUM,000 gold reward", -favor);
+            }
+        }
+        DrawHudText(NULL, g_strBuffer, textX, y + 8, 51, s_careerTextColour, HUD_ALIGN_LEFT, -1, 0);
+    }
+}
+#endif
+
 
 void ShowCareerScreen()
 {
@@ -207,7 +275,7 @@ void ShowCareerScreen()
 
     int romancePoints = 0;
     int bestCity = -1;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         if (g_cities[city].romanceProgress != 0 && g_cityStats[city].flags >= 0) {
             int progress = g_cities[city].romanceProgress;
             int beauty = g_cities[city].daughterBeauty & s_careerRomanceBeautyMask;
@@ -250,7 +318,7 @@ void ShowCareerScreen()
 
     int estate = 0;
     int wealthPoints = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         estate += g_cities[city].playerEstate;
         int needed = 0;
         for (int step = s_careerWealthStep, points = 1; step < s_careerWealthLastStep;
@@ -325,6 +393,11 @@ void ShowCareerScreen()
         // one replays that promotion); a letter of marque; or the bounty on the player's head.
         int rowHeight = g_hudHeight / 9 + 5;
         int y = g_infoRowY[1] + 102;
+#ifdef PIRATES_DC
+        if (IsDcEnabled(DC_Venice)) {
+            DrawDcRanks(rankModels, xMark);
+        } else
+#endif
         for (int nation = 0; nation < NAT_Pirate; ++nation) {
             int rank = (unsigned char)g_player.promotions[nation];
             if (rank - 1 > 0) {
@@ -349,6 +422,12 @@ void ShowCareerScreen()
                     DrawSceneModelScaled(xMark, g_infoColumnX[0] - 28, y, 45.0f);
                 }
             } else if ((unsigned char)g_player.promotions[nation] == R_LetterOfMarque) {
+#ifdef PIRATES_BUGFIX
+                // The original's letter row never showed the bounty of a nation that turned hostile.
+                if (g_player.favorWithNations[nation] < 0) {
+                    g_textFormatter.SetText("Letter of Marque, @NUM,000 gold reward", -g_player.favorWithNations[nation]);
+                } else
+#endif
                 g_textFormatter.SetText("Letter of Marque");
                 DrawSceneModelScaled(&g_mapIcon, g_infoColumnX[0] - 32, y, 35.0f);
             } else {
@@ -582,7 +661,20 @@ void ShowCareerScreen()
                 } else {
                     nation = (hover <= s_careerRegionRanks - 30) + 2;
                 }
+#ifdef PIRATES_DC
+                nation = (s_careerRegionRanks - hover) / 10;
+#endif
                 g_textFormatter.SetText("@RANK", won);
+#ifdef PIRATES_DC
+                if (IsDcEnabled(DC_Venice)) {
+                    // Right of the row's badges.
+                    int badges = (unsigned char)g_player.promotions[nation];
+                    badges = badges > s_careerMostRankIcons ? s_careerMostRankIcons : badges;
+                    DrawHudText(NULL, g_strBuffer, badges * 23 + g_infoColumnX[0] - 78 + 30,
+                                DcRankRowHeight() * nation + s_dcRankRowStart + 4 + g_infoRowY[1], 51,
+                                MENU_GOLD_COLOUR, HUD_ALIGN_LEFT, -1, 0);
+                } else
+#endif
                 DrawHudText(NULL, g_strBuffer, won * 23 + g_infoColumnX[0] - 78 + 12,
                             (g_hudHeight / 9 + 5) * nation + 131 + g_infoRowY[1], 51, MENU_GOLD_COLOUR,
                             HUD_ALIGN_CENTRED, -1, 0);
@@ -710,6 +802,9 @@ void ShowCareerScreen()
             } else {
                 nation = (region <= s_careerRegionRanks - 30) + 2;
             }
+#ifdef PIRATES_DC
+            nation = (s_careerRegionRanks - region) / 10;
+#endif
             short* rank = &g_player.promotions[nation];
             if ((unsigned char)*rank <= R_LetterOfMarque) {
                 PlayMenuSound(MNS_Back);

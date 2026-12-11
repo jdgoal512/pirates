@@ -1,4 +1,5 @@
 #include "quest/DeliveryMissions.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 
@@ -11,6 +12,9 @@
 #include "quest/Missions.h"
 #include "render/Sky.h"
 #include "sailing/ShipNavigation.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // The colonial nations are the first four; the pirates come after them.
 static const int s_deliveryColonialNations = NAT_Pirate;
@@ -34,6 +38,12 @@ static const int s_deliveryCanoeUpgrades = ~(int)SU_GunUpgrades;
 
 eNation PickNationAtWarWith(int nation)
 {
+#ifdef PIRATES_DC
+    // Director's Cut: bounded (a nation with no war spun forever), the Indians, Jesuits and Venice included.
+    if (DcAllNations()) {
+        return (eNation)DcPickEnemy(nation, 0);
+    }
+#endif
 #ifdef PIRATES_BUGFIX
     // An owner at war with none of the nations drawn (a mod's, or an edited save's) drew for ever. Checked before
     // drawing, so the draws are the original's whenever there is an enemy.
@@ -158,7 +168,11 @@ int SpawnDeliveryMission(int startTown, int targetTown, eShipType shipType, eNat
             hunter.nation = (short)hunterNation;
             hunter.career = CAR_Privateer;
             // The hunter is of the delivery ship's tier.
+#ifdef PIRATES_DC
+            switch (DcSharedShipKind(shipType)) {  // a Carrack is hunted as a treasure galleon (2004: helper C8)
+#else
             switch (shipType % s_deliveryShipTiers) {
+#endif
                 case ST_WarCanoe:
                     hunter.type = ST_SloopOfWar;
                     break;

@@ -54,6 +54,9 @@
 #include "ui/PadLegend.h"
 #include "ui/PadSkip.h"
 #endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 static const int MONTHS_PER_YEAR = 12;
 // A ship model is g_shipTypeModels[type % this].
@@ -269,9 +272,16 @@ void MaroonOnDesertIsland(int shipIndex)
     float shipY;
     if (shipIndex != -1) {
         Ship& marooner = g_ships[shipIndex];
+#ifdef PIRATES_DC
+        // Director's Cut: the Carrack's own model, the treasure galleon's hull shader (2004: helpers C9, C8).
+        spShip = g_shipTypeModels[DcShipKind(marooner.type)].Clone(0);
+        spShip->SetSailDamage(marooner.sailDamage);
+        spShip->SetHullShader(DcSharedShipKind(marooner.type) != 0);
+#else
         spShip = g_shipTypeModels[marooner.type % SHIP_MODEL_COUNT].Clone(0);
         spShip->SetSailDamage(marooner.sailDamage);
         spShip->SetHullShader(marooner.type % SHIP_MODEL_COUNT != 0);
+#endif
         spShip->SetHullDamage(marooner.hullDamage);
         spShip->SetShipNation(g_nationCodes[marooner.nation], FliesCaptainsFlag(shipIndex), shipIndex < FLEET_SIZE);
         if (marooner.upgrades & SU_CopperPlating) {
@@ -361,7 +371,11 @@ void MaroonOnDesertIsland(int shipIndex)
             int angleY = SafeGetAxisAlignedDistance(0, rock * 4 / g_shipTypes[g_ships[shipIndex].type].size);
             SceneModel* placed = DrawModelAt(spShip, (int)shipX, (int)shipY, 0, MAROON_SHIP_ANGLE_X, angleY, angleZ,
                                               -1, g_currentScaledInputLogTimeMs,
+#ifdef PIRATES_DC
+                                              DcShipTier(g_ships[shipIndex].type) * 7 + 75);  // Carrack tier 1
+#else
                                               g_ships[shipIndex].type / SHIP_MODEL_COUNT * 7 + 75);
+#endif
             placed->SetAnimationTime(SHIP_ANIM_SAILS, 1000);
 #ifdef PIRATES_MODERN
             // The flags at exact times: whole ms stepped them above 1000 frames a second.

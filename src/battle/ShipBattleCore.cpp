@@ -59,6 +59,15 @@
 #ifdef PIRATES_MODERN
 #include "core/FrameTime.h"
 #include "ui/PadLegend.h"
+
+#ifdef PIRATES_DC
+#define BATTLE_UPGRADE_BITS SHIP_UPGRADE_BITS  // Director's Cut: with the Boarding Platform
+#else
+#define BATTLE_UPGRADE_BITS 8
+#endif
+#endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
 #endif
 
 // The simulator's battle is fought off this city.
@@ -136,7 +145,12 @@ enum eHitEffect {
 // The size in percent the ship's models are drawn at: larger by tier.
 static __forceinline int ShipModelSize(int shipType)
 {
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack at tier 1, as on the map (the 2004 patch left these battle sites at 27 / 9 = 3).
+    return (DcShipTier(shipType) * 7 + 75) / 4;
+#else
     return (shipType / SHIP_KINDS * 7 + 75) / 4;
+#endif
 }
 
 static __forceinline void RumblePad(float from, float to, unsigned int durationMs)
@@ -591,14 +605,24 @@ int DoShipBattleCore(int forReal)
                 g_battleSmokeModels[side][slot][2] = g_burningSmokeModels[2].Clone(0);
                 g_sinkingSmokeTimes[side][slot] = 3.3333f;
                 if (ship.flags & BSF_InBattle) {
+#ifdef PIRATES_DC
+                    // Director's Cut: the Carrack's own hull, the treasure galleon's battle overlay (2004: C9, C8).
+                    g_battleHullModels[side][slot] = g_shipTypeModels[DcShipKind(ship.type)].Clone(0);
+                    g_battleDeckModels[side][slot] = g_shipBattleModels[DcSharedShipKind(ship.type)].Clone(0);
+#else
                     g_battleHullModels[side][slot] = g_shipTypeModels[ship.type % SHIP_KINDS].Clone(0);
                     g_battleDeckModels[side][slot] = g_shipBattleModels[ship.type % SHIP_KINDS].Clone(0);
+#endif
                     g_battleDeckModels[side][slot]->SetShipNation(side != 0 ? g_nationCodes[ship.nation] : "pir", false,
                                  false);
                     ShowCrewOnDeck(g_battleDeckModels[side][slot], ship.crewCount, ship.type);
                     g_battleHullModels[side][slot]->SetPennant(side == 0 || ship.maneuverability > 3 ? 100 : 0);
                     g_battleHullModels[side][slot]->SetSailDamage(ship.sailDamage);
+#ifdef PIRATES_DC
+                    g_battleHullModels[side][slot]->SetHullShader(DcSharedShipKind(ship.type) != 0);
+#else
                     g_battleHullModels[side][slot]->SetHullShader(ship.type % SHIP_KINDS != 0);
+#endif
                     g_battleHullModels[side][slot]->SetHullDamage(ship.hullDamage);
                     const char* nationCode = side != 0 ? g_nationCodes[ship.nation] : "pir";
                     int targetIndex = side != 0 ? g_battleEnemyShip : 0;
@@ -925,7 +949,7 @@ int DoShipBattleCore(int forReal)
                     DrawHudText(NULL, g_strBuffer, g_hudWidth / 4 + (side != 0 ? g_hudWidth / 2 : 0), top + 28,
                                 66, -1, HUD_ALIGN_CENTRED, -1, 0);
                     int upgrades = -1;
-                    for (int bit = 0; bit < 8; bit++) {
+                    for (int bit = 0; bit < BATTLE_UPGRADE_BITS; bit++) {
                         if (ship.upgrades & (1 << bit)) {
                             upgrades++;
                         }
@@ -943,7 +967,7 @@ int DoShipBattleCore(int forReal)
                         DrawHudPanel(g_hudWidth / 4 - (upgrades + 3) * 16 / 2 + half, top + 47, (upgrades + 3) * 16, 6,
                                   2);
                         int iconX = 0;
-                        for (int bit = 0; bit < 8; bit++) {
+                        for (int bit = 0; bit < BATTLE_UPGRADE_BITS; bit++) {
                             if (ship.upgrades & (1 << bit)) {
                                 DrawHudModel(&g_upgradeIconModels[bit],
                                           iconX + (g_hudWidth / 4 - upgrades * 16 / 2) +
@@ -1060,12 +1084,25 @@ int DoShipBattleCore(int forReal)
                     } else {
 #ifdef PIRATES_MODERN
                         // The trim eased over the frame's share of a tick, every frame.
-                        ship.sailTrimTimeMs = GetSailTrimTimeOverFrame(side, (eShipType)ship.type,
+#ifdef PIRATES_DC
+                        // The original passes the raw type (taken % 9 inside); the Carrack's kind is 9 (2004: the
+                        // type converted to its kind first, 27 -> 9).
+                        ship.sailTrimTimeMs = GetSailTrimTimeOverFrame(side, DcShipKind(ship.type),
                                                                        g_battleWindFromHeading, ship.heading,
                                                                        ship.sailTrimTimeMs, g_battleTicks);
 #else
+                        ship.sailTrimTimeMs = GetSailTrimTimeOverFrame(side, (eShipType)ship.type,
+                                                                       g_battleWindFromHeading, ship.heading,
+                                                                       ship.sailTrimTimeMs, g_battleTicks);
+#endif
+#else
+#ifdef PIRATES_DC
+                        ship.sailTrimTimeMs = GetSailTrimTime(side, DcShipKind(ship.type), g_battleWindFromHeading,
+                                                      ship.heading, ship.sailTrimTimeMs);
+#else
                         ship.sailTrimTimeMs = GetSailTrimTime(side, (eShipType)ship.type, g_battleWindFromHeading,
                                                       ship.heading, ship.sailTrimTimeMs);
+#endif
 #endif
                         int waterZ = (int)g_pWater->m_height;
                         if (ship.hullDamage > 110 && rand() % 20 == 0 && ship.hullDamage < 400) {
@@ -1194,7 +1231,11 @@ int DoShipBattleCore(int forReal)
                                         AttachEffectToNode(hull, "dummy_fx_ship_sinking_froth", &g_sinkingFrothModel,
                                                      (int)(g_sinkingFrothModel.GetAnimationDuration(-1) * 1000.0f),
                                                      (int)(ShipModelSize(ship.type) *
+#ifdef PIRATES_DC
+                                                           g_bowFrothScales[DcSharedShipKind(ship.type)]),
+#else
                                                            g_bowFrothScales[ship.type % SHIP_KINDS]),
+#endif
                                                      100);
                                         QueuePlaySound2D(S2D_ShipBattle_ShipDestroy, 80, -1, -1, NULL, -1.0f, GetShipSoundVariant(ship.type));
                                     }
@@ -1689,7 +1730,11 @@ int DoShipBattleCore(int forReal)
 #endif
                                 }
                                 int hitType = g_battleShips[(1 - side) * BATTLE_SIDE_SLOTS + ball.hitState].type;
+#ifdef PIRATES_DC
+                                int size = ((DcShipTier(hitType) + 3) * (g_shipTypes[hitType].size + 3) + 50) / 4;
+#else
                                 int size = ((hitType / SHIP_KINDS + 3) * (g_shipTypes[hitType].size + 3) + 50) / 4;
+#endif
                                 SceneModel* impact = &g_cannonHitImpactModels[variant];
                                 if (impact != NULL) {
                                     impact->m_bLightsScene = true;
@@ -1913,7 +1958,11 @@ int DoShipBattleCore(int forReal)
                                                 }
                                             }
                                             SceneModel* hitHull = g_battleHullModels[1 - side][target];
+#ifdef PIRATES_DC
+                                            hitHull->SetHullShader(DcSharedShipKind(hitShip.type) != 0);
+#else
                                             hitHull->SetHullShader(hitShip.type % SHIP_KINDS != 0);
+#endif
                                             int damage = hitShip.hullDamage;
                                             if (damage < 0) {
                                                 damage = 0;
@@ -2665,12 +2714,24 @@ int DoShipBattleCore(int forReal)
                 stage = rand() % 2 + 1;
             }
             DuelOutcome outcome;
+#ifdef PIRATES_DC
+            g_dcBoardingPlatformDuel = IsDcEnabled(DC_BoardingPlatform) && (g_ships[0].upgrades & (1 << DC_UPGRADE_BOARDING_PLATFORM));
+#endif
             const DuelOutcome* fought =
+#ifdef PIRATES_DC
+                Duel(stage, &outcome, g_battleShips[0].crewCount, g_battleShips[0].maneuverability,
+                     DcBoardingEnemyCrew(g_battleShips[BATTLE_SIDE_SLOTS].crewCount), g_battleShips[BATTLE_SIDE_SLOTS].maneuverability + 1,
+                     g_battleShips[BATTLE_SIDE_SLOTS].nation, (eVillain)villain, g_battleEnemyShip, NULL, NULL);
+#else
                 Duel(stage, &outcome, g_battleShips[0].crewCount, g_battleShips[0].maneuverability,
                      g_battleShips[BATTLE_SIDE_SLOTS].crewCount, g_battleShips[BATTLE_SIDE_SLOTS].maneuverability + 1,
                      g_battleShips[BATTLE_SIDE_SLOTS].nation, (eVillain)villain, g_battleEnemyShip, NULL, NULL);
+#endif
             g_battleShips[0].crewCount = fought->playerCrew;
             g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
+#ifdef PIRATES_DC
+            g_dcBoardingPlatformDuel = false;
+#endif
             if (fought->wonLost == DO_Won) {
                 g_shipBattleOutcome = SBO_PlayerCapturedShip;
             } else if (g_player.nShips > 1 && g_battleShips[0].crewCount > 1) {

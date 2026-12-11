@@ -1,4 +1,5 @@
 #include "sailing/MapCells.h"
+#include "dc/DcVenice.h"
 
 #include <NiMatrix3.h>
 #include <stdlib.h>
@@ -202,7 +203,11 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
             if (!(stats.flags & CF_SmallTown)) {
                 g_townSizeStep = s_townSizeLarge;
             }
+#ifdef PIRATES_DC
+            switch (DcMapTownType(cityIndex)) {
+#else
             switch (stats.type) {
+#endif
                 case CT_SpanishCity:
                 case CT_EnglishCity:
                 case CT_FrenchCity:
@@ -229,7 +234,11 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                                                        (town.angerAtPlayer / 4 + 30) * g_sailingFrameCount,
                                                        (g_townSizeStep + 12) * size / 8);
 #endif
+#ifdef PIRATES_DC
+                        flag->SetFlagTexture(DcTownFlagCode(cityIndex), CellsWealthStep(stats.wealthLevel));
+#else
                         flag->SetFlagTexture(g_nationCodes[stats.type], CellsWealthStep(stats.wealthLevel));
+#endif
                     }
                     int xMed = x * MED_PER_LO;
                     town.fortXPosMed = xMed;
@@ -397,7 +406,7 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
             int screenX;
             int screenY;
             bool onScreen = WorldToScreenAround(g_heightMap[cell], &screenX, &screenY, loc.xPosMed, loc.yPosMed,
-                                         cityIndex < MAJOR_CITY_COUNT ? 500 : 250);
+                                         cityIndex < MAJOR_CITIES ? 500 : 250);
             int flagshipDistance = GetRoughDistanceFromComponents(g_ships[0].xPosHi / HI_PER_MED - loc.xPosMed,
                                                                   g_ships[0].yPosHi / HI_PER_MED - loc.yPosMed)
                                    / 20;
@@ -407,7 +416,7 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
             }
 
             // A city nearby but off the screen: its name at the screen's edge, towards it.
-            if (!onScreen && playerDistance <= s_offscreenLabelRange && cityIndex < MAJOR_CITY_COUNT
+            if (!onScreen && playerDistance <= s_offscreenLabelRange && cityIndex < MAJOR_CITIES
                 && !(g_gameFlags & GF_InLandingParty) && !inBattle) {
                 int heading = GetHeadingFromVector(x * MED_PER_LO - g_ships[0].xPosHi / HI_PER_MED,
                                                    y * MED_PER_LO - g_ships[0].yPosHi / HI_PER_MED);
@@ -495,7 +504,7 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                                  ? s_thinLabelShadowColour
                                  : s_labelShadowColour;
                 }
-                int textSize = cityIndex < MAJOR_CITY_COUNT ? 900 : 700;
+                int textSize = cityIndex < MAJOR_CITIES ? 900 : 700;
                 DrawWorldText(g_strBuffer, shadow, loc.xPosMed, loc.yPosMed, 661, 0,
                               ANGLE_DEGREES((g_gameFlags & GF_CloseView) ? -90 : -70),
                               g_worldTextHeading, textSize, s_cellsTextBoxFlags, NULL);
@@ -522,6 +531,11 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                     case NAT_Jesuit:
                         colour = s_jesuitLabelColour;
                         break;
+#ifdef PIRATES_DC
+                    case NAT_Venice:
+                        colour = 0xffdc1e64;  // Director's Cut: Venice's crimson, RGB(220, 30, 100)
+                        break;
+#endif
                 }
                 if (g_gameFlags & GF_CloseView) {
                     int direction = ((g_worldTextHeading >> 28) + 1) >> 1 & 7;
@@ -535,7 +549,7 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                                   s_cellsTextBoxFlags, NULL);
                 }
 
-                if (cityIndex < MAJOR_CITY_COUNT) {
+                if (cityIndex < MAJOR_CITIES) {
                     g_textFormatter.SetText("@ECONOMY @NATIONALITY @CITYTYPE", stats.wealthLevel / 50,
                                             (int)stats.nation,
                                       GetCityRank(cityIndex));
@@ -701,6 +715,9 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                         } else {
                             g_townMusicVariant = nation;
                         }
+#ifdef PIRATES_DC
+                        g_townMusicVariant = DcTownMusicVariant(g_townMusicVariant, nation);
+#endif
                         int favour = town.playerFavor;
                         if (g_player.favorWithNations[nation] + favour >= -1
                             && town.angerAtPlayer < ((unsigned char)g_player.promotions[nation] + favour + 2) * 50) {
@@ -718,6 +735,9 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                             } else {
                                 g_townMusicVariant = stats.nation;
                             }
+#ifdef PIRATES_DC
+                            g_townMusicVariant = DcTownMusicVariant(g_townMusicVariant, stats.nation);
+#endif
                         }
                         *townNear = true;
                         *townFade = percent < *townFade ? percent : *townFade;

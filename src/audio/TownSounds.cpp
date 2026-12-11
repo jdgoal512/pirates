@@ -1,4 +1,5 @@
 #include "audio/TownSounds.h"
+#include "dc/DcVenice.h"
 
 #include <NiCamera.h>
 
@@ -45,12 +46,18 @@ void PickTownMusicVariant() {
     int variant = stats.nation;
     if (type < CT_PirateHaven && stats.wealthLevel / POOR_COLONY_WEALTH < 1) {
         g_townMusicVariant = variant + TOWN_MUSIC_POOR_COLONY;
+#ifdef PIRATES_DC
+        g_townMusicVariant = DcTownMusicVariant(g_townMusicVariant, stats.nation);
+#endif
         return;
     }
     if (type == CT_Settlement) {
         variant += TOWN_MUSIC_SETTLEMENT;
     }
     g_townMusicVariant = variant;
+#ifdef PIRATES_DC
+    g_townMusicVariant = DcTownMusicVariant(g_townMusicVariant, stats.nation);
+#endif
 }
 
 void StartTownSounds(bool keepMusic) {

@@ -1,4 +1,5 @@
 #include "game/ShipSpawn.h"
+#include "dc/DcVenice.h"
 
 #include <NiCamera.h>
 #include <stdlib.h>
@@ -20,6 +21,9 @@
 #include "render/SceneModel.h"
 #include "render/Sky.h"
 #include "sailing/ShipNavigation.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 static __forceinline void AddShipFlags(int shipIndex, eShipFlags flags)
 {
@@ -117,6 +121,16 @@ void GetShipName(int shipIndex)
         return;
     }
     int nation = g_ships[shipIndex].nation;
+#ifdef PIRATES_DC
+    // Director's Cut: Venetian ships and the Indians' (Mayan and Aztec names) have their own lists.
+    const char* dcName = DcShipName(shipIndex, nation, ShipTypeOf(shipIndex).type);
+    if (dcName != NULL) {
+        g_sTmpShipName.text = dcName;
+        g_sTmpShipName.gender = 0;
+        g_sTmpShipName.plural = 0;
+        return;
+    }
+#endif
     if (nation > NAT_Pirate) {
         nation = NAT_Spanish;
     }
@@ -294,7 +308,7 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
             return -1;
         }
         if (startCity == -1) {
-            startCity = rand() % MAJOR_CITY_COUNT;
+            startCity = rand() % MAJOR_CITIES;
             const CityStats& start = g_cityStats[startCity];
             int flags = start.flags;
             if ((flags & (CF_Invisible | CF_NoHarbour)) != 0) {
@@ -314,7 +328,7 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
             }
         }
         if (destinationCity == -1) {
-            destinationCity = rand() % MAJOR_CITY_COUNT;
+            destinationCity = rand() % MAJOR_CITIES;
             if (rand() % 2 != 0) {
                 destinationCity = rand() % CITY_COUNT;
             }
@@ -354,7 +368,7 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
     g_ships[shipIndex].nation = g_cityStats[startCity].nation;
     switch (g_cityStats[startCity].nation) {
     case NAT_Spanish:
-        if (destinationCity < MAJOR_CITY_COUNT) {
+        if (destinationCity < MAJOR_CITIES) {
             if (rand() % 300 < g_cityStats[startCity].wealthLevel && g_cityStats[destinationCity].nation == NAT_Spanish
                 && g_cityStats[destinationCity].wealthLevel > 150) {
                 g_ships[shipIndex].type = ST_RoyalGalleon;
@@ -366,7 +380,7 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
         }
         break;
     case NAT_English:
-        if (destinationCity < MAJOR_CITY_COUNT) {
+        if (destinationCity < MAJOR_CITIES) {
             g_ships[shipIndex].type =
                 g_cityStats[startCity].wealthLevel > rand() % 200 ? ST_LargeMerchantman : ST_Merchantman;
         } else {
@@ -374,20 +388,39 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
         }
         break;
     case NAT_French:
-        if (destinationCity < MAJOR_CITY_COUNT) {
+        if (destinationCity < MAJOR_CITIES) {
             g_ships[shipIndex].type = g_cityStats[startCity].wealthLevel > rand() % 200 ? ST_Merchantman : ST_Barque;
         } else {
             g_ships[shipIndex].type = ST_CoastalBarque;
         }
         break;
     case NAT_Dutch:
-        if (destinationCity < MAJOR_CITY_COUNT) {
+        if (destinationCity < MAJOR_CITIES) {
             g_ships[shipIndex].type =
                 g_cityStats[startCity].wealthLevel > rand() % 200 ? ST_WestIndiaman : ST_LargeFluyt;
         } else {
             g_ships[shipIndex].type = ST_Fluyt;
         }
         break;
+#ifdef PIRATES_DC
+    // Director's Cut: the large towns of the other owners launch their own ships (the original had no case:
+    // type 0). The Indians keep the War Canoe.
+    case NAT_Pirate:
+        if (IsDcEnabled(DC_AllOwners)) {
+            g_ships[shipIndex].type = ST_Brigantine;
+        }
+        break;
+    case NAT_Jesuit:
+        if (IsDcEnabled(DC_AllOwners)) {
+            g_ships[shipIndex].type = ST_MailRunner;
+        }
+        break;
+    case NAT_Venice:
+        if (IsDcEnabled(DC_Venice)) {
+            g_ships[shipIndex].type = DcVenetianShipType();
+        }
+        break;
+#endif
     }
 
     int xPosHi = g_cityLocations[startCity].xPosMed * HI_PER_MED;
@@ -476,7 +509,7 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
     int destinationNation = g_cityStats[destinationCity].nation;
     if (RelationBetween(startNation, destinationNation) == WP_War) {
         g_ships[shipIndex].type = rand() % 2 != 0 ? ST_Sloop : ST_Pinnace;
-        if (destinationCity < MAJOR_CITY_COUNT) {
+        if (destinationCity < MAJOR_CITIES) {
             if (rand() % 2 == 0) {
                 g_ships[shipIndex].type = ST_Sloop;
             } else {
@@ -647,8 +680,14 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
     if (escortIndex != -1) {
         if ((rand() % 300 <= g_cities[g_ships[shipIndex].startingCity].angerAtPlayer
              || rand() % 300 <= g_cities[g_ships[shipIndex].destinationCity].angerAtPlayer)
+#ifdef PIRATES_DC
+            // A Carrack is escorted like a treasure galleon (2004: helper C8).
+            && (DcSharedShipKind(g_ships[shipIndex].type) == ST_TradeGalleon
+                || DcSharedShipKind(g_ships[shipIndex].type) == ST_Merchantman
+#else
             && (g_ships[shipIndex].type % SHIP_KINDS == ST_TradeGalleon
                 || g_ships[shipIndex].type % SHIP_KINDS == ST_Merchantman
+#endif
                 || (g_ships[shipIndex].nation == g_cityStats[g_ships[shipIndex].startingCity].nation
                     && g_cities[g_ships[shipIndex].startingCity].angerAtPlayer >= 100
                     && g_ships[shipIndex].career == CAR_NothingSpecial))) {
@@ -756,7 +795,7 @@ int SpawnTradeShip(int homeCity)
     }
 #endif
     g_ships[shipIndex].startingCity = (short)homeCity;
-    for (int city = 0; city < MAJOR_CITY_COUNT; city++) {
+    for (int city = 0; city < MAJOR_CITIES; city++) {
         const CityStats& stats = g_cityStats[city];
         if ((stats.flags & CF_HasPort) == 0 || city == homeCity || (stats.flags & CF_Invisible) != 0) {
             continue;

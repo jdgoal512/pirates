@@ -1,4 +1,5 @@
 #include "game/SaveGame.h"
+#include "dc/DcVillains.h"
 
 #include <string.h>
 
@@ -271,7 +272,7 @@ void ResetPlayer(bool bResetMissions, eResetPlayer resetType) {
             g_player.favorWithNations[nation] /= 2;
         }
     }
-    for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+    for (int i = 0; i < MAJOR_CITIES; ++i) {
         g_cities[i].angerAtPlayer = 0;
         g_cities[i].playerFavor /= 2;
         g_cityStats[i].flags = g_cityStats[i].flags & ~CF_PlayerInstalledGovernor;
@@ -518,6 +519,9 @@ bool LoadSavedGame(int* pXPosLo, char* saveName, int bHeaderOnly, bool bShowFeed
             mode = SV_LoadOld;
         }
         ok &= LoadOrSaveGameCore(mode);
+#ifdef PIRATES_DC
+        DcRefreshVillains();  // the loaded game's evil foreigners
+#endif
         ok &= g_stream.Close() == 0;
         if (g_eraStartYear == 0) {
             g_eraStartYear = SAVE_DEFAULT_ERA_START_YEAR;

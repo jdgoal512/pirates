@@ -11,6 +11,9 @@
 #include "sailing/SailingLoop.h"
 #include "sailing/WorldLocations.h"
 #include "ui/MessageBox.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 void LoadGameModels()
 {
@@ -64,6 +67,15 @@ void LoadGameModels()
     g_shipTypeModels[7].SetShipNation("fre", false, false);
     g_shipTypeModels[8].Load("treasure_galleon.kfm", SMF_NONE, g_spModelRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_shipTypeModels[8].SetLowDetailModel("treasure_galleon-lowend.kfm");
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack's actor (Pak9) in hull slot 9, the original's unused constructed slot (2004: hook
+    // after the treasure galleon's low-detail model).
+    if (IsDcEnabled(DC_Carrack)) {
+        g_shipTypeModels[DC_CARRACK_KIND].Load("carrack.kfm", SMF_NONE, g_spModelRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0,
+                                               0);
+        g_shipTypeModels[DC_CARRACK_KIND].SetLowDetailModel("carrack-lowend.kfm");
+    }
+#endif
     g_shipBattleModels[0].Load("tartane-battle.kfm", SMF_BACKGROUND | SMF_LOAD_ANIMATIONS, g_spModelRoot, 0, 0, 0, 0,
                                MODEL_WHITE, 0, 0, 0, 0);
     g_shipBattleModels[1].Load("sloop1-battle.kfm", SMF_BACKGROUND | SMF_LOAD_ANIMATIONS, g_spModelRoot, 0, 0, 0, 0,
@@ -83,7 +95,12 @@ void LoadGameModels()
     g_shipBattleModels[8].Load("treasure_galleon-battle.kfm", SMF_BACKGROUND | SMF_LOAD_ANIMATIONS, g_spModelRoot, 0,
                                0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     // The map's ships start undamaged, with their options applied and their properties updated.
+#ifdef PIRATES_DC
+    // With the Carrack's (the 2004 patch left it out of this loop).
+    for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + DcShipKindCount(); model++) {
+#else
     for (SceneModel* model = g_shipTypeModels; model <= &g_shipTypeModels[SHIP_KINDS - 1]; model++) {
+#endif
         model->GetRoot();
         model->SetHullDamage(0);
         model->ApplyShipOptions(0);
@@ -337,10 +354,19 @@ void LoadGameModels()
                           0, 0);
     g_questIcons[23].Load("treasuremapIcon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0,
                           0);
+#ifdef PIRATES_DC
+    // Raymondo's and the kidnappers' icons: the generic one while they are pools of evil foreigners.
+    const bool villainPools = IsDcEnabled(DC_VillainPools);
+    g_questIcons[25].Load(villainPools ? "evilForeigner_Icon.dds" : "evilForeigner03_Icon.dds", SMF_BACKGROUND,
+                          g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+    g_questIcons[24].Load(villainPools ? "evilForeigner_Icon.dds" : "evilForeigner04_Icon.dds", SMF_BACKGROUND,
+                          g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+#else
     g_questIcons[25].Load("evilForeigner03_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0,
                           0, 0, 0);
     g_questIcons[24].Load("evilForeigner04_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0,
                           0, 0, 0);
+#endif
     g_questIcons[26].Load("marquis_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_dialogFrameModels[0].Load("TBB_UL.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_dialogFrameModels[1].Load("TBB_UR.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
@@ -372,5 +398,9 @@ void LoadGameModels()
                                 MODEL_WHITE, 0, 0, 0, 0);
     g_upgradeIconModels[7].Load("upgrade_bronzeCannon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0,
                                 MODEL_WHITE, 0, 0, 0, 0);
+#ifdef PIRATES_DC
+    g_upgradeIconModels[DC_UPGRADE_BOARDING_PLATFORM].Load("upgrade_boardingPlatform.dds", SMF_BACKGROUND,
+                                                           g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+#endif
     LoadLocationModels();
 }

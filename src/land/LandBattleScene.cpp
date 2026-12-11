@@ -1,4 +1,5 @@
 #include "land/LandBattleScene.h"
+#include "dc/DcWorld.h"
 
 #include <math.h>
 #include <new>
@@ -514,6 +515,79 @@ void GenerateLandTerrain()
     }
 }
 
+#ifdef PIRATES_DC
+// Director's Cut (DC_LandBattles): the defenders wear their town owner's colours - s e f d, the Pirates and Indians
+// s, the Jesuits j, Venice v (Pak9 has the j and v sets; the original loaded the Spanish set for every town).
+static char s_landArmyLetter = 's';
+static String s_landArmyModel;
+static const char* LandArmyModel(const char* vanilla, const char* stem)
+{
+    if (s_landArmyLetter == 's') {
+        return vanilla;
+    }
+    // With DC_LandBattles off the nation-uniforms fix still colours the English, French and Dutch sets (the fix
+    // never knew the Jesuit and Venetian ones, which live in Pak9).
+    if (!IsDcEnabled(DC_LandBattles)
+        && (s_landArmyLetter == 'j' || s_landArmyLetter == 'v' || !IsFixEnabled(FIX_NationUniforms))) {
+        return vanilla;
+    }
+    s_landArmyModel.Format("%s_%c.kfm", stem, s_landArmyLetter);
+    return s_landArmyModel.m_chars;
+}
+#define LAND_ARMY_MODEL(vanilla, stem) LandArmyModel(vanilla, stem)
+
+// The restored artillery and the Indian allies, once both sides are placed.
+static void DcFinishLandArmies()
+{
+    if (!IsDcEnabled(DC_LandBattles) || g_landNativeVillage) {
+        return;
+    }
+    // Artillery (type 4: stats, model and combat were there, no defender was ever made one): with four defender
+    // units one infantry unit by the gate becomes a battery, with eight two.
+    int units = 0;
+    for (int i = 0; i < LAND_UNITS_PER_SIDE; i++) {
+        if (g_landUnits[LAND_SIDE_DEFENDERS][i].figures != 0) {
+            units++;
+        }
+    }
+    int batteries = units >= 8 ? 2 : units >= 4 ? 1 : 0;
+    for (int i = 1; i < LAND_UNITS_PER_SIDE && batteries != 0; i++) {
+        LandUnit& unit = g_landUnits[LAND_SIDE_DEFENDERS][i];
+        if (unit.figures != 0 && unit.type == LUT_Soldiers) {
+            unit.type = LUT_Artillery;
+            unit.movesLeft = 1;
+            batteries--;
+        }
+    }
+    // Indian allies (the Piratepedia's axemen and bowmen 'may fight for you'): favour 1+ with the Indians brings one
+    // unit half the time, 5+ one unit and half the time a second; six to eight figures beside the player's officers.
+    int favor = g_player.favorWithNations[NAT_Indian];
+    int allies = favor >= 5 ? 1 + rand() % 2 : favor >= 1 ? rand() % 2 : 0;
+    const LandUnit& leader = g_landUnits[LAND_SIDE_PARTY][0];
+    for (int ally = 0; ally < allies; ally++) {
+        for (int ring = 1; ring <= 3; ring++) {
+            bool placed = false;
+            for (int d = 0; d < DIR_COUNT && !placed; d++) {
+                int x = leader.gridX + g_dirToXOffset[d] * ring;
+                int y = leader.gridY + g_dirToYOffset[d] * ring;
+                if (x < 0 || y < 0 || x >= LAND_GRID_SIZE || y >= LAND_GRID_SIZE || g_landTerrain[x][y] == LT_Blocked
+                    || FindLandUnitAt(x, y, LAND_ANY_SIDE)) {
+                    continue;
+                }
+                AddLandUnit(LAND_SIDE_PARTY, rand() % 2 ? LUT_NativeArchers : LUT_NativeScouts, rand() % 3 + 6, x, y,
+                            DIR_E);
+                placed = true;
+            }
+            if (placed) {
+                break;
+            }
+        }
+    }
+}
+#else
+#define LAND_ARMY_MODEL(vanilla, stem) vanilla
+#endif
+
 void SetUpLandBattle(int city)
 {
     WaitCursor waitCursor;
@@ -521,8 +595,19 @@ void SetUpLandBattle(int city)
     g_landSavedGameFlags = g_gameFlags;
     g_spTimeOfDay = LoadNif("landbattle_light.nif");
     g_landShowGrid = g_difficulty == 0;
+#ifdef PIRATES_DC
+    g_landNativeVillage = city == DcHideoutCity();  // Montalban's hideout (46 with Bermuda)
+#else
     g_landNativeVillage = city == LAND_NATIVE_VILLAGE;
+#endif
     g_landReachedGate = false;
+#ifdef PIRATES_DC
+    {
+        int owner = g_cityStats[city].nation;
+        s_landArmyLetter = owner >= NAT_Spanish && owner <= NAT_Dutch ? "sefd"[owner]
+                           : owner == NAT_Jesuit ? 'j' : owner == NAT_Venice ? 'v' : 's';
+    }
+#endif
     g_timeOfDay = s_landNoonTime;
     SetTimeOfDay(s_landNoonTime);
     g_landWaterWasShown = g_pWater->m_bShown;
@@ -569,7 +654,9 @@ void SetUpLandBattle(int city)
         new SceneModel("land_battle_crew_6.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_Gunmen][2] =
         new SceneModel("land_battle_crew_7.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
-    // The defenders' models: the Spanish set, whatever the town's nation.
+    // The defenders' models: the Spanish set, whatever the town's nation. (With the Director's Cut compiled in,
+    // LAND_ARMY_MODEL below picks the town owner's set instead; see LandArmyModel.)
+#ifndef PIRATES_DC
     const char* soldierModel = "musk_s.kfm";
     const char* cavalryModel = "cav_s.kfm";
     const char* officerModel = "land_battle_cpt_grd_s.kfm";
@@ -599,18 +686,19 @@ void SetUpLandBattle(int city)
         }
     }
 #endif
+#endif
     g_landUnitModels[LUT_Soldiers][0] =
-        new SceneModel(soldierModel, 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+        new SceneModel(LAND_ARMY_MODEL("musk_s.kfm", "musk"), 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_Cavalry][0] =
-        new SceneModel(cavalryModel, 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+        new SceneModel(LAND_ARMY_MODEL("cav_s.kfm", "cav"), 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_Artillery][0] =
-        new SceneModel("art_s.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+        new SceneModel(LAND_ARMY_MODEL("art_s.kfm", "art"), 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_NativeArchers][0] =
         new SceneModel("indian_archer.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_NativeScouts][0] =
         new SceneModel("indian_scout.kfm", 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_landUnitModels[LUT_Officers][0] =
-        new SceneModel(officerModel, 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+        new SceneModel(LAND_ARMY_MODEL("land_battle_cpt_grd_s.kfm", "land_battle_cpt_grd"), 0, g_spActorRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     // The captain: one model and four copies, each in its own clothes.
     g_landUnitModels[LUT_Captain][0] =
         LoadCharacterModel(g_spActorRoot, "land_battle_pc.kfm", 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0, 0);
@@ -814,6 +902,9 @@ void SetUpLandBattle(int city)
                 rand() % 2 != 0 ? LUT_NativeScouts : LUT_NativeArchers;
         }
     }
+#ifdef PIRATES_DC
+    DcFinishLandArmies();
+#endif
 }
 
 void EndLandBattle()

@@ -1,4 +1,7 @@
 #include "town/Tavern.h"
+#include "dc/DcVillains.h"
+#include "dc/DcWorld.h"
+#include "dc/DcTavern.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +43,9 @@
 #include "ui/MapScreen.h"
 #include "ui/MessageBox.h"
 #include "ui/StatusScreen.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // The tavern's conversations (TownSceneAnimation's numbering: the hundreds are the person, the units the step),
 // named after their event codes in the .kfm files. Each conversation ends with the player's idle beside the person.
@@ -288,6 +294,12 @@ void VisitTavern(int cityIndex)
         if (g_eventLog[eventIndex].type == LE_PlayerVisitedCity) {
             eventIndex = g_logEventCount - 2;
         }
+#ifdef PIRATES_DC
+        // Director's Cut: the newest world news of the last 12 entries rather than the player's own last entry.
+        if (DcTavernNewsEntry() != -1) {
+            eventIndex = DcTavernNewsEntry();
+        }
+#endif
         if (eventIndex == -1) {
             g_textFormatter.SetText("A motley collection of @CITYNAME's finest have gathered at the tavern this "
                                     "evening.",
@@ -388,6 +400,9 @@ void VisitTavern(int cityIndex)
                         mission = GetClosestCityMission(cityIndex, BMT_VillainRoaming, MT_Any);
                     }
                     if (mission > 0) {
+#ifdef PIRATES_DC
+                        DcFocusVillainMission(mission);  // the bartender's evil foreigner: name, portrait, duel
+#endif
                         PlayTownSceneAnimation(TAVERN_ANIM_BARTENDER_SECRET_POINT);
                         int villainShip = g_missions[mission].ship;
                         if ((villainShip != -1 && g_ships[villainShip].type >= 0 &&
@@ -532,6 +547,9 @@ void VisitTavern(int cityIndex)
                                         StopDialogSounds();
                                         if (options.victoryChoice == TAVERN_CHOICE_BRIBE_ACCEPTED) {
                                             g_player.specialItems[options.bribeItem]++;
+#ifdef PIRATES_DC
+                                            DcArtifactFavor(options.bribeItem);
+#endif
                                             g_topPirates[0].uniqueItems++;
                                         } else {
                                             g_player.stock[GT_Gold] += g_missions[mission].reward;
@@ -541,7 +559,12 @@ void VisitTavern(int cityIndex)
                                                                      s_tavernCriminalCaughtFavor);
                                         }
                                     } else {
+#ifdef PIRATES_DC
+                                        AddLogEvent(LE_PlayerCapturedVillain, g_missions[mission].detailedType,
+                                                    DcVillainLogId(mission), 0);  // arg2: which evil foreigner
+#else
                                         AddLogEvent(LE_PlayerCapturedVillain, g_missions[mission].detailedType, 0, 0);
+#endif
                                     }
                                     if (g_missions[mission].detailedType == MT_DefeatRaymondo) {
                                         StopDialogSounds();
@@ -876,6 +899,12 @@ void VisitTavern(int cityIndex)
             } else {
                 PlayTownSceneAnimation(TAVERN_ANIM_BARMAID_GENERIC);
                 int questToShow = 0;
+#ifdef PIRATES_DC
+                // Director's Cut: the barmaid leads with the most urgent world news she has not told yet.
+                if (DcBarmaidNews()) {
+                    g_talkedToInTavern |= TP_Barmaid;
+                } else
+#endif
                 if (rand() % 3 != 0 || (questToShow = GetClosestVillainQuestInfo(stats.xPosLo, stats.yPosLo)) == 0) {
                     do {
                         g_strBuffer[0] = '\0';
@@ -1112,7 +1141,13 @@ void VisitTavern(int cityIndex)
                                                                s.nation, s.type);
                                     s.flags = s.flags | (SF_Rumoured | SF_TippedOff);
                                     s.speed = 0;
+#ifdef PIRATES_DC
+                                    // The Carrack's own model (the 2004 patch's helper C8 here showed the
+                                    // treasure galleon).
+                                    SetMessagePicture(DcShipKind(s.type) + PIC_SHIP_CLASS, s.nation);
+#else
                                     SetMessagePicture(s.type % SHIP_KINDS + PIC_SHIP_CLASS, s.nation);
+#endif
                                     PlayTownSceneAnimation(TAVERN_ANIM_BARMAID_SECRET);
                                 }
                                 break;
@@ -1324,6 +1359,9 @@ void VisitTavern(int cityIndex)
                             g_player.stock[GT_Gold] -= cost;
                             g_topPirates[0].uniqueItems++;
                             g_player.specialItems[item]++;
+#ifdef PIRATES_DC
+                            DcArtifactFavor(item);
+#endif
                             travelerAnimation = TAVERN_ANIM_TRAVELER_BUY_ITEM;
                         } else {
                             StopDialogSounds();
@@ -1335,7 +1373,7 @@ void VisitTavern(int cityIndex)
                 travelerNews: {
                     int newsCity;
                     for (int tries = 0; tries < s_tavernNewsTries; ++tries) {
-                        newsCity = rand() % MAJOR_CITY_COUNT;
+                        newsCity = rand() % MAJOR_CITIES;
                         if (!(g_cityStats[newsCity].flags & CF_DetailsKnown) &&
                             !(g_cityStats[newsCity].flags & CF_Invisible)) {
                             break;

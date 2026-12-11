@@ -1,4 +1,5 @@
 #include "ui/HallOfFame.h"
+#include "dc/DcVenice.h"
 
 #include <string.h>
 
@@ -51,7 +52,7 @@ void ComputeChampionRecord(ChampionRecord* record)
     record->city = g_lastCityVisited;
     record->difficulty = g_difficulty;
     int estate = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         estate += g_cities[city].playerEstate;
     }
     record->wealthPoints = 0;
@@ -81,7 +82,7 @@ void ComputeChampionRecord(ChampionRecord* record)
     }
     record->romancePoints = 0;
     record->romanceCity = -1;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         if (g_cities[city].romanceProgress != 0 && (g_cityStats[city].flags & CF_Invisible) == 0) {
             int score = g_cities[city].romanceProgress + (g_cities[city].daughterBeauty & s_championRomanceBeautyMask);
             if (score > record->romancePoints) {
@@ -739,7 +740,7 @@ void FormatRetirementText(ChampionRecord record)
     }
 
     int estate = 0;
-    for (int city = 0; city < MAJOR_CITY_COUNT; ++city) {
+    for (int city = 0; city < MAJOR_CITIES; ++city) {
         estate += g_cities[city].playerEstate;
     }
     const char* wealth;
@@ -809,6 +810,6 @@ String GetDaughterIconPath(int city)
     looks[2] = "beau";
     String path;
     path.Format("daug_%s_%c%1d_icon.dds", looks[g_cities[city].daughterBeauty],
-                "sefd"[g_cityStats[city].nation], (city & 1) + 1);
+                DcNationLetter("sefdv", g_cityStats[city].nation == 7 ? 4 : g_cityStats[city].nation), (city & 1) + 1);
     return path;
 }

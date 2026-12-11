@@ -154,6 +154,27 @@ static const char* const CONFIG_CANUCK = "Canuck";
 bool g_fixEnabled[FIX_COUNT];
 
 static const char* const s_fixGroup = "Fixes";
+#ifdef PIRATES_DC
+bool g_dcEnabled[DC_COUNT];
+static const char* const s_dcGroup = "DirectorsCut";
+// Each Director's Cut feature's [DirectorsCut] key, by eDcFeature.
+static const char* const s_dcKeys[DC_COUNT] = {
+    "ShipRoutes",
+    "FamousPirates",
+    "WorldEvents",
+    "Raids",
+    "TavernNews",
+    "VillageBombard",
+    "AllOwners",
+    "Venice",
+    "BoardingPlatform",
+    "Waterfalls",
+    "LandBattles",
+    "Bermuda",
+    "Carrack",
+    "VillainPools",
+};
+#endif
 // Each gameplay fix's [Fixes] key and its line on the options page's Gameplay Fixes list, by eGameplayFix.
 struct FixOption {
     eGameplayFix fix;
@@ -206,6 +227,10 @@ const char* GetFixLabel(eGameplayFix fix) {
 
 static void LoadFixOptions(IniFile* ini, const String& path);
 static void WriteFixOptions(IniFile* ini);
+#ifdef PIRATES_DC
+static void LoadDcOptions(IniFile* ini, const String& path);
+static void WriteDcOptions(IniFile* ini);
+#endif
 // The Challenge Pack's mods, rebuilt (game/Challenge.h): the [Challenge] group.
 static const char* const s_challengeGroup = "Challenge";
 static const char* const CONFIG_AGING_RATE = "AgingRate";
@@ -421,6 +446,11 @@ void LoadConfigFile(const char* fileName) {
         g_fixEnabled[i] = true;
     }
 #endif
+#ifdef PIRATES_DC
+    for (int i = 0; i < DC_COUNT; i++) {
+        g_dcEnabled[i] = true;
+    }
+#endif
     if (ini.Load(path.m_chars)) {
         int value;
         ini.SetGroup(CONFIG_GROUP);
@@ -535,6 +565,16 @@ void LoadConfigFile(const char* fileName) {
         if (ini.GetInt(CONFIG_SKIP_MOVIE, &value)) {
             g_bSkipMovie = value != 0;
         }
+#ifdef PIRATES_DC
+        // Director's Cut: the ambient flocks default to rare instead of never (Config.ini still overrides): dolphins
+        // 1 in 1500 sailing ticks, at most 2; parrots near the coast 1 in 2500, at most 3 (FINDINGS 18).
+        g_maxDolphins = 2;
+        g_dolphinFreq = 1500;
+        g_dolphinsStartAt = 4;
+        g_maxGulls = 3;
+        g_gullFreq = 2500;
+        g_gullsEndAt = 1;
+#endif
         ini.GetInt(CONFIG_MAX_DOLPHINS, &g_maxDolphins);
         ini.GetInt(CONFIG_DOLPHIN_FREQ, &g_dolphinFreq);
         ini.GetInt(CONFIG_DOLPHINS_START_AT, &g_dolphinsStartAt);
@@ -549,6 +589,12 @@ void LoadConfigFile(const char* fileName) {
         LoadCheatOptions(&ini, path);
         LoadFixOptions(&ini, path);
         LoadChallengeOptions(&ini, path);
+#endif
+#ifdef PIRATES_DC
+        LoadDcOptions(&ini, path);
+        if (IsDcEnabled(DC_Venice)) {
+            g_nationCodes[NAT_Venice] = "ven";  // flags, pennants, liveries and crews of Pak9 (vanilla: "set")
+        }
 #endif
     }
     if (g_windowWidth == 0) {
@@ -695,6 +741,9 @@ void WriteConfigFile(const char* fileName) {
     WriteFixOptions(&ini);
     WriteChallengeOptions(&ini);
 #endif
+#ifdef PIRATES_DC
+    WriteDcOptions(&ini);
+#endif
     ini.Save(path.m_chars, false);
 }
 
@@ -717,6 +766,33 @@ static void LoadFixOptions(IniFile* ini, const String& path) {
         ini->Save(path.m_chars, false);
     }
 }
+
+#ifdef PIRATES_DC
+// Reads the [DirectorsCut] group as LoadFixOptions reads [Fixes]: a missing key writes the group back with defaults.
+static void LoadDcOptions(IniFile* ini, const String& path) {
+    bool missing = false;
+    ini->AddGroup(s_dcGroup);
+    for (int i = 0; i < DC_COUNT; i++) {
+        int value;
+        if (ini->GetInt(s_dcKeys[i], &value)) {
+            g_dcEnabled[i] = value != 0;
+        } else {
+            missing = true;
+        }
+    }
+    if (missing) {
+        WriteDcOptions(ini);
+        ini->Save(path.m_chars, false);
+    }
+}
+
+static void WriteDcOptions(IniFile* ini) {
+    ini->AddGroup(s_dcGroup);
+    for (int i = 0; i < DC_COUNT; i++) {
+        WriteConfigBool(ini, s_dcKeys[i], g_dcEnabled[i]);
+    }
+}
+#endif
 
 static void WriteFixOptions(IniFile* ini) {
     ini->AddGroup(s_fixGroup);
@@ -1177,7 +1253,16 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
     HCURSOR previousCursor = GetCursor();
     SetCursor(waitCursor);
 #endif
-    if (g_textFormatter.LoadTokens("Text.INI")) {
+    bool textLoaded;
+#ifdef PIRATES_DC
+    // Director's Cut: Txtv.INI (Pak9) is Text.INI with the Venetian names, the Carrack and the Boarding Platform.
+    textLoaded = ((IsDcEnabled(DC_Venice) || IsDcEnabled(DC_BoardingPlatform) || IsDcEnabled(DC_Carrack))
+                  && g_textFormatter.LoadTokens("Txtv.INI"))
+                 || g_textFormatter.LoadTokens("Text.INI");
+#else
+    textLoaded = g_textFormatter.LoadTokens("Text.INI");
+#endif
+    if (textLoaded) {
         g_textFormatter.m_output = g_strBuffer;
         g_textFormatter.m_outputSize = sizeof(g_strBuffer);
         g_textFormatter.m_tokenPrefix = '@';

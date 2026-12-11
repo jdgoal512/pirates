@@ -97,6 +97,12 @@ void Pedia::Close() {
 }
 
 void GetPediaFileName(String* path) {
+#ifdef PIRATES_DC
+    if (IsDcEnabled(DC_Venice)) {
+        *path = "opediv" + g_textFormatter.GetLanguageCode() + ".txt";  // Pak9: with the Venice entry
+        return;
+    }
+#endif
     *path = "opedia" + g_textFormatter.GetLanguageCode() + ".txt";
 }
 

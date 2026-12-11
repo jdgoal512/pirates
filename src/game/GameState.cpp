@@ -1,4 +1,5 @@
 #include "game/GameState.h"
+#include "dc/DcWorld.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -87,6 +88,14 @@ void InitializeGameData() {
         g_warPeace[nation * NATION_SLOTS + NAT_Pirate] = WP_War;
         g_warPeace[nation * NATION_SLOTS + NAT_Indian] = WP_War;
     }
+#ifdef PIRATES_DC
+    // Director's Cut: Venice starts at war with Spain (a nation with no enemy would spin the 'nation at war with'
+    // picks forever).
+    if (IsDcEnabled(DC_Venice)) {
+        g_warPeace[NAT_Venice + NAT_Spanish * NATION_SLOTS] = WP_War;
+        g_warPeace[NAT_Spanish + NAT_Venice * NATION_SLOTS] = WP_War;
+    }
+#endif
 
     memset(g_cities, 0, sizeof(g_cities));
     memset(g_cityLastShipTicks, 0, sizeof(g_cityLastShipTicks));
@@ -96,10 +105,13 @@ void InitializeGameData() {
     }
     LoadShipNames();
     LoadCityNames();
+#ifdef PIRATES_DC
+    DcNameBermuda();
+#endif
     LoadPirateNames();
     NamePlayerShipsRevenge();
 
-    for (City* c = g_cities; c < g_cities + MAJOR_CITY_COUNT; ++c) {
+    for (City* c = g_cities; c < g_cities + MAJOR_CITIES; ++c) {
         int beauty = rand() % 3;
         c->escortOrAttackMission = -1;
         c->unusedMission = -1;
@@ -125,7 +137,7 @@ void InitializeGameData() {
             c.sophistication = (short)(stats.wealthLevel / 2);
         }
         short dir;
-        if (i < MAJOR_CITY_COUNT) {
+        if (i < MAJOR_CITIES) {
             dir = (short)(((int)((unsigned int)loc.pierHeading >> 24) + 16) >> 5 & 7);
         } else {
             dir = (short)GetShipLaunchDirection(i);
@@ -420,7 +432,34 @@ void AdjustFavorAfterAttack(int favorPoints, int bAngerNations, eNation attacked
             entry.offended |= 1 << nation;
         }
     }
+#ifdef PIRATES_DC
+    DcFavorForOwners(attackedNation, favorPoints, bAngerNations != 0);
+#endif
 }
+
+#ifdef PIRATES_DC
+void DcFavorForOwners(int victim, int amount, bool hostile)
+{
+    if (!IsDcEnabled(DC_Venice) && !IsDcEnabled(DC_AllOwners)) {
+        return;
+    }
+    if (victim < 0 || victim >= NATION_SLOTS) {
+        return;
+    }
+    for (int nation = NAT_Pirate; nation < NATION_SLOTS; ++nation) {
+        eWarPeace relation = g_warPeace[victim + nation * NATION_SLOTS];
+        short& favor = g_player.favorWithNations[nation];
+        if (relation == WP_War) {
+            favor += (short)amount;
+        } else if (relation == WP_PeaceTreaty && hostile && g_difficulty != 0 && favor > -5) {
+            favor -= (short)amount;
+            if (favor < -5) {
+                favor = -5;
+            }
+        }
+    }
+}
+#endif
 
 void AddCityFavorAndUpdateLog(int cityIndex, int favorPoints) {
     g_cities[cityIndex].playerFavor += (short)favorPoints;
@@ -598,6 +637,14 @@ int ApproachTown(int cityIndex) {
         BeginPlunderScene(PS_LAND_BATTLE, -1, false);
         g_textFormatter.SetText("The sack of @CITYNAME yields a ransom of @NUM gold pieces!\n", cityNames[cityIndex],
                      ransom);
+#ifdef PIRATES_DC
+        int silver = DcSilverTrainSack(cityIndex);
+        if (silver != 0) {
+            g_textFormatter.AppendText("The Silver Train was waiting in the town! Its silver is worth another @NUM gold "
+                                       "pieces.\n", silver);
+            ransom += silver;
+        }
+#endif
         WordWrap(48, 0);
         ShowMessageBox(g_hudWidth / 16, g_hudHeight / 16, "", 0, -1,
                               DrawPlunderScene, 0, -1, 0, 0);
@@ -614,14 +661,33 @@ int ApproachTown(int cityIndex) {
 #endif
         if (g_player.crew > soldiers && !(stats.flags & CF_MarriedDaughter)) {
             g_textFormatter.SetText("Would you like to appoint a new governor?\n");
+            int lastGovernor = NAT_Dutch;
+#ifdef PIRATES_DC
+            // Director's Cut: all eight owners, in id order (the choice is the nation). Pirates, Indians and
+            // Jesuits make the town a haven, village or mission (type = owner, as the crowns'); Venice keeps the
+            // town's crown type (or the settlement's).
+            if (IsDcEnabled(DC_Venice) || IsDcEnabled(DC_AllOwners)) {
+                g_textFormatter.AppendText(" Yes, a Spanish Viceroy.\n Yes, an English Lord.\n Yes, a French "
+                                            "Nobleman.\n Yes, a Dutch Burgher.\n Yes, a Pirate Captain.\n Yes, an "
+                                            "Indian Chief.\n Yes, a Jesuit Abbot.\n Yes, a Venetian Patrician.\n "
+                                            "No thanks.\n");
+                lastGovernor = NAT_Venice;
+            } else
+#endif
             g_textFormatter.AppendText(" Yes, a Spanish Viceroy.\n Yes, an English Lord.\n Yes, a French "
                                         "Nobleman.\n Yes, a Dutch Burgher.\n No thanks.\n");
             int governor = ShowMessageBox(g_hudWidth / 16, g_hudHeight / 16, "", 1 << stats.nation,
                                                  -1, DrawPlunderScene, 0, -1, 0, 0);
             g_framesToSkip = 1;
-            if (governor != -1 && governor <= NAT_Dutch && governor != stats.nation) {
+            if (governor != -1 && governor <= lastGovernor && governor != stats.nation) {
                 char nation = (char)governor;
-                stats.type = (eCityType)governor;
+                int type = governor;
+#ifdef PIRATES_DC
+                if (governor == NAT_Venice) {
+                    type = stats.type == CT_Settlement || stats.type < CT_PirateHaven ? stats.type : CT_SpanishCity;
+                }
+#endif
+                stats.type = (eCityType)type;
                 stats.nation = nation;
                 AddLogEvent(LE_PlayerCapturedTown, cityIndex, nation, 0);
                 AddCityFavorAndUpdateLog(cityIndex, 2);

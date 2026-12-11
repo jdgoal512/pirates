@@ -87,7 +87,7 @@ void UpdateWorldShips()
     }
     int distance = g_nearestShipDistance + 1;
     g_baseWorldRate = distance * 2;
-    if (g_baseWorldRate > g_nearestTownDistance / 2 && g_flagshipNearestCity < MAJOR_CITY_COUNT) {
+    if (g_baseWorldRate > g_nearestTownDistance / 2 && g_flagshipNearestCity < MAJOR_CITIES) {
         g_baseWorldRate = g_nearestTownDistance / 2;
     }
     g_cameraZoomTarget = g_baseWorldRate;

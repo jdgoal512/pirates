@@ -1,4 +1,5 @@
 #include "game/EventLog.h"
+#include "dc/DcVillains.h"
 
 #include <new>
 #include <string.h>
@@ -120,6 +121,13 @@ void DescribeLogEvent(int eventIndex)
         g_textFormatter.AppendText("a pirate hunter sails from @CITYNAME", g_cityNames[arg1]);
         break;
     case LE_WarDeclared:
+#ifdef PIRATES_DC
+        // Director's Cut: the random diplomacy logs its wars with arg2 1 too, so the gossip told of the player's
+        // ultimatum for every war; the tavern tells who is at war.
+        if (IsDcEnabled(DC_TavernNews)) {
+            arg2 = 0;
+        }
+#endif
         if (arg2 != 0) {
             g_textFormatter.AppendText("you delivered an ultimatum to the @NATIONALITY", arg1 >> 4);
         } else {
@@ -130,6 +138,11 @@ void DescribeLogEvent(int eventIndex)
         g_textFormatter.AppendText("@NATION is no longer at war with @NATION", arg1 & 0xf, arg1 >> 4);
         break;
     case LE_PeaceTreatySigned:
+#ifdef PIRATES_DC
+        if (IsDcEnabled(DC_TavernNews)) {
+            arg2 = 0;
+        }
+#endif
         if (arg2 != 0) {
             g_textFormatter.AppendText("you delivered a peace treaty to the @NATIONALITY", arg1 >> 4);
         } else {
@@ -243,9 +256,21 @@ void DescribeLogEvent(int eventIndex)
             g_textFormatter.AppendText("you captured a wanted criminal in @CITYNAME", g_cityNames[arg2]);
             break;
         case MT_DefeatRaymondo:
+#ifdef PIRATES_DC
+            if (const NameRecord* name = DcCapturedVillainName(arg1, arg2)) {  // arg2: which evil foreigner
+                g_textFormatter.AppendText("you captured the evil @EVILNAME", *name);
+                break;
+            }
+#endif
             g_textFormatter.AppendText("you captured the evil Baron Raymondo");
             break;
         case MT_DefeatMendoza:
+#ifdef PIRATES_DC
+            if (const NameRecord* name = DcCapturedVillainName(arg1, arg2)) {
+                g_textFormatter.AppendText("you captured the evil @EVILNAME", *name);
+                break;
+            }
+#endif
             g_textFormatter.AppendText("you captured the evil Colonel Mendoza");
             break;
         case MT_DefeatMontalban:
@@ -305,6 +330,32 @@ void DescribeLogEvent(int eventIndex)
     case LE_SilverTrainInCity:
         g_textFormatter.AppendText("the Silver train is in @CITYNAME", g_cityNames[arg1]);
         break;
+#ifdef PIRATES_DC
+    case DC_LE_FeverReported:
+        g_textFormatter.AppendText("a strange fever is spreading in @CITYNAME", g_cityNames[arg1]);
+        break;
+    case DC_LE_TopPirateRaids:
+        g_textFormatter.AppendText("@TOP10 is sailing to raid @CITYNAME", g_topPirateNames[arg1], g_cityNames[arg2]);
+        break;
+    case DC_LE_RaidersGather:
+        g_textFormatter.AppendText("@NATIONALITY raiders are gathering to strike @CITYNAME", arg2, g_cityNames[arg1]);
+        break;
+    case DC_LE_Bandits:
+        g_textFormatter.AppendText("bandits have raided the road to @CITYNAME", g_cityNames[arg1]);
+        break;
+    case DC_LE_TradeCaravan:
+        g_textFormatter.AppendText("a trade caravan has reached @CITYNAME", g_cityNames[arg1]);
+        break;
+    case DC_LE_GovernorOverland:
+        g_textFormatter.AppendText("a new Governor came overland to @CITYNAME", g_cityNames[arg1]);
+        break;
+    case DC_LE_TroopColumn:
+        g_textFormatter.AppendText("a troop column has marched overland into @CITYNAME", g_cityNames[arg1]);
+        break;
+    case DC_LE_SettlersOverland:
+        g_textFormatter.AppendText("settlers have come overland to @CITYNAME", g_cityNames[arg1]);
+        break;
+#endif
     case LE_SmugglerGoingToCity:
         g_textFormatter.AppendText("@ANATIONALITY smuggler is headed for @CITYNAME", arg1, g_cityNames[arg2]);
         break;
@@ -542,10 +593,24 @@ void FormatLogbookEntry(int arg1, int eventIndex, int arg2, int arg3, int* pImpo
             g_textFormatter.AppendText("Captured wanted criminal in @CITYNAME.", g_cityNames[arg2]);
             break;
         case MT_DefeatRaymondo:
+#ifdef PIRATES_DC
+            if (const NameRecord* name = DcCapturedVillainName(arg1, arg2)) {  // arg2: which evil foreigner
+                g_textFormatter.AppendText("Captured the evil @EVILNAME.", *name);
+                *pImportance = LI_PlayerDeed;
+                break;
+            }
+#endif
             g_textFormatter.AppendText("Captured the evil Baron Raymondo.");
             *pImportance = LI_PlayerDeed;
             break;
         case MT_DefeatMendoza:
+#ifdef PIRATES_DC
+            if (const NameRecord* name = DcCapturedVillainName(arg1, arg2)) {
+                g_textFormatter.AppendText("Captured the evil @EVILNAME.", *name);
+                *pImportance = LI_PlayerDeed;
+                break;
+            }
+#endif
             g_textFormatter.AppendText("Captured the evil Colonel Mendoza.");
             *pImportance = LI_PlayerDeed;
             break;
@@ -615,6 +680,32 @@ void FormatLogbookEntry(int arg1, int eventIndex, int arg2, int arg3, int* pImpo
     case LE_SilverTrainInCity:
         g_textFormatter.AppendText("Silver train in @CITYNAME.", g_cityNames[arg1]);
         break;
+#ifdef PIRATES_DC
+    case DC_LE_FeverReported:
+        g_textFormatter.AppendText("Strange fever reported in @CITYNAME.", g_cityNames[arg1]);
+        break;
+    case DC_LE_TopPirateRaids:
+        g_textFormatter.AppendText("@TOP10 sails to raid @CITYNAME.", g_topPirateNames[arg1], g_cityNames[arg2]);
+        break;
+    case DC_LE_RaidersGather:
+        g_textFormatter.AppendText("@NATIONALITY raiders gather to strike @CITYNAME.", arg2, g_cityNames[arg1]);
+        break;
+    case DC_LE_Bandits:
+        g_textFormatter.AppendText("Bandits raid the road to @CITYNAME.", g_cityNames[arg1]);
+        break;
+    case DC_LE_TradeCaravan:
+        g_textFormatter.AppendText("Trade caravan reaches @CITYNAME.", g_cityNames[arg1]);
+        break;
+    case DC_LE_GovernorOverland:
+        g_textFormatter.AppendText("New Governor arrives overland in @CITYNAME.", g_cityNames[arg1]);
+        break;
+    case DC_LE_TroopColumn:
+        g_textFormatter.AppendText("Troop column marches into @CITYNAME.", g_cityNames[arg1]);
+        break;
+    case DC_LE_SettlersOverland:
+        g_textFormatter.AppendText("Settlers arrive overland in @CITYNAME.", g_cityNames[arg1]);
+        break;
+#endif
     case LE_SmugglerGoingToCity:
         g_textFormatter.AppendText("@NATIONALITY smuggler headed for @CITYNAME.", arg1, g_cityNames[arg2]);
         break;

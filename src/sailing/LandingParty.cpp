@@ -1,4 +1,5 @@
 #include "sailing/LandingParty.h"
+#include "dc/DcWorld.h"
 
 #include <limits.h>
 #include <math.h>
@@ -401,7 +402,11 @@ static const int s_lostCityGold = 50000;
 static const int s_lostCityGoldRange = 1000;
 static const int s_montalbanGold = 100000;
 // The land battle at Montalban's hideout is fought for this city slot.
+#ifdef PIRATES_DC
+#define s_hideoutCity DcHideoutCity()  // Director's Cut: 46 with Bermuda in slot 44
+#else
 static const int s_hideoutCity = C_FloridaChannel;
+#endif
 static const int s_hideoutGarrisonPerDifficulty = 5;
 // The members' size in percent before the 6 / 9 every one is drawn at: the captain's, the others'.
 static const int s_captainSize = 100;
@@ -906,6 +911,12 @@ void ReturnToMapAtCity(int cityIndex)
             for (int turn = 0; turn < s_returnDirections; turn++) {
                 int launch = g_cities[cityIndex].shipLaunchDirection;
                 int direction = (launch + turn) % s_returnDirections;
+#ifdef PIRATES_DC
+                // Bermuda: the first ring is the shallows inside the town's model.
+                if (cityIndex == DC_BERMUDA && DcHasBermuda() && distance < 2 * s_returnRingStep) {
+                    break;
+                }
+#endif
                 int x = ReturnDirectionX(direction) * distance + g_cityStats[cityIndex].xPosLo * MED_PER_LO;
                 int y = ReturnDirectionY(direction) * distance + g_cityStats[cityIndex].yPosLo * MED_PER_LO;
                 if ((int)g_pLandscapeManager->GetGroundHeight(true, (float)x, (float)y, true) <= 0

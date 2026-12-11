@@ -55,7 +55,11 @@ extern int g_treasureShipCity;
 extern int g_treasureShipCityIndex;
 extern int g_treasureShipCities[13];
 extern enum eDuelingSkill g_enemySpecialMove;
+#ifdef PIRATES_DC
+extern ShipType g_shipTypes[DC_SHIP_TYPE_SLOTS];  // Director's Cut: [ST_Carrack] the Carrack
+#else
 extern ShipType g_shipTypes[SHIP_TYPE_COUNT];
+#endif
 extern CityStats g_defaultCityStats[CITY_COUNT];
 extern int g_dirToXOffset[8];
 extern int g_dir16ToXOffset[16];
@@ -380,7 +384,11 @@ extern SceneModel g_menuBulletModel;  // "bullet_up.nif", the marker before a me
 extern SceneModel g_menuBulletDownModel;  // "bullet_down.nif", the marker before a menu page's row
 extern int g_bBattleActive;
 extern int g_cameraDistance;    // (the sea battle sets it to 128 and does not read it)
+#ifdef PIRATES_DC
+extern signed char g_pointsOfSail[DC_SHIP_KIND_SLOTS][16];  // speed / 100 by hull kind and wind angle; [9] the Carrack
+#else
 extern signed char g_pointsOfSail[9][16];  // speed / 100 by hull kind and wind angle
+#endif
 extern int g_unusedSavedValue;
 extern short g_clickRegionCount;
 extern int g_inputLogTimerCounter;
@@ -623,7 +631,11 @@ extern SceneModel* g_fortCornerModel;  // fort_corner1.nif, one per garrison ste
 extern SceneModel* g_cityFlagModel;    // flag_no_billboard.nif
 // nav_<n>_small.nif, nav_<n>_set.nif, nav_<n>_scat.nif, nav_puerto_<n>.nif by nation (eCityModel); the pirate row is
 // never loaded.
+#ifdef PIRATES_DC
+extern SceneModel* g_cityModels[NATION_SLOTS][CITY_MODEL_COUNT];
+#else
 extern SceneModel* g_cityModels[NAT_Pirate + 1][CITY_MODEL_COUNT];
+#endif
 extern int g_cityWealthModelTimes[4];  // the town model's animation time by wealth / 50 (66, 66, 34, 0)
 // Added to the town's model sizes and spacing: -2, 2 for a city without CF_SmallTown, -3 for a settlement.
 extern int g_townSizeStep;
@@ -794,6 +806,68 @@ enum eGameplayFix {
 extern bool g_fixEnabled[FIX_COUNT];
 inline bool IsFixEnabled(eGameplayFix fix) {
     return g_fixEnabled[fix];
+}
+#endif
+
+#ifdef PIRATES_DC
+// Sid Meier's Pirates: Director's Cut (the 2004 exe mod, ported): each feature can be switched off in Config.ini's
+// [DirectorsCut] group; all are on by default.
+enum eDcFeature {
+    DC_ShipRoutes,  // a failed route search retries wider, then moves the ship to open water or docks it near a
+                    // land-locked port instead of deleting it
+    DC_FamousPirates,  // top pirates: no target -> home, raids end, a lost ship is rebuilt at the haven, absent
+                       // pirates are not in their haven
+    DC_WorldEvents,    // plague with a warning and grace months, the Silver train, gold strikes, inland towns' events
+    DC_Raids,          // yearly warned raids on minor towns (nearest first, bigger nations more often), conquest by
+                       // soldiers, the last-town rule
+    DC_TavernNews,     // the tavern tells recent world news; the barmaid leads with the most urgent untold event;
+                       // the war/peace gossip names the nations
+    DC_VillageBombard, // the cut 'Bombard Indian village' mission, offered by settlement mayors, with interceptors;
+                       // the Indians' reverse mission against settlements
+    DC_AllOwners,
+    DC_Venice,         // Venice as the eighth owner: names, flags, scenes, governors, diplomacy, ranks, settlements
+    DC_BoardingPlatform,  // the cut ninth shipwright upgrade: easier boarding
+    DC_Waterfalls,     // the cut waterfall landmark ashore (waterfall.nif)
+    DC_LandBattles,    // land battles: the town owner's own troops, the restored artillery, Indian allies
+    DC_Bermuda,        // Bermuda, a major Pirate town in slot 44 (new careers); Montalban's hideout battle moves to 46      // pirates, Indians, Jesuits (and Venice) invade and are invaded, get their own supply ships
+    DC_Carrack,        // the Carrack (ship type 27, own hull class 9): Venice's ship
+    DC_VillainPools,   // Raymondo's slot is a different evil foreigner per map piece; each kidnapper a Mendoza variant
+    DC_COUNT
+};
+// The log entries the Director's Cut adds (codes the original's log text switches leave empty).
+
+enum eDcLogEntryType {
+    DC_LE_FeverReported = 0x16,      // (city): a plague is coming
+    DC_LE_TopPirateRaids = 0x17,     // (top pirate, city)
+    DC_LE_RaidersGather = 0x18,      // (city, nation): a raid on a minor town is planned
+    DC_LE_Bandits = 0x19,            // (city): inland town
+    DC_LE_TradeCaravan = 0x1a,
+    DC_LE_GovernorOverland = 0x1b,
+    DC_LE_TroopColumn = 0x1c,
+    DC_LE_SettlersOverland = 0x1d,
+};
+extern bool g_dcEnabled[DC_COUNT];
+inline bool IsDcEnabled(eDcFeature feature) {
+    return g_dcEnabled[feature];
+}
+
+// Director's Cut: the Boarding Platform, upgrade 8 (ship upgrade bit 0x100; the original's eight use bits 0-7).
+const int DC_UPGRADE_BOARDING_PLATFORM = 8;
+const int DC_UPGRADE_SLOTS = 9;
+#define SHIP_UPGRADE_BITS DC_UPGRADE_SLOTS
+inline int DcUpgradeKinds() { return IsDcEnabled(DC_BoardingPlatform) ? DC_UPGRADE_SLOTS : 8; }
+// The boarding duel under way profits from the flagship's platform.
+extern bool g_dcBoardingPlatformDuel;
+class SceneModel;
+extern SceneModel* g_dcWaterfallModel;  // the cut waterfall landmark (DC_Waterfalls)
+// The enemy crew a boarding duel starts with: 5% fewer (at least one) when the flagship's platform is in use.
+inline int DcBoardingEnemyCrew(int crew)
+{
+    if (!g_dcBoardingPlatformDuel) {
+        return crew;
+    }
+    int loss = crew / 20;
+    return crew - (loss < 1 ? 1 : loss);
 }
 #endif
 

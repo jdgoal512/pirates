@@ -1,4 +1,6 @@
 #include "town/TownMenu.h"
+#include "dc/DcVenice.h"
+#include "dc/DcWorld.h"
 
 #include <NiKFMTool.h>
 #include <string.h>
@@ -80,7 +82,11 @@ static const int s_townScreenCleared = SCREEN_DRAW_SKY | SCREEN_DRAW_WATER;
 static const int s_townScreenLanding = SCREEN_DRAW_SHADOWS;
 // The landscape manager's streaming interval: set to it, the landscape streams at its next update.
 static const unsigned int s_townLandscapeStreamingInterval = 10;
+#ifdef PIRATES_DC
+#define s_townUpgradeKinds DcUpgradeKinds()  // Director's Cut: the Boarding Platform's towns too
+#else
 static const int s_townUpgradeKinds = 8;
+#endif
 static const float s_townArrivalFade = 1.0f;
 static const float s_townMusicFade = 2.0f;
 static const float s_townAmbienceStopAtOnce = -1.0f;
@@ -334,7 +340,16 @@ void VisitShipwright(int cityIndex)
     PlayTownAmbience(TOWN_AMBIENCE_SHIPWRIGHT);
     int upgrade = (g_cities[cityIndex].daughterBeauty + cityIndex) % s_townUpgradeKinds;
     const CityStats& stats = g_cityStats[cityIndex];
-    if (stats.nation <= NAT_Pirate) {
+    bool hasShipwright = stats.nation <= NAT_Pirate;
+#ifdef PIRATES_DC
+    // Director's Cut: Venice's towns, and the large Indian and Jesuit towns.
+    if ((stats.nation == NAT_Venice && IsDcEnabled(DC_Venice))
+        || ((stats.nation == NAT_Indian || stats.nation == NAT_Jesuit) && cityIndex < MAJOR_CITIES
+            && IsDcEnabled(DC_AllOwners))) {
+        hasShipwright = true;
+    }
+#endif
+    if (hasShipwright) {
         if (stats.type == CT_Settlement) {
             upgrade = -1;
         }
@@ -674,7 +689,7 @@ bool VisitTown(int cityIndex)
 #else
     bool appointed = (stats.flags & CF_PlayerInstalledGovernor) != 0;
 #endif
-    if (cityIndex < MAJOR_CITY_COUNT && !appointed) {
+    if (cityIndex < MAJOR_CITIES && !appointed) {
         // A town that hates the player (or any town, to a landing party) has to be approached first.
         int favor = g_player.favorWithNations[stats.nation] + town.playerFavor;
         if (favor < g_difficulty - s_townHostileFavorMargin ||
@@ -724,7 +739,12 @@ restock:
     }
     g_talkedToInTavern = 0;
     stats.flags = (eCityFlags)(stats.flags & ~(CF_PromotedThisVisit | CF_DaughterCameThisVisit));
+#ifdef PIRATES_DC
+    // Director's Cut: a large Pirate, Indian or Jesuit town's merchant trades from the town's economy.
+    switch (DcIsLargeOwnerTown(cityIndex) ? (int)NAT_Spanish : (int)stats.nation) {
+#else
     switch (stats.nation) {
+#endif
         case NAT_Pirate:
             g_curCityStock[GT_Gold] = rand() % 100;
             g_curCityPrices[GT_Gold] = 1;
@@ -798,7 +818,7 @@ restock:
                 g_curCityStock[GT_Food] = rand() % 10 + 5;
             }
             if (rand() % s_townAnnoyingCaptainChance <= g_difficulty + 2 &&
-                g_player.stock[GT_Gold] > s_townAnnoyingCaptainMinGold && cityIndex < MAJOR_CITY_COUNT) {
+                g_player.stock[GT_Gold] > s_townAnnoyingCaptainMinGold && cityIndex < MAJOR_CITIES) {
                 stats.flags = (eCityFlags)(stats.flags | CF_HasAnnoyingCaptainInTavern);
             }
             if (stats.flags & CF_NoHarbour) {
@@ -813,7 +833,11 @@ stocked:
     pirateHere = -1;
     if (stats.nation == NAT_Pirate) {
         for (int pirate = 1; pirate < TOP_PIRATE_COUNT; ++pirate) {
-            if (g_topPirates[pirate].goldPlundered != 0 && g_topPirates[pirate].baseCity == cityIndex) {
+            if (g_topPirates[pirate].goldPlundered != 0 && g_topPirates[pirate].baseCity == cityIndex
+#ifdef PIRATES_DC
+            && !DcTopPirateAway(pirate)  // Director's Cut: a pirate out raiding or roaming is not at home
+#endif
+            ) {
                 pirateHere = pirate;
                 disabledOptions = 0;
             }
@@ -882,9 +906,25 @@ stocked:
                           "Plunder\n";
                 goto colonyOptions;
             case CT_IndianVillage:
+#ifdef PIRATES_DC
+                // Director's Cut: a large Indian town has the governor's menu (with the chief).
+                if (DcIsLargeOwnerTown(cityIndex)) {
+                    options = "\nDo you...\n Talk to the Chief\n Visit the Tavern\n Trade with the Merchant\n Consult "
+                              "with the Shipwright\n Divide the Plunder\n";
+                    goto colonyOptions;
+                }
+#endif
                 g_textFormatter.AppendText("\nDo you...\n Talk to the Chief\n Trade with the Chief\n");
                 break;
             case CT_JesuitMission:
+#ifdef PIRATES_DC
+                // Director's Cut: a large Jesuit town has a shipwright.
+                if (DcIsLargeOwnerTown(cityIndex)) {
+                    g_textFormatter.AppendText("\nDo you...\n Talk to the Abbot\n Trade with the Abbot\n Consult with the "
+                                               "Shipwright\n");
+                    break;
+                }
+#endif
                 g_textFormatter.AppendText("\nDo you...\n Talk to the Abbot\n Trade with the Abbot\n");
                 break;
             case CT_Settlement:
@@ -949,6 +989,16 @@ stocked:
         choice = ShowTownCard(TOWN_CARD_WAIT, disabledOptions, cityIndex);
 #endif
         // A village's or a mission's menu is talk, trade, status, leave.
+#ifdef PIRATES_DC
+        if (DcIsLargeOwnerTown(cityIndex) && stats.type == CT_IndianVillage) {
+            // The governor's order.
+        } else if (DcIsLargeOwnerTown(cityIndex) && stats.type == CT_JesuitMission) {
+            // Talk, trade, shipwright, status, leave.
+            if (choice > 0) {
+                choice = choice == 1 ? TOWN_OPTION_MERCHANT : choice == 2 ? TOWN_OPTION_SHIPWRIGHT : choice + 2;
+            }
+        } else
+#endif
         if ((stats.type == CT_JesuitMission || stats.type == CT_IndianVillage) && choice > 0) {
             choice += choice != 1 ? 3 : 1;
         }
@@ -1063,7 +1113,7 @@ stocked:
                         goto mutiny;
                     }
                     unsigned char rank = (unsigned char)g_player.promotions[stats.nation];
-                    if (cityIndex < MAJOR_CITY_COUNT && !(stats.flags & CF_DaughterCameThisVisit) &&
+                    if (cityIndex < MAJOR_CITIES && !(stats.flags & CF_DaughterCameThisVisit) &&
                         rank < R_Duke && rank != R_None &&
                         town.playerFavor + g_player.favorWithNations[stats.nation] - (rank + 1) * (rank + 1) / 2 -
                                 g_player.promotions[stats.nation] >=

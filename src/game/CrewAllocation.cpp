@@ -9,12 +9,19 @@
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
 #include "render/Sky.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // The crew a ship needs: twice its base (the hull's size, a quarter more per class above the smallest), more with
 // damage and difficulty.
 static __forceinline int CrewRequirementOf(const Ship& s)
 {
+#ifdef PIRATES_DC
+    int base = g_shipTypes[s.type].size + DcShipTier(s.type) * g_shipTypes[s.type].size / 4;  // Carrack tier 1
+#else
     int base = g_shipTypes[s.type].size + s.type / SHIP_KINDS * g_shipTypes[s.type].size / 4;
+#endif
     return (s.sailDamage + s.hullDamage) * (g_difficulty + 2) * base * 2 / 300 + base * 2;
 }
 

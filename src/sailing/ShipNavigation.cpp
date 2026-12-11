@@ -131,6 +131,11 @@ void RecordShipPath(int shipIndex, int x, int y, int destX, int destY, int direc
     }
 }
 
+#ifdef PIRATES_DC
+// Director's Cut: while set (non-zero), the route search's band is at least this wide (see DcRescueRoute).
+int g_dcSearchSlack = 0;
+#endif
+
 int ChooseSailingDirection(int heading, int shipIndex, int destX, int destY, int x, int y)
 {
     int preferred = ((heading >> 28) + 1) >> 1 & 7;
@@ -200,6 +205,11 @@ int ChooseSailingDirection(int heading, int shipIndex, int destX, int destY, int
             slack = s_capturedSearchSlack;
         }
     }
+#ifdef PIRATES_DC
+    if (g_dcSearchSlack > slack) {
+        slack = g_dcSearchSlack;
+    }
+#endif
     int band = GetRoughDistanceFromComponents(x - destX, y - destY) + slack;
     do {
         int cx = g_pathQueueX[head];

@@ -1,4 +1,5 @@
 #include "scene/TownInterior.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +56,11 @@ static NiColor s_tavernFogColors[TAVERN_NATION_COUNT] = {
     NiColor(100 / 255.0f, 0.0f, 0.0f), NiColor(100 / 255.0f, 0.0f, 0.0f),
 };
 static const float TAVERN_SHADOW_ALPHA = 0.4f;
+#ifdef PIRATES_DC
+#define TAVERN_TABLE_NATION(city) DcSceneTableNation(g_cityStats[city].nation)
+#else
+#define TAVERN_TABLE_NATION(city) g_cityStats[city].nation
+#endif
 
 // The daughter's face (0 thin, 1 wide), by her nation (Spanish .. Dutch), looks and variant - 1.
 static const int DAUGHTER_NATION_COUNT = 4;
@@ -206,7 +212,13 @@ SceneModel* CreateDaughterModel(int cityIndex, int variant, int beauty, int pose
         nation = NAT_Dutch;
     }
     String texture;
+#ifdef PIRATES_DC
+    // Venetian daughters have their own bodies (daug_<look>_v<n>, Pak9).
+    char letter = g_cityStats[cityIndex].nation == NAT_Venice && IsDcEnabled(DC_Venice) ? 'v' : "sefd"[nation];
+    texture.Format("daug_%s_%c%1d.dds", textureLooks[beauty], letter, variant);
+#else
     texture.Format("daug_%s_%c%1d.dds", textureLooks[beauty], "sefd"[nation], variant);
+#endif
     int face = s_daughterFaces[nation][beauty][variant - 1];
     String path;
     if (pose == DAUGHTER_POSE_LOST) {
@@ -234,7 +246,11 @@ void BeginTownScene(int place, int cityIndex)
         // The tavern's shadows fall straight down: (0, 0, -1) as three floats.
         g_lightDirection = NiPoint3(0.0f, 0.0f, -1.0f);
         g_pShadowManager->SetShadowColor(NiColorA(0.0f, 0.0f, 0.0f, TAVERN_SHADOW_ALPHA));
+#ifdef PIRATES_DC
+        switch (DcTavernNation(g_cityStats[cityIndex].nation)) {
+#else
         switch (g_cityStats[cityIndex].nation) {
+#endif
             case NAT_Spanish:
                 g_townSceneModel0 = new SceneModel(g_spSetRoot, "tav_s_iface.nif", 0, 0, 0, 0, MODEL_WHITE, 0, 0,
                                                    0, 0, TOWN_SCENE_MODEL_FLAGS);
@@ -272,13 +288,17 @@ void BeginTownScene(int place, int cityIndex)
         SetDummyEffectsState(g_townSceneModel0, "fx_lantern", g_fxLanternTemplate, 0);
         SetDummyEffectsState(g_townSceneModel0, "fx_candle", g_fxCandleTemplate, 1);
         SetDummyEffectsState(g_townSceneModel0, "fx_fireplace", g_fxFireplaceTemplate, 1);
-        g_tavernFarPlane = s_tavernFarPlanes[g_cityStats[cityIndex].nation];
+        g_tavernFarPlane = s_tavernFarPlanes[TAVERN_TABLE_NATION(cityIndex)];
         NiPoint3 shadowPoint;
         shadowPoint = GetNodePosition(g_townSceneModel0, "shadow_01");
         g_townSceneModel0->m_shadowPoint = shadowPoint;
     } else if (place == TOWN_SCENE_MANSION) {
         strcpy(g_townSceneAssetDir, "assets/scenes/mansion_scenes/");
+#ifdef PIRATES_DC
+        switch (DcVeniceAsSpain(g_cityStats[cityIndex].nation)) {
+#else
         switch (g_cityStats[cityIndex].nation) {
+#endif
             case NAT_Spanish:
                 g_townSceneModel1 = new SceneModel(g_spSetRoot, "s_gov_study.nif", 0, 0, 0, 0, MODEL_WHITE, 0, 0,
                                                    0, 0, TOWN_SCENE_MODEL_FLAGS);
@@ -323,6 +343,9 @@ void BeginTownScene(int place, int cityIndex)
                         camera = "Camera All.kfm";
                     } else {
                         char nation = g_cityStats[cityIndex].nation;
+#ifdef PIRATES_DC
+                        nation = (char)DcVeniceAsSpain(nation);
+#endif
                         if (nation == NAT_French || nation == NAT_Dutch) {
                             camera = "Camera_Short_Gov.kfm";
                         } else if (nation == NAT_English || nation == NAT_Spanish) {
@@ -341,9 +364,9 @@ void BeginTownScene(int place, int cityIndex)
                     s_townSceneSavedFogColor = GetFogColor();
                     if (g_bEnableAdvLighting) {
                         SetCameraNearFar(g_spCamera, TAVERN_NEAR_PLANE,
-                                         s_tavernFarPlanes[g_cityStats[cityIndex].nation]);
-                        SetFogDepthPercent(s_tavernFogDepths[g_cityStats[cityIndex].nation]);
-                        SetFogColor(s_tavernFogColors[g_cityStats[cityIndex].nation]);
+                                         s_tavernFarPlanes[TAVERN_TABLE_NATION(cityIndex)]);
+                        SetFogDepthPercent(s_tavernFogDepths[TAVERN_TABLE_NATION(cityIndex)]);
+                        SetFogColor(s_tavernFogColors[TAVERN_TABLE_NATION(cityIndex)]);
                     } else {
                         SetCameraNearFar(g_spCamera, TAVERN_NEAR_PLANE, TAVERN_PLAIN_FAR_PLANE);
                     }
@@ -354,6 +377,12 @@ void BeginTownScene(int place, int cityIndex)
                 g_townSceneModels[i] = LoadCharacterModel(g_spActorRoot, path, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0,
                                                           0);
                 char nation = g_cityStats[cityIndex].nation;
+#ifdef PIRATES_DC
+                int dcRank, dcNation;
+                if (DcVenetianDress(cityIndex, &dcRank, &dcNation)) {
+                    DressPlayerModel(g_townSceneModels[i], (eRank)dcRank, (eNation)dcNation, g_player.aging);
+                } else
+#endif
                 if (nation < NAT_Pirate) {
                     int promotion = (unsigned char)g_player.promotions[nation];
                     eRank rank;
@@ -430,6 +459,11 @@ void BeginTownScene(int place, int cityIndex)
             case TSC_ANNOYING_CAPTAIN: {
                 SceneModel* model = CreateCrewModel(-1, CREW_MODEL_ANNOYING_CAPTAIN, cityIndex);
                 g_duelSwordModel = g_cityStats[cityIndex].nation + NATION_SWORD_MODEL_FIRST;
+#ifdef PIRATES_DC
+                if (g_duelSwordModel >= DUEL_SWORD_MODEL_COUNT) {
+                    g_duelSwordModel = NATION_SWORD_MODEL_FIRST;  // Jesuits and Venice: the Spanish sword
+                }
+#endif
                 g_townSceneModels[i] = model;
                 AttachDuelSword(model);
                 break;
@@ -454,6 +488,11 @@ void BeginTownScene(int place, int cityIndex)
                 SceneModel* model = new SceneModel(g_spActorRoot, "tav_cutlass.kfm", 0, 0, 0, 0, MODEL_WHITE, 0, 0,
                                                    0, 0, TOWN_SCENE_MODEL_FLAGS);
                 g_duelSwordModel = g_cityStats[cityIndex].nation + NATION_SWORD_MODEL_FIRST;
+#ifdef PIRATES_DC
+                if (g_duelSwordModel >= DUEL_SWORD_MODEL_COUNT) {
+                    g_duelSwordModel = NATION_SWORD_MODEL_FIRST;  // Jesuits and Venice: the Spanish sword
+                }
+#endif
                 g_townSceneModels[i] = model;
                 AttachDuelSword(model);
                 break;
@@ -476,6 +515,13 @@ void RedressTownScenePlayer(int cityIndex, int nation)
     const char* path = g_townSceneModelChoice == TOWN_SCENE_TAVERN ? "tav_player_character.kfm" : "pc_govm.kfm";
     player = LoadCharacterModel(g_spActorRoot, path, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0, 0);
     char cityNation = g_cityStats[cityIndex].nation;
+#ifdef PIRATES_DC
+    int dcRank, dcNation;
+    if ((nation == -1 || nation == NAT_Venice) && DcVenetianDress(cityIndex, &dcRank, &dcNation)) {
+        DressPlayerModel(player, (eRank)dcRank, (eNation)dcNation, g_player.aging);
+        return;
+    }
+#endif
     if (cityNation < NAT_Pirate) {
         if (nation == -1) {
             nation = cityNation;

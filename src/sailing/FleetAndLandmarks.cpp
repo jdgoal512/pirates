@@ -49,6 +49,9 @@
 #ifdef PIRATES_MODERN
 #include "platform/MovieAndGamepad.h"
 #endif
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
 // World text angles are in degrees; this makes them binary angles.
@@ -152,7 +155,12 @@ int GetSailTrimTime(int shipIndex, int shipType, int windFromHeading, int headin
     if (g_gameFlags & GF_Paused) {
         return timeMs;
     }
+#ifdef PIRATES_DC
+    // shipType is a hull kind: the Carrack's (9) is kept (2004: helper K9).
+    SceneModelAnimation* trim = g_shipTypeModels[DcKeepShipKind(shipType)].GetAnimation(SHA_SailTrim);
+#else
     SceneModelAnimation* trim = g_shipTypeModels[shipType % SHIP_KINDS].GetAnimation(SHA_SailTrim);
+#endif
     int lengthMs = (int)((trim != NULL ? trim->m_duration : 0.0f) * 1000.0f);
     if (lengthMs == 0) {
         return timeMs;
@@ -191,7 +199,12 @@ int GetSailTrimTimeOverFrame(int shipIndex, int shipType, int windFromHeading, i
     if ((g_gameFlags & GF_Paused) || ticks <= 0.0) {
         return timeMs;
     }
+#ifdef PIRATES_DC
+    // shipType is a hull kind: the Carrack's (9) is kept (2004: helper K9).
+    SceneModelAnimation* trim = g_shipTypeModels[DcKeepShipKind(shipType)].GetAnimation(SHA_SailTrim);
+#else
     SceneModelAnimation* trim = g_shipTypeModels[shipType % SHIP_KINDS].GetAnimation(SHA_SailTrim);
+#endif
     int lengthMs = (int)((trim != NULL ? trim->m_duration : 0.0f) * 1000.0f);
     if (lengthMs == 0) {
         return timeMs;
@@ -222,7 +235,12 @@ double GetSailTrimTimeOverFrame(int shipIndex, int shipType, int windFromHeading
     if ((g_gameFlags & GF_Paused) || ticks <= 0.0) {
         return timeMs;
     }
+#ifdef PIRATES_DC
+    // shipType is a hull kind: the Carrack's (9) is kept (2004: helper K9).
+    SceneModelAnimation* trim = g_shipTypeModels[DcKeepShipKind(shipType)].GetAnimation(SHA_SailTrim);
+#else
     SceneModelAnimation* trim = g_shipTypeModels[shipType % SHIP_KINDS].GetAnimation(SHA_SailTrim);
+#endif
     int lengthMs = (int)((trim != NULL ? trim->m_duration : 0.0f) * 1000.0f);
     if (lengthMs == 0) {
         return timeMs;
@@ -301,6 +319,11 @@ void CheckShipsOnReef(int xLo, int yLo, int fleetRange, int otherRange, bool ste
         }
     }
 }
+
+#ifdef PIRATES_DC
+SceneModel* g_dcWaterfallModel;  // loaded with the land objects (WorldLocations.cpp)
+static const int s_fullLandCountCell = 9;  // a cell with land all round: deep inland
+#endif
 
 void DrawMapCellFeatures(const int* xLo, const int* yLo, int* size, bool hideLabels)
 {
@@ -461,6 +484,15 @@ features:
         && *yLo == g_mapQuests[MQ_BuriedTreasure].landmarkYPosLo[0] && g_difficulty <= DIF_Journeyman) {
         isTreasureLandmark = true;
     }
+#ifdef PIRATES_DC
+    // Director's Cut: the cut waterfall (waterfall.nif and its map icon shipped unused) on deep-inland cells the
+    // scenery rule above never takes (2004 'waterfall').
+    if (feature == MFE_None && IsDcEnabled(DC_Waterfalls) && (gameFlags & GF_InLandingParty) && g_dcWaterfallModel != NULL
+        && g_landCountMap[cell] == s_fullLandCountCell && (*yLo * 3 + x * 2) % 5 == 2 && (x * 7 + *yLo * 11) % 13 == 0) {
+        DrawModelAt(g_dcWaterfallModel, x * MED_PER_LO, *yLo * MED_PER_LO, LandmarkCellHeight(x, *yLo),
+                    (x + *yLo) * ANGLE_DEGREES(45), 0, 0, -1, g_currentScaledInputLogTimeMs, *size * 3);
+    }
+#endif
     switch (feature) {
         case MFE_NamedLandmark: {
             y = *yLo;
@@ -812,7 +844,12 @@ void DrawMapShip(int shipIndex)
             return;
         }
     }
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack is drawn at tier 1 (2004: grade helper).
+    int modelSize = (DcShipTier(s.type) + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#else
     int modelSize = (s.type / SHIP_KINDS + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#endif
     if (shipIndex >= FLEET_SIZE && inSight && !(flags & SF_InView)) {
         s.fade = -s_fadeSteps;
         if (s.waitTicks <= 0 && g_shipsInView > s_maxShipsInView && !(flags & s_lastingShipFlags)
@@ -888,11 +925,21 @@ void DrawMapShip(int shipIndex)
     int seaLevel = (int)g_pWater->m_height;
 #ifdef PIRATES_MODERN
     // The trim eased over the frame's share of a tick, every frame (once a crossed tick it moved in 32 Hz steps).
+#ifdef PIRATES_DC
+    s.sailTrimTimeMs = (short)GetSailTrimTimeOverFrame(shipIndex, DcShipKind(type), g_windFromHeading, s.heading,
+                                                       s.sailTrimTimeMs, SailingFrameTicks());
+#else
     s.sailTrimTimeMs = (short)GetSailTrimTimeOverFrame(shipIndex, type % SHIP_KINDS, g_windFromHeading, s.heading,
                                                        s.sailTrimTimeMs, SailingFrameTicks());
+#endif
+#else
+#ifdef PIRATES_DC
+    s.sailTrimTimeMs = (short)GetSailTrimTime(shipIndex, DcShipKind(type), g_windFromHeading, s.heading,
+                                              s.sailTrimTimeMs);
 #else
     s.sailTrimTimeMs = (short)GetSailTrimTime(shipIndex, type % SHIP_KINDS, g_windFromHeading, s.heading,
                                               s.sailTrimTimeMs);
+#endif
 #endif
     SceneModel* model = GetShipModel(s.type, shipIndex, true);
 #ifdef PIRATES_MODERN
@@ -915,7 +962,11 @@ void DrawMapShip(int shipIndex)
         RefreshPlayerSkin(model);
     }
     if (g_shipTypes[s.type].fullModel < 0) {
+#ifdef PIRATES_DC
+        model->SetHullShader(DcSharedShipKind(s.type) != 0);
+#else
         model->SetHullShader(s.type % SHIP_KINDS != 0);
+#endif
         model->SetSailDamage(ClampPercent(s.sailDamage));
         model->SetHullDamage(ClampPercent(s.hullDamage));
         model->SetCottonSails((unsigned char)((unsigned char)s.upgrades >> 1 & 1));

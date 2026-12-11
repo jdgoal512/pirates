@@ -1,4 +1,5 @@
 #include "dance/Dance.h"
+#include "dc/DcVenice.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -295,7 +296,11 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
 
     SceneModel* ballroom;
     SceneModel* ballroomLights;
+#ifdef PIRATES_DC
+    switch (DcVeniceAsSpain(g_cityStats[cityIndex].nation)) {
+#else
     switch (g_cityStats[cityIndex].nation) {
+#endif
         case NAT_English:
             ballroom = new SceneModel(g_spSetRoot, "e_gov_ballroom.NIF", 0, 0, 0, 0, -1, 0, 0, 0, 0, 0);
             ballroomLights = new SceneModel(g_spSetRoot, "e_gov_ballroom_lights.nif", 0, 0, 0, 0, -1, 0, 0, 0, 0, 0);

@@ -1,4 +1,6 @@
 #include "duel/Duel.h"
+#include "dc/DcVenice.h"
+#include "dc/DcVillains.h"
 
 #include <NiD3DShaderFactory.h>
 #include <stdlib.h>
@@ -123,6 +125,9 @@ String GetDuelOpponentModel(int nation, int crew, int level, int villain, int pi
                     g_bDuelUberVillain = true;
                     break;
                 }
+#ifdef PIRATES_DC
+                DcVillainDuelModel(villain, &name);  // the evil foreigner in focus (the 2004 patch missed this one)
+#endif
                 g_duelIntro = DUEL_INTRO_FOREIGNER;
             } else {
                 switch (nation) {
@@ -214,6 +219,9 @@ String GetDuelOpponentModel(int nation, int crew, int level, int villain, int pi
                 g_bDuelUberVillain = true;
                 break;
             }
+#ifdef PIRATES_DC
+            DcVillainDuelModel(villain, &name);  // the evil foreigner in focus
+#endif
             g_duelSwordModel = -1;
             g_duelWeapons[1] = DW_Cutlass;
             g_duelIntro = DUEL_INTRO_RAMPARTS;
@@ -307,6 +315,9 @@ String GetDuelOpponentModel(int nation, int crew, int level, int villain, int pi
             g_bDuelUberVillain = true;
             break;
         }
+#ifdef PIRATES_DC
+        DcVillainDuelModel(villain, &name);  // the evil foreigner in focus
+#endif
         g_duelSwordModel = -1;
         g_duelIntro = DUEL_INTRO_PIRATE;
         g_bDuelOpponentSurrenders = true;
@@ -1068,7 +1079,7 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
     if (g_duelOpponentNation != 3) {
         for (int i = 1; i <= 10; i++) {
             oldTexture.Format("Crewcount_%02d.dds", i);
-            newTexture.Format("Crewcount_%c_%02d.dds", "sefdp"[g_duelOpponentNation], i);
+            newTexture.Format("Crewcount_%c_%02d.dds", DcNationLetter("sefdp", g_duelOpponentNation), i);
             ReplaceTexture(crewCounts[10 + i - 1]->GetRoot(), 0, oldTexture.m_chars, newTexture.m_chars);
         }
     }
@@ -1320,6 +1331,12 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
         g_duelFighters[1].flags = g_duelFighters[1].flags | DFF_Raised;
     }
     int pistols = g_player.specialItems[IT_Pistols];
+#ifdef PIRATES_DC
+    // Director's Cut: the Boarding Platform carries the boarders one step further in.
+    if (g_dcBoardingPlatformDuel) {
+        pistols++;
+    }
+#endif
 #ifndef PIRATES_MODERN
     int tick = 0;
 #endif
@@ -1332,7 +1349,7 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
     // How far the player has driven the opponent back: (8 - the player's deckPos) * 5, 0 .. 80 on the deck; it also
     // weighs the crews' fight.
     int front = (pistols + 4) * 10;
-    if (g_player.specialItems[IT_Pistols]) {
+    if (pistols != 0) {
         g_duelFighters[0].deckPos -= pistols;
         g_duelFighters[1].deckPos -= pistols;
         g_duelFighters[0].x = DUEL_PLAYER_X - g_duelStepLength * pistols;

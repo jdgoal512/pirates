@@ -60,6 +60,19 @@ enum {
     LOG_SCREEN_NATIONS = 4,
 };
 
+#ifdef PIRATES_DC
+// Director's Cut (DC_Venice): the relations of all eight owners, up to 28 pairs at half size in two columns of 14
+// rows (2004 'relations'); their regions are DC_LOG_RELATION_REGION + the pair, clear of the icons'.
+static const int DC_LOG_NATIONS = 8;
+static const int DC_LOG_RELATIONS = 28;
+static const int DC_LOG_RELATION_REGION = 0x400;
+static const int DC_LOG_ROWS = 14;
+static int DcLogNations() { return IsDcEnabled(DC_Venice) ? DC_LOG_NATIONS : LOG_SCREEN_NATIONS; }
+static int DcLogRowHeight() { return g_hudHeight * 27 / 480; }
+static int DcLogPairX(int pair) { return g_hudWidth / 64 + pair / DC_LOG_ROWS * (g_hudWidth * 62 / 640); }
+static int DcLogPairY(int pair) { return pair % DC_LOG_ROWS * DcLogRowHeight() + g_hudHeight / 12; }
+#endif
+
 // How far down the entries are scrolled, in screen units; the mouse wheel and the arrow keys move it, the
 // scrollbar follows (and moves it when dragged).
 static int s_logScroll = -1;
@@ -89,13 +102,22 @@ void ShowLogScreen(int backdrop, const char* image, int showTypes, int unhideTyp
     int hover = -1;
     int lastCursorX = -1;
     int lastCursorY = -1;
+#ifdef PIRATES_DC
+    SceneModelPtr flags[LOG_SCREEN_FLAG_KINDS][DC_LOG_NATIONS];
+    LogScreenRelation dcRelations[DC_LOG_RELATIONS];
+#else
     SceneModelPtr flags[LOG_SCREEN_FLAG_KINDS][LOG_SCREEN_NATIONS];
+#endif
     s_logScroll = 0;
     int savedWheel = g_zoomLevel;
     SceneModelPtr warIcon;
     SceneModelPtr treatyIcon;
     NiPointer<FxScrollbar> scroller;
+#ifdef PIRATES_DC
+    for (int nation = 0; nation < DcLogNations(); ++nation) {
+#else
     for (int nation = 0; nation < LOG_SCREEN_NATIONS; ++nation) {
+#endif
         for (int kind = 0; kind < LOG_SCREEN_FLAG_KINDS; ++kind) {
             String name;
             const char* side = kind == LOG_SCREEN_FLAG_TREATY_LEFT || kind == LOG_SCREEN_FLAG_WAR_LEFT ? "left"
@@ -279,6 +301,34 @@ void ShowLogScreen(int backdrop, const char* image, int showTypes, int unhideTyp
 
         // The relations: each pair of nations at war or with a treaty, their two flags and the war or treaty icon.
         int pair = 0;
+#ifdef PIRATES_DC
+        if (IsDcEnabled(DC_Venice)) {
+            for (int nation1 = 0; nation1 < DC_LOG_NATIONS; ++nation1) {
+                for (int nation2 = nation1 + 1; nation2 < DC_LOG_NATIONS && pair < DC_LOG_RELATIONS; ++nation2) {
+                    int state = g_warPeace[nation1 * NATION_SLOTS + nation2];
+                    if (state != WP_War && state != WP_PeaceTreaty) {
+                        continue;
+                    }
+                    int x = DcLogPairX(pair);
+                    int rowY = DcLogPairY(pair);
+                    DrawSceneModelScaled(flags[state == WP_War][nation1], x, rowY, 27.5f);
+                    DrawSceneModelScaled(flags[LOG_SCREEN_FLAG_WAR_RIGHT - (state != WP_War)][nation2],
+                                         x + (g_hudWidth / 20 + 4) / 2, rowY, 27.5f);
+                    if (state == WP_War) {
+                        DrawSceneModelScaled(warIcon, x + 5, rowY + 19, 27.5f);
+                    } else {
+                        DrawSceneModelScaled(treatyIcon, x + 19, rowY + 14, 27.5f);
+                    }
+                    dcRelations[pair].nation1 = (char)nation1;
+                    dcRelations[pair].state = (char)state;
+                    dcRelations[pair].nation2 = (char)nation2;
+                    AddClickRegion(DC_LOG_RELATION_REGION + pair, x, rowY, x + (g_hudWidth / 8 + 24) / 2,
+                                   rowY + DcLogRowHeight() - 2);
+                    ++pair;
+                }
+            }
+        } else
+#endif
         for (int nation1 = 0; nation1 < LOG_SCREEN_NATIONS; ++nation1) {
             for (int nation2 = nation1 + 1; nation2 < LOG_SCREEN_NATIONS; ++nation2) {
                 int state = g_warPeace[nation1 * NATION_SLOTS + nation2];
@@ -319,6 +369,19 @@ void ShowLogScreen(int backdrop, const char* image, int showTypes, int unhideTyp
             hover = hit;
         }
         if (hit != -1) {
+#ifdef PIRATES_DC
+            if (hover >= DC_LOG_RELATION_REGION && hover < DC_LOG_RELATION_REGION + DC_LOG_RELATIONS) {
+                const LogScreenRelation& relation = dcRelations[hover - DC_LOG_RELATION_REGION];
+                g_textFormatter.SetText("@NATIONALITY and @NATIONALITY\n", relation.nation1, relation.nation2);
+                g_textFormatter.AppendText(relation.state == WP_War ? "War" : "Treaty");
+                WordWrap(24, 0);
+                int x = DcLogPairX(hover - DC_LOG_RELATION_REGION) + 56;
+                int y = DcLogPairY(hover - DC_LOG_RELATION_REGION) + 8;
+                DrawHudText(NULL, g_strBuffer, x + 1, y + 1, s_logTooltipSize, s_logShadowColour, HUD_ALIGN_CENTRED, -1,
+                            0);
+                DrawHudText(NULL, g_strBuffer, x, y, s_logTooltipSize, s_logTextColour, HUD_ALIGN_CENTRED, -1, 0);
+            } else
+#endif
             if (hover >= 0 && hover <= LOG_SCREEN_RELATIONS - 1) {
                 g_textFormatter.SetText("@NATIONALITY and @NATIONALITY\n", relations[hover].nation1,
                                   relations[hover].nation2);

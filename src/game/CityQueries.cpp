@@ -299,8 +299,15 @@ void DoShipBattle(int shipIndex)
         }
         int city = GetClosestCity(g_playerXPosLo, g_playerYPosLo, ALL_NATIONS, 57, CF_Unreachable);
         if (city != -1) {
-            if ((enemy.career == CAR_Smuggler && g_cityStats[city].nation != nation)
-                || missionType == MT_DefeatRaymondo) {
+            bool notHostile = (enemy.career == CAR_Smuggler && g_cityStats[city].nation != nation)
+                              || missionType == MT_DefeatRaymondo;
+#ifdef PIRATES_DC
+            // Director's Cut: defeating a notorious pirate is never a hostile act.
+            if ((enemy.flags & SF_HasTopPirate) && IsDcEnabled(DC_FamousPirates)) {
+                notHostile = true;
+            }
+#endif
+            if (notHostile) {
                 AdjustFavorAfterAttack(enemy.maneuverability <= 2 || nation == NAT_Pirate ? 1 : 2, 0,
                                        (eNation)nation);
             } else {
@@ -403,7 +410,11 @@ void DoShipBattle(int shipIndex)
             int topPirateIndex = enemy.stock.topPirate.topPirateOwner;
             g_topPirates[topPirateIndex].goldPlundered = 0;
             AddLogEvent(LE_PlayerDefeatedTopPirate, topPirateIndex, 0, 0);
+#ifdef PIRATES_DC
+            AdjustFavorAfterAttack(2, IsDcEnabled(DC_FamousPirates) ? 0 : 1, NAT_Pirate);
+#else
             AdjustFavorAfterAttack(2, 1, NAT_Pirate);
+#endif
             g_mostRecentTopPirateDefeatedOrdinal = g_topPirates[topPirateIndex].ordinal;
             g_mostRecentTopPirateDefeatedCountdown = 2;
             g_mostRecentTopPirateDefeated = topPirateIndex;
@@ -542,7 +553,7 @@ int GetCityAtPosition(int xPosLo, int yPosLo)
 int GetClosestCity(int xPosLo, int yPosLo, int nationMask, int maxDistance, int unwantedFlags)
 {
     int closest = -1;
-    int count = nationMask == NM_Pirate ? CITY_COUNT : MAJOR_CITY_COUNT;
+    int count = nationMask == NM_Pirate ? CITY_COUNT : MAJOR_CITIES;
     for (int city = 0; city < count; city++) {
         const CityStats& stats = g_cityStats[city];
         if ((nationMask & 1 << stats.nation) && !(stats.flags & unwantedFlags)) {

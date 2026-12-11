@@ -10,6 +10,9 @@
 #include "render/SceneModel.h"
 #include "render/Wake.h"
 #include "sailing/GameModels.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 // g_shipWakeAges: a wake this old fades.
 static const short s_wakeFadingAge = 100;
@@ -43,18 +46,31 @@ bool DrawMapBowFroth(SceneModel* model, int shipIndex)
 #ifdef PIRATES_MODERN
     // At the node's position to the fraction of a unit, as the ship is drawn (DrawModelAtF): cut to whole units the
     // froth stepped against the hull at high frame rates.
+#ifdef PIRATES_DC
+    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8).
+    int kind = DcSharedShipKind(s.type);
+    DrawModelAtF(&g_bowFrothModel, froth.x, froth.y, (float)(int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
+                 g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[kind] * 100.0f));
+#else
     DrawModelAtF(&g_bowFrothModel, froth.x, froth.y, (float)(int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
                  g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[s.type % SHIP_KINDS] * 100.0f));
     int kind = s.type % SHIP_KINDS;
+#endif
     DrawModelAtF(&g_sideFrothModels[kind], froth.x, froth.y, (float)(int)(froth.z - g_sideFrothDepths[kind]),
                  s.heading - ANGLE_HALF_TURN, 0, 0, -1, g_currentScaledInputLogTimeMs,
                  (int)(scale * g_sideFrothScales[kind] * 100.0f));
 #else
     int y = (int)froth.y;
     int x = (int)froth.x;
+#ifdef PIRATES_DC
+    int kind = DcSharedShipKind(s.type);  // the treasure galleon's froth (2004: helpers C8)
+    DrawModelAt(&g_bowFrothModel, x, y, (int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
+                g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[kind] * 100.0f));
+#else
     DrawModelAt(&g_bowFrothModel, x, y, (int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
                 g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[s.type % SHIP_KINDS] * 100.0f));
     int kind = s.type % SHIP_KINDS;
+#endif
     DrawModelAt(&g_sideFrothModels[kind], x, y, (int)(froth.z - g_sideFrothDepths[kind]), s.heading - ANGLE_HALF_TURN,
                 0, 0, -1, g_currentScaledInputLogTimeMs, (int)(scale * g_sideFrothScales[kind] * 100.0f));
 #endif
@@ -97,7 +113,11 @@ void UpdateShipWake(SceneModel* model, bool keep, int shipIndex, int timeMs)
 
 SceneModel* GetShipModel(int shipType, int shipIndex, bool assign)
 {
+#ifdef PIRATES_DC
+    int kind = DcShipKind(shipType);  // the Carrack's own model (2004: helper C9)
+#else
     int kind = shipType % SHIP_KINDS;
+#endif
     int slot;
     if (!assign) {
         for (slot = 0; slot < SHIP_MODEL_SLOTS; slot++) {

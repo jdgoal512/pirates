@@ -182,7 +182,11 @@ int CommentAboutNearbyVillainQuests(int cityIndex)
 // The upgrade a city's shipwright offers, fixed per city for the game.
 static int GossipUpgradeOfferedIn(int cityIndex)
 {
+#ifdef PIRATES_DC
+    return (g_cities[cityIndex].daughterBeauty + cityIndex) % DcUpgradeKinds();
+#else
     return (g_cities[cityIndex].daughterBeauty + cityIndex) % SHIP_UPGRADE_COUNT;
+#endif
 }
 
 int CommentAboutDaughterOrUpgradeOrGoods(int cityIndex)
@@ -202,7 +206,7 @@ int CommentAboutDaughterOrUpgradeOrGoods(int cityIndex)
                 break;
             }
             int bestValue = 0;
-            for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+            for (int i = 0; i < MAJOR_CITIES; ++i) {
                 if (g_player.favorWithNations[g_cityStats[i].nation] >= 0 && !(g_cityStats[i].flags & CF_Invisible)) {
                     int value = g_cities[i].goodPrices[good] * 1000 /
                                 (GetRoughDistanceBetweenCities(i, cityIndex) + s_gossipPriceDistanceBias);
@@ -248,7 +252,7 @@ int CommentAboutDaughterOrUpgradeOrGoods(int cityIndex)
         }
         case 1: {
             int bestDistance = s_gossipNearbyDistance;
-            for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+            for (int i = 0; i < MAJOR_CITIES; ++i) {
                 if (g_player.favorWithNations[g_cityStats[i].nation] >= 0 && cityIndex != i &&
                     !(g_cityStats[i].flags & (CF_Invisible | CF_NoHarbour))) {
                     g_curUpgradeOffered = GossipUpgradeOfferedIn(i);
@@ -271,7 +275,7 @@ int CommentAboutDaughterOrUpgradeOrGoods(int cityIndex)
         }
         case 2: {
             int bestDistance = s_gossipNearbyDistance;
-            for (int i = 0; i < MAJOR_CITY_COUNT; ++i) {
+            for (int i = 0; i < MAJOR_CITIES; ++i) {
                 if (g_player.favorWithNations[g_cityStats[i].nation] >= 0 &&
                     (g_cities[i].daughterBeauty & 3) >= DB_Beautiful &&
                     g_cities[i].romanceProgress < RP_DancedWell && !(g_cityStats[i].flags & CF_Invisible)) {
