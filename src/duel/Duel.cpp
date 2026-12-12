@@ -1355,6 +1355,22 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
         g_duelFighters[0].x = DUEL_PLAYER_X - g_duelStepLength * pistols;
         g_duelFighters[1].x = DUEL_OPPONENT_X - g_duelStepLength * pistols;
     }
+#ifdef PIRATES_DC
+    // Director's Cut: two pistols and the Boarding Platform start the fight three steps in, one past the third deck's
+    // stairs (the player's push takes the fight down them from g_duelStairsAdvancePos only), so the opponent stood
+    // in the air over the stairwell on the raised deck and the stairs never came. Start below the stairs instead,
+    // where that push leaves the fighters.
+    if (g_duelLocation == DST_ShipDeck3 && g_duelFighters[0].deckPos < g_duelStairsAdvancePos) {
+        for (int i = 0; i < DUEL_FIGHTER_COUNT; i++) {
+            g_duelFighters[i].flags &= ~DFF_Raised;
+            g_duelFighters[i].deckPos = g_duelStairsRetreatPos - 2;
+            g_duelFighters[i].x =
+                (i != 0 ? DUEL_OPPONENT_X : DUEL_PLAYER_X) + g_duelStepLength * g_duelFighters[i].deckPos;
+        }
+        g_cameraAimX = 0;
+        g_cameraTargetX = 0;
+    }
+#endif
 #ifdef PIRATES_MODERN
     // The ticks run so far (fractional; tick is its whole part), and the fractions carried from frame to frame: dt's
     // for the effects and the crews, the overboard fall's, the fighters' animation times', the camera's.

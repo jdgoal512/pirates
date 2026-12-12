@@ -110,6 +110,9 @@ SceneModel g_mapCannonIcons[4];
 SceneModel g_mapHeartIcons[4];
 SceneModel g_mapRouteVillainIcon;
 SceneModel g_nationFlagIcons[NATION_SLOTS];
+#ifdef PIRATES_DC
+SceneModel g_dcFameIcon;
+#endif
 SceneModel g_goodIcons[GOOD_TYPE_COUNT];
 SceneModel g_keypadModels[9][3];
 SceneModel g_landmarkModels[31];

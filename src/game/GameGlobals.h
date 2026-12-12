@@ -546,6 +546,10 @@ extern SceneModel g_mapCannonIcons[4];           // mapCannonIcon01..04.nif, its
 extern SceneModel g_mapHeartIcons[4];            // mapHeartIcon01..04.nif, the romance there
 extern SceneModel g_mapRouteVillainIcon;
 extern SceneModel g_nationFlagIcons[NATION_SLOTS];          // flag_spanish.dds, ..., by nation; [7] eventFlag_Fame.dds
+#ifdef PIRATES_DC
+// Director's Cut: with Venice on, [7] is Venice's flag (flag_venetian.dds) and the log's fame marker moves here.
+extern SceneModel g_dcFameIcon;  // eventFlag_Fame.dds
+#endif
 extern SceneModel g_goodIcons[GOOD_TYPE_COUNT];  // goldIcon.dds, foodIcon.dds, ..., by eGoodType
 // The mouse buttons of a click (g_clickButton).
 enum eClickButton {

@@ -302,8 +302,16 @@ void LoadGameModels()
                               0);
     g_nationFlagIcons[6].Load("flag_mission.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0,
                               0);
+#ifdef PIRATES_DC
+    // Venice is nation 7, the slot the original gave the fame marker: give Venice its small flag (Pak9) and keep the
+    // fame marker in its own model for the log.
+    g_nationFlagIcons[7].Load(IsDcEnabled(DC_Venice) ? "flag_venetian.dds" : "eventFlag_Fame.dds", SMF_BACKGROUND,
+                              g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+    g_dcFameIcon.Load("eventFlag_Fame.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
+#else
     g_nationFlagIcons[7].Load("eventFlag_Fame.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0,
                               0, 0);
+#endif
     g_questIcons[0].Load("sister_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_questIcons[1].Load("uncle_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     g_questIcons[2].Load("aunt_Icon.dds", SMF_BACKGROUND, g_spInterfaceRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);

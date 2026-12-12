@@ -238,7 +238,11 @@ void ShowLogScreen(int backdrop, const char* image, int showTypes, int unhideTyp
             bool fame = entries[i].importance != LI_News;
             int shown = 0;
             if (fame) {
+#ifdef PIRATES_DC
+                DrawSceneModelScaled(&g_dcFameIcon, g_hudWidth / 4 - 28 + entries[i].width,
+#else
                 DrawSceneModelScaled(&g_nationFlagIcons[s_logFameIcon], g_hudWidth / 4 - 28 + entries[i].width,
+#endif
                                      g_hudHeight / 8 - s_logScroll + entries[i].height + y, 60.0f);
                 short iconX = (short)(g_hudWidth / 4 + entries[i].width - 28);
                 short iconY = (short)(g_hudHeight / 8 - s_logScroll + y + entries[i].height);
