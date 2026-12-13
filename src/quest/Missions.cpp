@@ -300,6 +300,13 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
     int nearest = 0;
     for (int i = 1; i < DELIVERY_MISSION_COUNT; ++i) {
         const DeliveryMission& candidate = g_deliveryMissions[i];
+#ifdef PIRATES_DC
+        // Director's Cut: a planned raid is not a delivery (no ship, no rumour text); describing it marked ship
+        // DC_NoShip as rumoured, far outside g_ships (GitHub issue #1).
+        if (candidate.type == DC_PlannedRaid) {
+            continue;
+        }
+#endif
         if (candidate.type > 0 && (missionTypeFilter == -1 || candidate.type == missionTypeFilter)) {
             const CityStats& here = g_cityStats[cityIndex];
             const CityStats& there = g_cityStats[candidate.targetCity];
@@ -406,6 +413,11 @@ int DescribeNearbyDeliveryMission(int cityIndex, int maxDistance, int missionTyp
             break;
     }
     short shipIndex = delivery.ship;
+#ifdef PIRATES_DC
+    if (shipIndex == DC_NoShip) {
+        shipIndex = -1;  // the mod's "no ship" marker, never an index
+    }
+#endif
     if (shipIndex > 0) {
         g_ships[shipIndex].flags = (eShipFlags)(g_ships[shipIndex].flags | SF_Rumoured);
     }

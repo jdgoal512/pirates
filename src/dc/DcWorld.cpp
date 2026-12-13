@@ -16,8 +16,6 @@
 // Entry 0 holds the Silver train (type LE_SilverTrainInCity, ship 0x7FFF so nothing else touches it) and two
 // counters; a plague entry keeps its grace months; a planned minor-town raid (type DC_PlannedRaid) its months and port.
 enum {
-    DC_PlannedRaid = 0x18,      // a delivery entry type the original never uses (its resolver and rumours skip it)
-    DC_NoShip = 0x7fff,
     DC_FirstMinorCity = 47,     // 44 Bermuda (the mod's major), 45/46 the hidden 'Europe' points
     DC_SilverTrainCity0 = 22,   // Nombre de Dios, Panama, Puerto Bello
     DC_Panama = 23,

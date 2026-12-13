@@ -7,6 +7,14 @@
 
 #include "game/GameTypes.h"
 
+// Delivery-table markers the mod writes: a planned minor-town raid's entry type (the original never uses it; the
+// monthly resolver and the bartender's rumours must skip it) and the "no ship" of entries that have none yet (the
+// planned raid, the Silver train in entry 0) - never a ship index.
+enum {
+    DC_PlannedRaid = 0x18,
+    DC_NoShip = 0x7fff,
+};
+
 // The ship a nation invades with (DC_AllOwners): Spain and Venice a War Galleon, the other crowns and the pirates a
 // Frigate, the Jesuits a Fast Galleon, the Indians an Ocean Barque - a Frigate once they hold more than 3 major towns.
 eShipType DcInvasionShip(int nation);
