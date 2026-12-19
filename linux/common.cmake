@@ -73,8 +73,16 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/build_version.h CONT
 # The game: the source list of the Visual Studio project plus the SDL window, events and input (not in the Visual
 # Studio project, which is Windows'). The includer links it.
 list(TRANSFORM GAME_SOURCES PREPEND ${ROOT}/)
-add_executable(pirates64 ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
-target_include_directories(pirates64 PRIVATE ${ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/generated
+# PIRATES_OBJECT_ONLY (the Android build, until android/d3d9gles exists to link against): compile the game to
+# objects instead of an executable.
+if(PIRATES_OBJECT_ONLY)
+  set(PIRATES_GAME_TARGET pirates_game_objects)
+  add_library(${PIRATES_GAME_TARGET} OBJECT ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
+else()
+  set(PIRATES_GAME_TARGET pirates64)
+  add_executable(${PIRATES_GAME_TARGET} ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
+endif()
+target_include_directories(${PIRATES_GAME_TARGET} PRIVATE ${ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/generated
   ${GAMEBRYO_INCLUDE_DIRS} ${CMAKE_CURRENT_LIST_DIR}/miles/include ${CMAKE_CURRENT_LIST_DIR}/bink/include)
-target_compile_definitions(pirates64 PRIVATE PIRATES_BUGFIX PIRATES_MODERN PIRATES_DC)
-target_compile_options(pirates64 PRIVATE -fno-rtti -fexceptions -Wno-everything -Werror=non-pod-varargs)
+target_compile_definitions(${PIRATES_GAME_TARGET} PRIVATE PIRATES_BUGFIX PIRATES_MODERN PIRATES_DC)
+target_compile_options(${PIRATES_GAME_TARGET} PRIVATE -fno-rtti -fexceptions -Wno-everything -Werror=non-pod-varargs)

@@ -519,6 +519,12 @@ set(GAME_SOURCES
   src/game/GameObjects.cpp
   src/game/GameState.cpp
   src/game/MonthlyUpdate.cpp
+  src/dc/DcWorld.cpp
+  src/dc/DcTavern.cpp
+  src/dc/DcMissions.cpp
+  src/dc/DcVenice.cpp
+  src/dc/DcShips.cpp
+  src/dc/DcVillains.cpp
   src/game/SaveGame.cpp
   src/battle/BattleCannon.cpp
   src/battle/BattleSetup.cpp

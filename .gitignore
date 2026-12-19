@@ -22,6 +22,8 @@ __pycache__/
 
 # Build output and everything regenerable (the Ghidra project lives in build/ghidra)
 /build/
+/android/build/
+/android/deps/
 # macos/run.sh links these from dist/ into the game folder
 /KeyMap_WASD.ini
 /pirates64_assets
