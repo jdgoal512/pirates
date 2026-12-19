@@ -82,12 +82,23 @@ uint32_t Sm1PixelSpec(const Sm1PsExtra& extra, uint32_t coordMask);
 
 enum class Sm1Stage { Vertex, Pixel };
 enum class Sm1SamplerType : uint8_t { Tex2D = 0, TexCube = 1, Tex3D = 2 };
+// The shader language the generated source is in. Msl is what macos/d3d9metal compiles; GlslEs300 is what
+// android/d3d9gles compiles (OpenGL ES 3.0 / GLSL ES 3.00, the floor the Rust port validated on device).
+// The two share the DXBC front end and every semantic decision; they differ in the source's spelling:
+// MSL binds constants and the per-draw block as [[buffer]] arguments and samples through texture objects,
+// while ESSL 3.00 has no layout(binding) (glslang rejects it), so the GLSL output declares them as plain
+// uniform arrays and structs (Sm1Result::constCount says how many constant vectors c[] has), matches the
+// stage interface by name, and has no per-sample variant (opt.ssaa is rejected). Sm1InterfaceGlsl(vertex)
+// is the GLSL prelude (without its "#version 300 es" line, which the source and the device's own shaders
+// prepend) so that the fixed-function shaders share the interface.
+enum class Sm1Dialect : uint8_t { Msl = 0, GlslEs300 = 1 };
 
 struct Sm1Options {
     Sm1SamplerType samplerType[kSm1MaxStages] = {};   // per stage, default 2D
     bool clampPsConstants = true;                     // ps_1_x constants are read clamped to [-1, 1], like Direct3D 9
     bool ssaa = false;                                // PS: also emit entryName + "_ss", the per-sample variant (supersampling)
     const char* entryName = nullptr;                  // default "vs_main" / "ps_main"
+    Sm1Dialect dialect = Sm1Dialect::Msl;
 };
 
 struct Sm1Input {            // vertex shader input register and its dcl usage
@@ -105,8 +116,13 @@ struct Sm1Def { uint16_t reg; float value[4]; };   // def'd constants are litera
 struct Sm1Result {
     Sm1Stage stage = Sm1Stage::Vertex;
     uint8_t major = 0, minor = 0;
-    std::string msl;                    // a complete, self-contained MSL source (prelude + the one function)
-    std::string entry;                  // the function's name
+    std::string msl;                    // a complete, self-contained source in Sm1Options::dialect: MSL
+                                        // (prelude + the one function), or GLSL ES 3.00 starting with its
+                                        // "#version 300 es" line (the field keeps its name for the macOS side)
+    std::string entry;                  // the function's name ("main" in the GLSL dialect)
+    uint32_t constCount = 0;            // how many float4 vectors the generated source's c[] declares
+                                        // (256 with relative addressing, else the highest constant read + 1,
+                                        // at least 1): the device uploads this many vectors of its shadow
     std::vector<Sm1Input> inputs;       // VS: used input registers, sorted by register
     std::vector<Sm1ConstRange> constRanges;   // constants read from the buffer (def'd ones excluded)
     bool relativeConstants = false;     // c[a0.x + n] used: everything from the lowest base to c255 may be read
@@ -123,6 +139,13 @@ struct Sm1Result {
 // The shared interface text (structs and helpers); every function's MSL starts with it. The fixed-function shaders
 // should include the same text (or an equal one) so that all stages agree.
 const char* Sm1InterfaceMsl();
+
+// The GLSL ES 3.00 counterpart of the interface: everything after the "#version 300 es\n" line, for the
+// generated shaders and the fixed-function ones alike. 'vertex' picks the stage's half: the precision
+// statements, the per-draw block struct (Sm1VsExtra / Sm1PsExtra) as a uniform, the stage interface (the
+// sm1o_* names, matched between the stages by name as ESSL does) and the helper functions. The generated
+// source adds the version line, its c[] array and (pixel) the sampler uniforms itself.
+std::string Sm1InterfaceGlsl(bool vertex);
 
 // tokens/count: the DWORD stream (version token first, END last or implied). Returns false with *error set for
 // anything that is not supported (the opcode is named). 'out' is only valid on success.

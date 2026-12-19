@@ -1,4 +1,9 @@
-// SM1.x d3dbc -> MSL translator. Interface and binding layout: sm1_translate.h.
+// SM1.x d3dbc -> MSL / GLSL ES 3.00 translator. Interface and binding layout: sm1_translate.h.
+//
+// One front end and one set of semantic decisions, two spellings (Sm1Options::dialect): the MSL output is
+// what macos/d3d9metal compiles; the GLSL ES 3.00 output is what android/d3d9gles compiles. The GLSL side
+// differs only where ESSL 3.00 forces it (no layout(binding), so constants and the per-draw block are
+// plain uniforms; no vector comparisons or select, so lessThan()/mix(); no per-sample variant, rejected).
 //
 // The semantics of the individual instructions come from DXVK's SM3 converter
 // (subprojects/dxbc-spirv/sm3/sm3_converter.cpp, MIT licence, Copyright (c) 2025 Philip Rebohle; see LICENSES.md), which is the reference that is known to render this
@@ -86,12 +91,13 @@ struct Inst {
     int nsrc = 0;
 };
 
-std::string Float(float v) {
+std::string Float(float v, bool glsl) {
     if (!std::isfinite(v)) {
         uint32_t bits;
         std::memcpy(&bits, &v, 4);
         std::ostringstream o;
-        o << "as_type<float>(0x" << std::hex << bits << "u)";
+        if (glsl) o << "intBitsToFloat(int(0x" << std::hex << bits << "u))";
+        else o << "as_type<float>(0x" << std::hex << bits << "u)";
         return o.str();
     }
     std::ostringstream o;
@@ -186,6 +192,122 @@ const char* kInterfaceMsl =
     "    return float2(uv.x + m.x * d.x + m.z * d.y, uv.y + m.y * d.x + m.w * d.y);\n"
     "}\n";
 
+// The GLSL ES 3.00 preludes (Sm1InterfaceGlsl below). Everything after the device's "#version 300 es\n".
+// ESSL 3.00 has no layout(binding) (glslang rejects it), so the per-draw block and the constants are plain
+// uniforms; the stages match by name, hence the sm1o_* interface; the generated bodies are written with the
+// MSL type names, which the macros at the end map onto ESSL's. sm1_rel reads a constant with an a0-relative
+// index: out-of-range reads zero (Direct3D 9), and the clamped index keeps the read inside c[] even when
+// the mask zeroes the result (ESSL does not guarantee that ?: evaluates only one side).
+const char* kInterfaceGlslVs =
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "precision highp sampler2D;\n"
+    "\n"
+    "struct Sm1VsExtra { vec2 halfPixel; float pointSize; float pad; };\n"
+    "struct Sm1VsIn {\n"
+    "    vec4 v0; vec4 v1; vec4 v2; vec4 v3; vec4 v4; vec4 v5; vec4 v6; vec4 v7;\n"
+    "    vec4 v8; vec4 v9; vec4 v10; vec4 v11; vec4 v12; vec4 v13; vec4 v14; vec4 v15;\n"
+    "};\n"
+    "\n"
+    "// The vertex-to-pixel interface: the pixel shaders (and the fixed-function shaders) declare the same\n"
+    "// names as inputs. The vertex stage writes all of them, so any VS pairs with any PS.\n"
+    "out vec4 sm1o_pos;\n"
+    "out vec4 sm1o_d0;\n"
+    "out vec4 sm1o_d1;\n"
+    "out vec4 sm1o_t0;\n"
+    "out vec4 sm1o_t1;\n"
+    "out vec4 sm1o_t2;\n"
+    "out vec4 sm1o_t3;\n"
+    "out vec4 sm1o_t4;\n"
+    "out vec4 sm1o_t5;\n"
+    "out vec4 sm1o_t6;\n"
+    "out vec4 sm1o_t7;\n"
+    "out float sm1o_fog;\n"
+    "\n"
+    "uniform Sm1VsExtra ex;\n"
+    "\n"
+    "const float SM1_FLT_MAX = 3.40282346e+38;\n"
+    "float sm1_rcp(float x) { return min(1.0 / x, SM1_FLT_MAX); }\n"
+    "float sm1_rsq(float x) { return min(inversesqrt(abs(x)), SM1_FLT_MAX); }\n"
+    "float sm1_exp(float x) { return min(exp2(x), SM1_FLT_MAX); }\n"
+    "float sm1_log(float x) { return max(log2(abs(x)), -SM1_FLT_MAX); }\n"
+    "vec4 sm1_expp(float x) { return vec4(min(exp2(floor(x)), SM1_FLT_MAX), x - floor(x), min(exp2(x), SM1_FLT_MAX), 1.0); }\n"
+    "vec4 sm1_lit(vec4 s) {\n"
+    "    float p = clamp(s.w, -127.9961, 127.9961);\n"
+    "    float z = (s.x >= 0.0 && s.y >= 0.0) ? pow(s.y, p) : 0.0;\n"
+    "    return vec4(1.0, max(s.x, 0.0), z, 1.0);\n"
+    "}\n"
+    "vec2 sm1_bump(vec2 uv, vec4 m, vec2 d) {\n"
+    "    return vec2(uv.x + m.x * d.x + m.z * d.y, uv.y + m.y * d.x + m.w * d.y);\n"
+    "}\n"
+    "\n"
+    "#define float2 vec2\n"
+    "#define float3 vec3\n"
+    "#define float4 vec4\n"
+    "#define sm1_rel(c_arr, i) (c_arr[clamp(i, 0, 255)] * vec4(float((i) >= 0 && (i) < 256)))\n";
+
+const char* kInterfaceGlslPs =
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "precision highp sampler2D;\n"
+    "precision highp samplerCube;\n"
+    "precision highp sampler3D;\n"
+    "\n"
+    "struct Sm1PsExtra { vec4 bumpMat[8]; vec2 bumpLum[8]; vec4 fogColor; vec4 fogParams; uvec4 misc; };\n"
+    "struct Sm1PsIn {\n"
+    "    vec4 pos;\n"
+    "    vec4 d0; vec4 d1;\n"
+    "    vec4 t0; vec4 t1; vec4 t2; vec4 t3;\n"
+    "    vec4 t4; vec4 t5; vec4 t6; vec4 t7;\n"
+    "    float fog;\n"
+    "};\n"
+    "\n"
+    "// The vertex-to-pixel interface (the vertex stage's sm1o_* outputs, matched by name).\n"
+    "in vec4 sm1o_pos;\n"
+    "in vec4 sm1o_d0;\n"
+    "in vec4 sm1o_d1;\n"
+    "in vec4 sm1o_t0;\n"
+    "in vec4 sm1o_t1;\n"
+    "in vec4 sm1o_t2;\n"
+    "in vec4 sm1o_t3;\n"
+    "in vec4 sm1o_t4;\n"
+    "in vec4 sm1o_t5;\n"
+    "in vec4 sm1o_t6;\n"
+    "in vec4 sm1o_t7;\n"
+    "in float sm1o_fog;\n"
+    "\n"
+    "out vec4 sm1o_color;\n"
+    "\n"
+    "uniform Sm1PsExtra ex;\n"
+    "\n"
+    // What the pixel shader reads of its per-draw block that decides which code runs. ESSL 3.00 has no
+    // specialization constants, so this is always the uniform path (the MSL backend's SM1_SPECIALISED is a
+    // Metal-only optimization). Alpha-to-coverage and the per-sample LOD bias are macOS-only: 0 here.
+    "#define SM1_PROJECTED ex.misc.z\n"
+    "#define SM1_ALPHAFUNC ex.misc.x\n"
+    "#define SM1_FOGMODE uint(ex.fogParams.w)\n"
+    "#define SM1_FOGZ ex.misc.w\n"
+    "#define SM1_A2C 0u\n"
+    "\n"
+    "const float SM1_FLT_MAX = 3.40282346e+38;\n"
+    "float sm1_rcp(float x) { return min(1.0 / x, SM1_FLT_MAX); }\n"
+    "float sm1_rsq(float x) { return min(inversesqrt(abs(x)), SM1_FLT_MAX); }\n"
+    "float sm1_exp(float x) { return min(exp2(x), SM1_FLT_MAX); }\n"
+    "float sm1_log(float x) { return max(log2(abs(x)), -SM1_FLT_MAX); }\n"
+    "vec4 sm1_expp(float x) { return vec4(min(exp2(floor(x)), SM1_FLT_MAX), x - floor(x), min(exp2(x), SM1_FLT_MAX), 1.0); }\n"
+    "vec4 sm1_lit(vec4 s) {\n"
+    "    float p = clamp(s.w, -127.9961, 127.9961);\n"
+    "    float z = (s.x >= 0.0 && s.y >= 0.0) ? pow(s.y, p) : 0.0;\n"
+    "    return vec4(1.0, max(s.x, 0.0), z, 1.0);\n"
+    "}\n"
+    "vec2 sm1_bump(vec2 uv, vec4 m, vec2 d) {\n"
+    "    return vec2(uv.x + m.x * d.x + m.z * d.y, uv.y + m.y * d.x + m.w * d.y);\n"
+    "}\n"
+    "\n"
+    "#define float2 vec2\n"
+    "#define float3 vec3\n"
+    "#define float4 vec4\n";
+
 class Translator {
 public:
     Translator(const Sm1Options& o, Sm1Result* r, std::string* e) : opt(o), res(r), err(e) {}
@@ -215,6 +337,28 @@ private:
         return false;
     }
 
+    bool glsl() const { return opt.dialect == Sm1Dialect::GlslEs300; }
+
+    // The stage-input variable's name. MSL spells it 'in' -- that is the text the macOS sources and
+    // their compiled cache expect, so the MSL dialect keeps it. ESSL 3.00 reserves 'in' as a
+    // qualifier keyword, so the GLSL dialect's variable is sm1_in; every generated reference to the
+    // stage inputs goes through here, and the body text is otherwise the same.
+    const char* InVar() const { return glsl() ? "sm1_in" : "in"; }
+
+    // Per-component select. ESSL 3.00 has no select() and the ?: operator takes a scalar condition, so the
+    // GLSL side is mix() with the boolean selector as 0.0/1.0: exact for the finite values this translator
+    // produces (its fast-float emulation keeps rcp/rsq/exp/log finite), unlike an inf source.
+    std::string Select(const std::string& a, const std::string& b, const std::string& mslCond,
+                       const std::string& glslCond) {
+        if (glsl()) return "mix(" + a + ", " + b + ", vec4(" + glslCond + "))";
+        return "select(" + a + ", " + b + ", " + mslCond + ")";
+    }
+    std::string Sat(const std::string& e) {
+        return glsl() ? "clamp(" + e + ", 0.0f, 1.0f)" : "saturate(" + e + ")";
+    }
+    std::string Rint(const std::string& e) { return glsl() ? "roundEven(" + e + ")" : "rint(" + e + ")"; }
+    std::string Discard() { return glsl() ? "discard;" : "discard_fragment();"; }
+
     bool Parse(const uint32_t* t, size_t n);
     bool ParseDst(uint32_t tok, Dst* d);
     bool ParseSrc(const uint32_t* t, size_t n, size_t* pos, Src* s);
@@ -223,6 +367,7 @@ private:
     bool Compute(const Inst& in, const std::vector<std::string>& s, std::string* value, std::string* pre);
     bool Store(const Inst& in, const std::string& var, std::string* out);
     std::string Sample(int stage, const std::string& coordExpr);
+    std::string SampleAt(int stage, const std::string& at);
     std::string Finish();
 };
 
@@ -331,10 +476,10 @@ bool Translator::SrcExpr(const Src& s, int rowOffset, std::string* out) {
         if (vs) {
             if (idx > 15) return Fail("input register out of range");
             inputsUsed.insert(idx);
-            base = "in.v" + Num(idx);
+            base = std::string(InVar()) + ".v" + Num(idx);
         } else {
             if (idx > 1) return Fail("colour register v" + Num(idx) + " is not in ps_1_x");
-            base = "in.d" + Num(idx);
+            base = std::string(InVar()) + ".d" + Num(idx);
         }
         break;
     case R_CONST:
@@ -351,7 +496,7 @@ bool Translator::SrcExpr(const Src& s, int rowOffset, std::string* out) {
             for (int i = 0; i < 4; ++i) {
                 float v = d->second.value[i];
                 if (!vs && opt.clampPsConstants) v = std::min(1.0f, std::max(-1.0f, v));
-                o << (i ? ", " : "") << Float(v);
+                o << (i ? ", " : "") << Float(v, glsl());
             }
             o << ")";
             base = o.str();
@@ -392,14 +537,21 @@ bool Translator::SrcExpr(const Src& s, int rowOffset, std::string* out) {
     return true;
 }
 
+// The sample itself: ESSL's texture() over the stage's sampler uniform, MSL's texture object (or the
+// ssaa template, Metal only). 'at' is the coordinate expression already at the sampler's dimensionality.
+std::string Translator::SampleAt(int stage, const std::string& at) {
+    if (opt.ssaa) return "sm1_smp(ss, tex" + Num(stage) + ", smp" + Num(stage) + ", " + at + ")";
+    if (glsl()) return "texture(tex" + Num(stage) + ", " + at + ")";
+    return "tex" + Num(stage) + ".sample(smp" + Num(stage) + ", " + at + ")";
+}
+
 std::string Translator::Sample(int stage, const std::string& coord) {
     // coord: a float4 expression of the stage's (unprojected) coordinates
     res->samplerMask |= 1u << stage;
     res->coordMask |= 1u << stage;
     std::string c = "(((SM1_PROJECTED >> " + Num(stage) + "u) & 1u) != 0u ? " + coord + " / " + coord + ".w : " + coord + ")";
     std::string at = opt.samplerType[stage] == Sm1SamplerType::Tex2D ? c + ".xy" : c + ".xyz";
-    if (opt.ssaa) return "sm1_smp(ss, tex" + Num(stage) + ", smp" + Num(stage) + ", " + at + ")";
-    return "tex" + Num(stage) + ".sample(smp" + Num(stage) + ", " + at + ")";
+    return SampleAt(stage, at);
 }
 
 // The float4 value of the instruction (before the destination modifiers) from its sources s[].
@@ -430,8 +582,10 @@ bool Translator::Compute(const Inst& in, const std::vector<std::string>& s, std:
     case OP_RSQ: *v = "float4(sm1_rsq(" + s[0] + ".x))"; return true;
     case OP_MIN: *v = "min(" + s[0] + ", " + s[1] + ")"; return true;
     case OP_MAX: *v = "max(" + s[0] + ", " + s[1] + ")"; return true;
-    case OP_SLT: *v = "select(float4(0.0f), float4(1.0f), " + s[0] + " < " + s[1] + ")"; return true;
-    case OP_SGE: *v = "select(float4(0.0f), float4(1.0f), " + s[0] + " >= " + s[1] + ")"; return true;
+    case OP_SLT: *v = Select("float4(0.0f)", "float4(1.0f)", s[0] + " < " + s[1],
+                             "lessThan(" + s[0] + ", " + s[1] + ")"); return true;
+    case OP_SGE: *v = Select("float4(0.0f)", "float4(1.0f)", s[0] + " >= " + s[1],
+                             "greaterThanEqual(" + s[0] + ", " + s[1] + ")"); return true;
     case OP_EXP: *v = "float4(sm1_exp(" + s[0] + ".x))"; return true;
     case OP_LOG:
     case OP_LOGP: *v = "float4(sm1_log(" + s[0] + ".x))"; return true;
@@ -440,8 +594,9 @@ bool Translator::Compute(const Inst& in, const std::vector<std::string>& s, std:
     case OP_DST: *v = "float4(1.0f, " + s[0] + ".y * " + s[1] + ".y, " + s[0] + ".z, " + s[1] + ".w)"; return true;
     case OP_FRC: *v = "fract(" + s[0] + ")"; return true;
     case OP_LRP: *v = s[0] + " * (" + s[1] + " - " + s[2] + ") + " + s[2]; return true;
-    case OP_CND: *v = "select(" + s[2] + ", " + s[1] + ", " + s[0] + " > 0.5f)"; return true;
-    case OP_CMP: *v = "select(" + s[2] + ", " + s[1] + ", " + s[0] + " >= 0.0f)"; return true;
+    case OP_CND: *v = Select(s[2], s[1], s[0] + " > 0.5f", "greaterThan(" + s[0] + ", float4(0.5f))"); return true;
+    case OP_CMP: *v = Select(s[2], s[1], s[0] + " >= 0.0f",
+                             "greaterThanEqual(" + s[0] + ", float4(0.0f))"); return true;
     case OP_M4x4: return rows(4, 4, v);
     case OP_M4x3: return rows(3, 4, v);
     case OP_M3x4: return rows(4, 3, v);
@@ -453,7 +608,7 @@ bool Translator::Compute(const Inst& in, const std::vector<std::string>& s, std:
     int n = in.dst.idx;
     if (in.dst.type != R_ADDR || n > 7) return Fail("texture instruction with a non-texture destination");
     maxTex = std::max(maxTex, n);
-    std::string coord = "in.t" + Num(n);
+    std::string coord = std::string(InVar()) + ".t" + Num(n);
     switch (in.op) {
     case OP_TEX: *v = Sample(n, coord); return true;
     case OP_TEXCOORD:
@@ -463,7 +618,8 @@ bool Translator::Compute(const Inst& in, const std::vector<std::string>& s, std:
     case OP_TEXKILL:
         res->coordMask |= 1u << n;
         res->usesTexkill = true;
-        *pre += "if (any(" + coord + ".xyz < 0.0f)) discard_fragment();\n";
+        *pre += "if (any(" + (glsl() ? "lessThan(" + coord + ".xyz, float3(0.0f))" : coord + ".xyz < 0.0f") +
+                ")) " + Discard() + "\n";
         *v = "";
         return true;
     case OP_TEXBEM:
@@ -475,13 +631,12 @@ bool Translator::Compute(const Inst& in, const std::vector<std::string>& s, std:
         *pre += "float4 bc = " + proj + ";\n";
         *pre += "bc.xy = sm1_bump(bc.xy, ex.bumpMat[" + Num(n) + "], " + s[0] + ".xy);\n";
         std::string at = opt.samplerType[n] == Sm1SamplerType::Tex2D ? "bc.xy" : "bc.xyz";
-        std::string sample = opt.ssaa ? "sm1_smp(ss, tex" + Num(n) + ", smp" + Num(n) + ", " + at + ")"
-                                      : "tex" + Num(n) + ".sample(smp" + Num(n) + ", " + at + ")";
+        std::string sample = SampleAt(n, at);
         if (in.op == OP_TEXBEM) {
             *v = sample;
         } else {
             res->lumMask |= 1u << n;
-            *v = sample + " * saturate(" + s[0] + ".z * ex.bumpLum[" + Num(n) + "].x + ex.bumpLum[" + Num(n) + "].y)";
+            *v = sample + " * " + Sat(s[0] + ".z * ex.bumpLum[" + Num(n) + "].x + ex.bumpLum[" + Num(n) + "].y");
         }
         return true;
     }
@@ -504,7 +659,7 @@ bool Translator::Store(const Inst& in, const std::string& var, std::string* out)
         if (vs) {
             usesA0 = true;
             // vs_1_x mov a0 floors (what DXVK does against the documentation); mova rounds to nearest even
-            *out = "a0 = int(" + std::string(in.op == OP_MOVA ? "rint(" : "floor(") + var + ".x));\n";
+            *out = "a0 = int(" + (in.op == OP_MOVA ? Rint(var + ".x") : "floor(" + var + ".x)") + ");\n";
             return true;
         }
         maxTex = std::max(maxTex, d.idx);
@@ -559,7 +714,7 @@ bool Translator::EmitGroup(size_t first, size_t last) {
         std::string e = value;
         if (in.dst.shift) {
             float k = in.dst.shift > 0 ? float(1 << in.dst.shift) : 1.0f / float(1 << -in.dst.shift);
-            e = "(" + e + ") * " + Float(k);
+            e = "(" + e + ") * " + Float(k, glsl());
         }
         if (in.dst.sat) e = "clamp(" + e + ", 0.0f, 1.0f)";
         computes += "float4 " + var + " = " + e + ";\n";
@@ -573,6 +728,106 @@ bool Translator::EmitGroup(size_t first, size_t last) {
 
 std::string Translator::Finish() {
     std::ostringstream o;
+    if (glsl()) {
+        // GLSL ES 3.00. The entry point is always main(); ESSL 3.00 has no specialization constants, so the
+        // per-draw switches are read from ex through the prelude's SM1_* macros (the uniform path), and there
+        // is no per-sample variant (opt.ssaa is rejected in Run). Constants and the per-draw block are plain
+        // uniforms (ESSL 3.00 has no layout(binding)); c[] is sized to what the shader reads. The body text is
+        // the same as the MSL one, written with the MSL type names the prelude's macros map onto ESSL's.
+        res->entry = "main";
+        uint32_t cc;
+        if (relBase >= 0) {
+            cc = kSm1VsConstCount;   // a0-relative reads can reach any of the 256 vectors
+        } else {
+            int hi = -1;
+            for (int i : constsUsed) hi = std::max(hi, i);
+            cc = uint32_t(hi + 1);
+            if (cc == 0) cc = 1;
+        }
+        res->constCount = cc;
+        o << "#version 300 es\n" << Sm1InterfaceGlsl(vs);
+        o << "\nuniform vec4 c[" << cc << "];\n";
+        if (vs) {
+            // reflection (the device binds attribute r to input register r)
+            for (int r : inputsUsed) {
+                Sm1Input in{uint8_t(r), 0xFF, 0};
+                auto d = dcls.find(r);
+                if (d != dcls.end()) {
+                    in.usage = uint8_t(d->second.first);
+                    in.usageIndex = uint8_t(d->second.second);
+                }
+                res->inputs.push_back(in);
+            }
+            for (int r : inputsUsed) o << "layout(location = " << r << ") in vec4 sm1_attr" << r << ";\n";
+            o << "\nvoid main() {\n";
+            if (!inputsUsed.empty()) {
+                o << "Sm1VsIn " << InVar() << ";\n";
+                for (int r : inputsUsed) o << InVar() << ".v" << r << " = sm1_attr" << r << ";\n";
+            }
+            for (int i = 0; i <= maxTemp; ++i) o << "float4 r" << i << " = float4(0.0f);\n";
+            o << "int a0 = 0;\n"
+                 "float4 o_pos = float4(0.0f), o_d0 = float4(0.0f), o_d1 = float4(0.0f), o_fog = float4(1.0f), "
+                 "o_pts = float4(ex.pointSize);\n"
+                 "float4 o_t0 = float4(0.0f), o_t1 = float4(0.0f), o_t2 = float4(0.0f), o_t3 = float4(0.0f), "
+                 "o_t4 = float4(0.0f), o_t5 = float4(0.0f), o_t6 = float4(0.0f), o_t7 = float4(0.0f);\n";
+            o << body;
+            o << "sm1o_pos = o_pos;\n"
+                 "sm1o_pos.xy += float2(ex.halfPixel.x, -ex.halfPixel.y) * o_pos.w;\n"
+                 "sm1o_d0 = clamp(o_d0, 0.0f, 1.0f); sm1o_d1 = clamp(o_d1, 0.0f, 1.0f);\n"
+                 "sm1o_t0 = o_t0; sm1o_t1 = o_t1; sm1o_t2 = o_t2; sm1o_t3 = o_t3; sm1o_t4 = o_t4; sm1o_t5 = o_t5; "
+                 "sm1o_t6 = o_t6; sm1o_t7 = o_t7;\n"
+                 "sm1o_fog = clamp(o_fog.x, 0.0f, 1.0f);\n"
+                 "gl_PointSize = o_pts.x;\n"
+                 "}\n";
+            res->writesFog = wFog;
+            res->writesPts = wPts;
+            res->writesD0 = wD0;
+            res->writesD1 = wD1;
+            res->texcoordOutMask = outTexMask;
+        } else {
+            for (int n = 0; n < int(kSm1MaxStages); ++n) {
+                if (!(res->samplerMask & (1u << n))) continue;
+                const char* type = opt.samplerType[n] == Sm1SamplerType::Tex2D     ? "sampler2D"
+                                   : opt.samplerType[n] == Sm1SamplerType::TexCube ? "samplerCube"
+                                                                                   : "sampler3D";
+                o << "uniform " << type << " tex" << n << ";\n";
+            }
+            o << "\nvoid main() {\n";
+            o << "Sm1PsIn " << InVar() << ";\n"
+                 << InVar() << ".pos = sm1o_pos;\n"
+                 << InVar() << ".d0 = sm1o_d0; " << InVar() << ".d1 = sm1o_d1;\n"
+                 << InVar() << ".t0 = sm1o_t0; " << InVar() << ".t1 = sm1o_t1; " << InVar() << ".t2 = sm1o_t2; "
+                 << InVar() << ".t3 = sm1o_t3; " << InVar() << ".t4 = sm1o_t4; " << InVar() << ".t5 = sm1o_t5; "
+                 << InVar() << ".t6 = sm1o_t6; " << InVar() << ".t7 = sm1o_t7;\n"
+                 << InVar() << ".fog = sm1o_fog;\n";
+            for (int i = 0; i <= std::max(maxTemp, 1); ++i) o << "float4 r" << i << " = float4(0.0f);\n";
+            for (int i = 0; i <= maxTex; ++i) o << "float4 t" << i << " = " << InVar() << ".t" << i << ";\n";
+            o << body;
+            o << "float4 outc = clamp(r0, 0.0f, 1.0f);\n"
+                 "uint af = SM1_ALPHAFUNC;\n"
+                 "if (af != 0u && af != 8u) {\n"
+                 "    float a = " + Rint("outc.a * 255.0f") + ", ref = float(ex.misc.y);\n"
+                 "    bool pass = af == 1u ? false : af == 2u ? a < ref : af == 3u ? a == ref : af == 4u ? a <= ref :\n"
+                 "                af == 5u ? a > ref : af == 6u ? a != ref : a >= ref;\n"
+                 "    if (SM1_A2C != 0u) {\n"
+                 "        float w = fwidth(outc.a);\n"
+                 "        outc.a = w < 1e-5f ? (pass ? 1.0f : 0.0f) : " + Sat("(outc.a - ref / 255.0f) / w + 0.5f") + ";\n"
+                 "    } else if (!pass) " + Discard() + "\n"
+                 "}\n"
+                 "uint fm = SM1_FOGMODE;\n"
+                 "if (fm != 0u) {\n"
+                 "    float z = SM1_FOGZ != 0u ? " + std::string(InVar()) + ".pos.z : 1.0f / " + InVar() + ".pos.w, f;\n"
+                 "    if (fm == 1u) f = " + InVar() + ".fog;\n"
+                 "    else if (fm == 2u) f = exp(-ex.fogParams.z * z);\n"
+                 "    else if (fm == 3u) f = exp(-(ex.fogParams.z * z) * (ex.fogParams.z * z));\n"
+                 "    else f = (ex.fogParams.y - z) / (ex.fogParams.y - ex.fogParams.x);\n"
+                 "    outc.rgb = mix(ex.fogColor.rgb, outc.rgb, " + Sat("f") + ");\n"
+                 "}\n"
+                 "sm1o_color = outc;\n"
+                 "}\n";
+        }
+        return o.str();
+    }
     std::string entry = opt.entryName ? opt.entryName : (vs ? "vs_main" : "ps_main");
     res->entry = entry;
     o << Sm1InterfaceMsl();
@@ -682,6 +937,9 @@ std::string Translator::Finish() {
 }
 
 bool Translator::Run(const uint32_t* t, size_t n) {
+    // Supersampling needs the per-sample variant (sample_perspective inputs), which ESSL 3.00 has no
+    // equivalent of; d3d9gles supersamples by rendering to a larger FBO instead, so the shader stays plain.
+    if (opt.ssaa && glsl()) return Fail("ssaa (supersampling) is not available in the GLSL dialect");
     if (!Parse(t, n)) return false;
     res->stage = vs ? Sm1Stage::Vertex : Sm1Stage::Pixel;
     res->major = uint8_t(major);
@@ -715,6 +973,8 @@ bool Translator::Run(const uint32_t* t, size_t n) {
 }  // namespace
 
 const char* Sm1InterfaceMsl() { return kInterfaceMsl; }
+
+std::string Sm1InterfaceGlsl(bool vertex) { return vertex ? kInterfaceGlslVs : kInterfaceGlslPs; }
 
 uint32_t Sm1PixelSpec(const Sm1PsExtra& extra, uint32_t coordMask) {
     uint32_t alpha = extra.misc[0];
