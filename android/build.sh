@@ -51,6 +51,14 @@ if [ -z "$WINE_INCLUDE" ]; then
 fi
 [ -f "$WINE_INCLUDE/windows.h" ] || { echo "Wine headers not found (set WINE_INCLUDE)"; exit 1; }
 
+# The engine's Linux + aarch64 patches on top of the gamebryo working copy (NiImageConverter's `return false`
+# in pointer functions and friends; NiD3DUtils' NEON FastFloatToInt). enginepatch.py apply is not idempotent,
+# so this first checks (reversed) whether it is already in, like enginepatch.py apply-mac does.
+if ! git apply --whitespace=nowarn -p2 --directory build/gamebryo/src --reverse --check linux/gamebryo-linux.patch 2>/dev/null; then
+  python3 linux/tools/enginepatch.py apply
+  python3 linux/tools/enginepatch.py apply-mac
+fi
+
 # The case-corrected header symlinks (linux/tools/casefix.py), shared with the linux build.
 [ -d "$ROOT/build/casefix" ] || python3 linux/tools/casefix.py
 

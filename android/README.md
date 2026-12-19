@@ -21,8 +21,9 @@ and `dpkg-deb -x` it, no root needed). SDL3 3.4.20 source is downloaded automati
     ABI=x86_64 ./android/build.sh        # the emulator ABI (KVM)
     ./android/build.sh ninja -v          # extra args go to ninja
 
-Output: `build/android/<ABI>/`. The script builds SDL3 into `android/deps/<ABI>/` (static), generates
-the case-corrected header symlinks (`build/casefix/`) if missing, and configures with the NDK toolchain
+Output: `build/android/<ABI>/`. The script builds SDL3 into `android/deps/<ABI>/` (static), applies the
+engine patches (`linux/tools/enginepatch.py apply` + `apply-mac`, idempotently), generates the
+case-corrected header symlinks (`build/casefix/`) if missing, and configures with the NDK toolchain
 (`-DANDROID_PLATFORM=android-24`, the GLES 3.0 floor the Rust port validated on-device).
 
 ## What is shared with the Linux build
