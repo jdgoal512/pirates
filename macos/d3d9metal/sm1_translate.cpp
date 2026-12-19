@@ -994,6 +994,25 @@ const char* Sm1InterfaceMsl() { return kInterfaceMsl; }
 
 std::string Sm1InterfaceGlsl(bool vertex) { return vertex ? kInterfaceGlslVs : kInterfaceGlslPs; }
 
+void Sm1VsColorSwizzle(const std::string& source, uint32_t colorMask, std::string* out) {
+    *out = source;
+    if (colorMask == 0) return;
+    std::string& s = *out;
+    std::string defines;
+    for (int r = 0; r < 16; ++r) {
+        if (!((colorMask >> r) & 1u)) continue;
+        std::string decl = "layout(location = " + std::to_string(r) + ") in vec4 sm1_attr" + std::to_string(r) + ";";
+        size_t at = s.find(decl);
+        if (at == std::string::npos) continue;   // the stage does not read this register
+        s.replace(at, decl.size(), decl.substr(0, decl.size() - 1) + "_src;");
+        defines += "#define sm1_attr" + std::to_string(r) + " sm1_attr" + std::to_string(r) + "_src.bgra\n";
+    }
+    if (defines.empty()) return;
+    size_t at = s.find("void main() {");
+    if (at == std::string::npos) return;   // not a generated vertex stage; leave it alone
+    s.insert(at, defines);
+}
+
 uint32_t Sm1PixelSpec(const Sm1PsExtra& extra, uint32_t coordMask) {
     uint32_t alpha = extra.misc[0];
     alpha = alpha == 8 ? 0 : alpha > 8 ? 7 : alpha;   // the shader's test treats any function above 8 as GREATEREQUAL

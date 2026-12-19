@@ -147,6 +147,14 @@ const char* Sm1InterfaceMsl();
 // source adds the version line, its c[] array and (pixel) the sampler uniforms itself.
 std::string Sm1InterfaceGlsl(bool vertex);
 
+// The BGRA vertex-colour variant of a generated GLSL vertex stage: 'colorMask' bit r marks the input
+// registers whose vertex elements are D3DCOLOR (a 0xAARRGGBB dword: blue is the first byte in memory).
+// Those declarations become sm1_attr<r>_src and sm1_attr<r> is defined as sm1_attr<r>_src.bgra, so the
+// device binds the attributes as GL_UNSIGNED_BYTE normalised and the body's reads come out red-first.
+// Registers the stage does not read are left alone (there is no declaration to rename). The MSL side has
+// no counterpart: Metal converts the attribute format itself (UChar4Normalized_BGRA).
+void Sm1VsColorSwizzle(const std::string& source, uint32_t colorMask, std::string* out);
+
 // tokens/count: the DWORD stream (version token first, END last or implied). Returns false with *error set for
 // anything that is not supported (the opcode is named). 'out' is only valid on success.
 bool Sm1Translate(const uint32_t* tokens, size_t count, const Sm1Options& options, Sm1Result* out, std::string* error);

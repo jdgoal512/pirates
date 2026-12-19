@@ -440,6 +440,29 @@ static void TestReflection() {
               psR.constCount);
         CHECK(LinkPair("link-vs-relative-ps", vsR.msl, psR.msl, &error), "link: %s", error.c_str());
     }
+
+    // The BGRA vertex-colour variant: the colour register's declaration becomes sm1_attr1_src and
+    // sm1_attr1 is aliased to it swizzled .bgra; the other registers are untouched; the variant still
+    // compiles and still links with a pixel stage.
+    {
+        std::vector<uint32_t> vsTokens;
+        Sm1Result r2;
+        CHECK(Assemble("vs_1_1\ndcl_position v0\ndcl_color v1\nmov oPos, v0\nmov oD0, v1\n", &vsTokens, &error),
+              "assemble swizzle vs: %s", error.c_str());
+        CHECK(Sm1Translate(vsTokens.data(), vsTokens.size(), glsl, &r2, &error), "translate swizzle vs: %s", error.c_str());
+        std::string swizzled;
+        Sm1VsColorSwizzle(r2.msl, 1u << 1, &swizzled);
+        CHECK(swizzled.find("layout(location = 1) in vec4 sm1_attr1_src;") != std::string::npos &&
+                  swizzled.find("#define sm1_attr1 sm1_attr1_src.bgra") != std::string::npos &&
+                  swizzled.find("layout(location = 0) in vec4 sm1_attr0;") != std::string::npos,
+              "swizzle: the colour register is not renamed and aliased, or another register was touched");
+        CHECK(Validate("swizzle-vs", swizzled, false, &error), "validate swizzle: %s", error.c_str());
+        std::vector<uint32_t> psTokens;
+        Sm1Result psR;
+        CHECK(Assemble("ps_1_1\nmov r0, v0\n", &psTokens, &error), "assemble swizzle ps: %s", error.c_str());
+        CHECK(Sm1Translate(psTokens.data(), psTokens.size(), glsl, &psR, &error), "translate swizzle ps: %s", error.c_str());
+        CHECK(LinkPair("link-swizzle-vs-ps", swizzled, psR.msl, &error), "swizzle link: %s", error.c_str());
+    }
 }
 
 // ---- 3. the game's shaders --------------------------------------------------------------------------------------
