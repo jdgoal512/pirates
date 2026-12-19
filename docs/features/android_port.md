@@ -74,18 +74,30 @@ events into WM_/VK_ for Linux; the Android build reuses it, plus:
 
 ## Milestones
 
+Following `docs/features/macos_port.md`'s Metal backend (M0-M7), which is the same job on a different
+API — its measured facts carry over: the game uses about 60 device methods, only vs/ps 1.1 shaders (38
+`.vsh`, 17 `.psh`), 2D textures only, D24S8/D16 depth, three light types, no cube/volume/MSAA in the
+base path, and its fixed-function feature census (table fog linear/exp, vertex blend 1-3 weights,
+texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD combiners).
+
 1. **Toolchain + first compiles** — DONE 2026-12-19: `android/` CMake project through the NDK r27c
    toolchain; SDL3 3.4.20 built static per ABI (`android/build.sh`); the engine (both gamebryo patches
-   applied), `winshim` and all 194 game sources compile to objects for arm64-v8a, x86_64 next.
+   applied), `winshim` and all 194 game sources compile to objects for arm64-v8a and x86_64.
    (`src/cpu_gate.cpp` is Windows-only and not in this build; aarch64 gets NEON, x86_64 Android its
    SSE2 baseline.)
-2. **d3d9gles**: sm1_translate GLSL dialect + fixed-function + device/draw subset; boot to menu on the
-   emulator.
-3. **Audio + movies**: miles on SDL/AAudio, bink on FFmpeg-for-Android (or converted movies).
-4. **Packaging + data**: APK (NativeActivity), game data bundle/download with hashes; DC assets
-   (`Pak9.FPK` et al) included.
-5. **Play-through + fixes**: the Rust port "has not been played through to the end"; same for this.
-   Performance work after correctness (the Rust port was CPU-limited at 20-30 fps before its speed work).
+2. **d3d9gles M0-M1 (menu)**: entry (`Direct3DCreate9` export), EGL surface on the SDL window, device
+   and resource stubs with the unimplemented-call census (the macOS pattern), `Clear` + present, then
+   the 2D fixed-function menu path (XYZRHW, `DrawPrimitiveUP`, texture formats, VB/IB with DISCARD
+   renames). Exit: the main menu and intro movies render.
+3. **d3d9gles M2-M3 (scenes + shaders)**: 3D fixed function (lights, fog, texgen, combiners, alpha
+   test, blend, depth/stencil) and the SM1 translator's GLSL ES 3.0 dialect (sm1_translate gains the
+   dialect; validated on the host with glslang against the game's own `Assets/Shaders/FX` byte code,
+   numerically on device). Exit: town, land battle and sea render.
+4. **Audio + movies**: miles on SDL3/AAudio, bink on FFmpeg-for-Android (or converted movies).
+5. **Packaging + data**: APK (NativeActivity, aapt2 + zipalign + apksigner), game data bundle or
+   hashed download; DC assets (`Pak9.FPK` et al) included.
+6. **Play-through + performance**: a full game on a phone; the Rust port's on-device notes are the
+   reference (it was CPU-limited at 20-30 fps before its speed work).
 
 ## Open questions
 
