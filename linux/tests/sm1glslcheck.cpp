@@ -268,10 +268,13 @@ static void CheckSource(const std::string& name, const Sm1Result& r) {
     CHECK(r.msl.find(decl) != std::string::npos, "%s: no '%s' in the source", name.c_str(), decl.c_str());
     CHECK(r.constCount >= 1 && r.constCount <= 256, "%s: constCount %u", name.c_str(), r.constCount);
     if (r.stage == Sm1Stage::Vertex) {
-        // GL window space is Y-up and the targets are stored top-first: the vertex stage writes gl_Position
-        // with clip space Y inverted (the half-pixel shift stays in Direct3D's orientation, before it).
-        CHECK(r.msl.find("gl_Position = vec4(sm1o_pos.x, -sm1o_pos.y, sm1o_pos.zw);") != std::string::npos,
-              "%s: the vertex source does not write gl_Position with the Y inversion", name.c_str());
+        // GL window space is Y-up with clip z in [-w, w], and the targets are stored top-first with
+        // Direct3D's clip z in [0, w]: the vertex stage writes gl_Position with clip Y inverted and clip z
+        // remapped (the half-pixel shift stays in Direct3D's orientation, before it; sm1o_pos keeps the
+        // Direct3D values for the pixel stage's fog reads).
+        CHECK(r.msl.find("gl_Position = vec4(sm1o_pos.x, -sm1o_pos.y, sm1o_pos.z * 2.0 - sm1o_pos.w, "
+                         "sm1o_pos.w);") != std::string::npos,
+              "%s: the vertex source does not write gl_Position with the Y inversion and the z remap", name.c_str());
     }
     if (r.stage == Sm1Stage::Pixel) {
         for (uint32_t n = 0; n < kSm1MaxStages; ++n) {
