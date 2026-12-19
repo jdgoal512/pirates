@@ -6,10 +6,11 @@ Gamebryo 1.2.2, the Director's Cut mod included (`PIRATES_DC`). Design and miles
 
 ## State
 
-Milestone 1 — compiling: `android/CMakeLists.txt` configures the tree through the NDK and builds SDL3,
-the engine libraries, `winshim` and the game's sources to objects (`PIRATES_OBJECT_ONLY=ON`). Direct3D 9
-(`android/d3d9gles`) is not written yet, so there is no executable to link; `miles`, `bink` and `d3dx`
-are left out (`PIRATES_WITHOUT`) until FFmpeg and vkd3d-shader are built for Android.
+Milestone 1 — **done** (2026-12-19): `android/CMakeLists.txt` configures the tree through the NDK and
+builds SDL3, the engine libraries, `winshim` and all of the game's sources (Director's Cut included) to
+objects for `arm64-v8a` (`PIRATES_OBJECT_ONLY=ON`); `x86_64` follows the same path for the emulator.
+Direct3D 9 (`android/d3d9gles`) is not written yet, so there is no executable to link; `miles`, `bink`
+and `d3dx` are left out (`PIRATES_WITHOUT`) until FFmpeg and vkd3d-shader are built for Android.
 
 ## Building
 

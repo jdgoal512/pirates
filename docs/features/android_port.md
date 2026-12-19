@@ -74,9 +74,11 @@ events into WM_/VK_ for Linux; the Android build reuses it, plus:
 
 ## Milestones
 
-1. **Toolchain + first compiles**: `android/` CMake toolchain (NDK r27, aarch64 + x86_64), SDL3 for
-   Android, then winshim/miles/d3dx/gamebryo compiling. (x86_64 too, so the KVM emulator can run the game
-   natively for testing; real phones get arm64-v8a.)
+1. **Toolchain + first compiles** — DONE 2026-12-19: `android/` CMake project through the NDK r27c
+   toolchain; SDL3 3.4.20 built static per ABI (`android/build.sh`); the engine (both gamebryo patches
+   applied), `winshim` and all 194 game sources compile to objects for arm64-v8a, x86_64 next.
+   (`src/cpu_gate.cpp` is Windows-only and not in this build; aarch64 gets NEON, x86_64 Android its
+   SSE2 baseline.)
 2. **d3d9gles**: sm1_translate GLSL dialect + fixed-function + device/draw subset; boot to menu on the
    emulator.
 3. **Audio + movies**: miles on SDL/AAudio, bink on FFmpeg-for-Android (or converted movies).
