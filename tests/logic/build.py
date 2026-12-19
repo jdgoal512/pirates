@@ -391,6 +391,7 @@ def main():
     ap.add_argument('--avx2', action='store_true', help='/arch:AVX2 with /fp:precise (what /fp:precise would cost)')
     ap.add_argument('--bugfix', action='store_true', help='PIRATES_BUGFIX')
     ap.add_argument('--modern', action='store_true', help='PIRATES_MODERN')
+    ap.add_argument('--dc', action='store_true', help='PIRATES_DC')
     a = ap.parse_args()
     t = TESTS[a.test]
     ARCH[0] = 'x64' if a.x64 else 'x86'
@@ -413,6 +414,9 @@ def main():
     if a.modern:
         DEFINES.append('PIRATES_MODERN')
         suffix += '-MODERN'
+    if a.dc:
+        DEFINES.append('PIRATES_DC')
+        suffix += '-DC'
     out = os.path.join(paths.BUILD, 'oracle', 'logic', a.test + ('-patched' if a.patch else '') + suffix)
     os.makedirs(out, exist_ok=True)
     log = os.path.join(out, 'link.log')
