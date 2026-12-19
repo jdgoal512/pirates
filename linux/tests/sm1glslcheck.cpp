@@ -238,6 +238,12 @@ static void CheckSource(const std::string& name, const Sm1Result& r) {
     std::string decl = "uniform vec4 c[" + std::to_string(r.constCount) + "];";
     CHECK(r.msl.find(decl) != std::string::npos, "%s: no '%s' in the source", name.c_str(), decl.c_str());
     CHECK(r.constCount >= 1 && r.constCount <= 256, "%s: constCount %u", name.c_str(), r.constCount);
+    if (r.stage == Sm1Stage::Vertex) {
+        // GL window space is Y-up and the targets are stored top-first: the vertex stage writes gl_Position
+        // with clip space Y inverted (the half-pixel shift stays in Direct3D's orientation, before it).
+        CHECK(r.msl.find("gl_Position = vec4(sm1o_pos.x, -sm1o_pos.y, sm1o_pos.zw);") != std::string::npos,
+              "%s: the vertex source does not write gl_Position with the Y inversion", name.c_str());
+    }
     if (r.stage == Sm1Stage::Pixel) {
         for (uint32_t n = 0; n < kSm1MaxStages; ++n) {
             if (!(r.samplerMask & (1u << n))) continue;

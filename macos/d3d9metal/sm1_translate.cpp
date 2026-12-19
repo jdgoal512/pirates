@@ -773,6 +773,13 @@ std::string Translator::Finish() {
             o << body;
             o << "sm1o_pos = o_pos;\n"
                  "sm1o_pos.xy += float2(ex.halfPixel.x, -ex.halfPixel.y) * o_pos.w;\n"
+                 // GL window space is Y-up, but every render target (the back buffer included) is stored
+                 // top-first like Direct3D's, so clip space Y is inverted here: row 0 of a target ends up
+                 // the top of the picture, and Present maps it back onto the window. The half-pixel shift
+                 // above is in Direct3D's orientation and stays as it is (the same screen-space shift the
+                 // Metal side applies). sm1o_pos keeps the shifted value: the pixel shaders read only its
+                 // z and w of it (fog depth), which the inversion does not touch.
+                 "gl_Position = vec4(sm1o_pos.x, -sm1o_pos.y, sm1o_pos.zw);\n"
                  "sm1o_d0 = clamp(o_d0, 0.0f, 1.0f); sm1o_d1 = clamp(o_d1, 0.0f, 1.0f);\n"
                  "sm1o_t0 = o_t0; sm1o_t1 = o_t1; sm1o_t2 = o_t2; sm1o_t3 = o_t3; sm1o_t4 = o_t4; sm1o_t5 = o_t5; "
                  "sm1o_t6 = o_t6; sm1o_t7 = o_t7;\n"
