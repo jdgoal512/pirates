@@ -27,6 +27,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "sm1_translate.h"
@@ -230,12 +231,40 @@ static bool Validate(const std::string& name, const std::string& source, bool pi
     return true;
 }
 
+// Writes a generated vertex stage and pixel stage and links them into one program, the way the device
+// does (one gl program per vs/ps pair): the stages' interfaces match by name, and the per-stage uniform
+// names (cVs/cPs, exVs/exPs) must not collide. Files that pass are removed; failures stay for inspection.
+static bool LinkPair(const std::string& name, const std::string& vsSource, const std::string& psSource,
+                     std::string* error) {
+    fs::path vsFile = TempDir() / (Sanitize(name) + ".vert");
+    fs::path psFile = TempDir() / (Sanitize(name) + ".frag");
+    if (!WriteFile(vsFile, vsSource) || !WriteFile(psFile, psSource)) {
+        *error = "cannot write the pair's sources";
+        return false;
+    }
+    const char* validator = getenv("GLSLANG_VALIDATOR");
+    std::string cmd = std::string(validator && *validator ? validator : "glslangValidator") + " -l " +
+                      Quote(vsFile.string()) + " " + Quote(psFile.string()) + " 2>&1";
+    std::string output;
+    bool ok = Capture(cmd, &output);
+    if (!ok) {
+        *error = output + "\n  (sources kept at " + vsFile.string() + " and " + psFile.string() + ")";
+        return false;
+    }
+    fs::remove(vsFile);
+    fs::remove(psFile);
+    return true;
+}
+
 // The invariants every generated source has, whatever the shader: the version line, the entry point,
 // the c[] array sized to Sm1Result::constCount.
 static void CheckSource(const std::string& name, const Sm1Result& r) {
     CHECK(r.entry == "main", "%s: entry is '%s'", name.c_str(), r.entry.c_str());
     CHECK(r.msl.compare(0, 16, "#version 300 es\n") == 0, "%s: the source does not start with the version line", name.c_str());
-    std::string decl = "uniform vec4 c[" + std::to_string(r.constCount) + "];";
+    // The constant arrays carry per-stage names (cVs/cPs): one program links both stages, and a shared
+    // name at two sizes is a link error. The body's c[...] reads are aliased by "#define c <name>".
+    std::string decl = "uniform vec4 c" + std::string(r.stage == Sm1Stage::Vertex ? "Vs" : "Ps") + "[" +
+                       std::to_string(r.constCount) + "];";
     CHECK(r.msl.find(decl) != std::string::npos, "%s: no '%s' in the source", name.c_str(), decl.c_str());
     CHECK(r.constCount >= 1 && r.constCount <= 256, "%s: constCount %u", name.c_str(), r.constCount);
     if (r.stage == Sm1Stage::Vertex) {
@@ -253,12 +282,14 @@ static void CheckSource(const std::string& name, const Sm1Result& r) {
     }
 }
 
-static bool TranslateAndValidate(const std::string& name, const std::vector<uint32_t>& tokens, std::string* error) {
+static bool TranslateAndValidate(const std::string& name, const std::vector<uint32_t>& tokens, std::string* error,
+                                 std::string* generated = nullptr) {
     Sm1Options options;
     options.dialect = Sm1Dialect::GlslEs300;
     Sm1Result r;
     if (!Sm1Translate(tokens.data(), tokens.size(), options, &r, error)) return false;
     CheckSource(name, r);
+    if (generated) *generated = r.msl;
     return Validate(name, r.msl, r.stage == Sm1Stage::Pixel, error);
 }
 
@@ -344,13 +375,15 @@ static void TestReflection() {
     CHECK(r.constCount == 24, "constCount is %u, expected 24 (c23 read, the def'd c9 is a literal)", r.constCount);
     CHECK(Validate("reflection-vs", r.msl, false, &error), "validate: %s", error.c_str());
 
-    // Relative addressing: c[] grows to the full 256 and the reads go through sm1_rel.
+    // Relative addressing: cVs[] grows to the full 256 (the vertex stage's name for c) and the reads go
+    // through sm1_rel, whose c argument the "#define c cVs" aliases.
     CHECK(Assemble("vs_1_1\ndcl_position v0\nmov a0.x, v0.x\nmov oPos, c[a0.x + 40]\n", &tokens, &error),
           "assemble: %s", error.c_str());
     CHECK(Sm1Translate(tokens.data(), tokens.size(), glsl, &r, &error), "translate: %s", error.c_str());
     CHECK(r.relativeConstants && r.constCount == kSm1VsConstCount, "relative: constCount %u", r.constCount);
-    CHECK(r.msl.find("uniform vec4 c[256];") != std::string::npos && r.msl.find("sm1_rel(c, a0 + 40)") != std::string::npos,
-          "relative: no c[256] / sm1_rel in the source");
+    CHECK(r.msl.find("uniform vec4 cVs[256];") != std::string::npos && r.msl.find("#define c cVs") != std::string::npos &&
+              r.msl.find("sm1_rel(c, a0 + 40)") != std::string::npos,
+          "relative: no cVs[256] / #define c / sm1_rel in the source");
     CHECK(Validate("reflection-vs-relative", r.msl, false, &error), "validate: %s", error.c_str());
 
     // The pixel shader's reflection is the same as the MSL dialect's (the front end decides it).
@@ -389,13 +422,32 @@ static void TestReflection() {
     ssaa.ssaa = true;
     CHECK(!Sm1Translate(tokens.data(), tokens.size(), ssaa, &r, &error) && error.find("ssaa") != std::string::npos,
           "ssaa with the GLSL dialect is rejected: %s", error.c_str());
+
+    // The device links one vertex stage with one pixel stage into a single program. The pair with the
+    // widest spread of constant counts (an a0-relative vertex stage: cVs[256]; a pixel stage reading one
+    // constant: cPs[1]) must link: the per-stage uniform names and the different ex struct types cannot
+    // collide, and the sm1o_* interfaces match.
+    {
+        std::vector<uint32_t> vsTokens, psTokens;
+        Sm1Result vsR, psR;
+        CHECK(Assemble("vs_1_1\ndcl_position v0\ndcl_color v1\nmov a0.x, v1.x\nmov r0, c[a0.x + 10]\nmov oPos, r0\n",
+                       &vsTokens, &error),
+              "assemble link vs: %s", error.c_str());
+        CHECK(Sm1Translate(vsTokens.data(), vsTokens.size(), glsl, &vsR, &error), "translate link vs: %s", error.c_str());
+        CHECK(Assemble("ps_1_1\nmov r0, v0\nmul r0, r0, c0\n", &psTokens, &error), "assemble link ps: %s", error.c_str());
+        CHECK(Sm1Translate(psTokens.data(), psTokens.size(), glsl, &psR, &error), "translate link ps: %s", error.c_str());
+        CHECK(vsR.constCount == 256 && psR.constCount == 1, "link pair const counts: %u / %u", vsR.constCount,
+              psR.constCount);
+        CHECK(LinkPair("link-vs-relative-ps", vsR.msl, psR.msl, &error), "link: %s", error.c_str());
+    }
 }
 
 // ---- 3. the game's shaders --------------------------------------------------------------------------------------
 
 static int g_gamePass = 0, g_gameFail = 0, g_gameSkip = 0;
 
-static void GameResult(const std::string& name, const std::string& text, const fs::path& includeDir) {
+static void GameResult(const std::string& name, const std::string& text, const fs::path& includeDir,
+                       std::string* generated = nullptr) {
     std::string source = text, error;
     if (HasDirectives(text) && !Preprocess(text, includeDir, &source, &error)) {
         ++g_gameFail;
@@ -408,7 +460,7 @@ static void GameResult(const std::string& name, const std::string& text, const f
         std::printf("  FAIL %s: assemble: %s\n", name.c_str(), error.c_str());
         return;
     }
-    if (TranslateAndValidate(name, tokens, &error)) {
+    if (TranslateAndValidate(name, tokens, &error, generated)) {
         ++g_gamePass;
     } else {
         ++g_gameFail;
@@ -446,6 +498,11 @@ static void TestGameShaders(const fs::path& root) {
             if (close != std::string::npos) included.push_back(Lower(text.substr(open + 1, close - open - 1)));
         }
     }
+    // Stems of the shaders with both halves generated, for the link pass below.
+    struct PairSources {
+        std::string vs, ps;
+    };
+    std::unordered_map<std::string, PairSources> byStem;
     for (const fs::path& f : files) {
         std::string name = f.filename().string();
         if (std::find(included.begin(), included.end(), Lower(name)) != included.end()) {
@@ -455,8 +512,32 @@ static void TestGameShaders(const fs::path& root) {
         }
         std::string text;
         if (!ReadFile(f, &text)) continue;
-        GameResult(name, text, dx9);
+        std::string generated;
+        GameResult(name, text, dx9, &generated);
+        // Pairs by file stem (VSOceanWaterEMBM.vsh with PSOceanWaterEMBM.psh). The device pairs shaders
+        // by effect, but the generated interface is universal -- every VS writes the sm1o_* the every PS
+        // reads -- so a stem pair checks the link; stems without both halves are skipped.
+        std::string stem = f.stem().string();
+        if (stem.size() > 2 && stem.compare(0, 2, "VS") == 0) {
+            byStem[stem.substr(2)].vs = generated;
+        } else if (stem.size() > 2 && stem.compare(0, 2, "PS") == 0) {
+            byStem[stem.substr(2)].ps = generated;
+        }
     }
+    int linked = 0, linkFail = 0;
+    for (const auto& e : byStem) {
+        if (e.second.vs.empty() || e.second.ps.empty()) continue;
+        std::string error;
+        if (LinkPair("link-" + e.first, e.second.vs, e.second.ps, &error)) {
+            ++linked;
+        } else {
+            ++linkFail;
+            std::printf("  FAIL link %s: %s\n", e.first.c_str(), error.c_str());
+        }
+    }
+    std::printf("  stem pairs linked as one program: %d, failed: %d\n", linked, linkFail);
+    g_checks += linked + linkFail;
+    g_failures += linkFail;
     // .fx: the inline "asm" blocks. Their HLSL vertex entries need vkd3d-shader (the device's
     // D3DAssemble compiles them), which this host test does not link -- counted, not checked.
     std::vector<fs::path> fxFiles;

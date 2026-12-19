@@ -224,7 +224,12 @@ const char* kInterfaceGlslVs =
     "out vec4 sm1o_t7;\n"
     "out float sm1o_fog;\n"
     "\n"
-    "uniform Sm1VsExtra ex;\n"
+    // The two stages link into one program, so a uniform each stage declares for itself is named per
+    // stage and aliased back with a macro: the generated body (shared verbatim with the MSL side) keeps
+    // writing ex.*, and a linked program sees exVs here. ESSL rejects same-name uniforms of different
+    // types or array sizes across the stages of one program.
+    "uniform Sm1VsExtra exVs;\n"
+    "#define ex exVs\n"
     "\n"
     "const float SM1_FLT_MAX = 3.40282346e+38;\n"
     "float sm1_rcp(float x) { return min(1.0 / x, SM1_FLT_MAX); }\n"
@@ -278,7 +283,9 @@ const char* kInterfaceGlslPs =
     "\n"
     "out vec4 sm1o_color;\n"
     "\n"
-    "uniform Sm1PsExtra ex;\n"
+    // Per-stage name, aliased back to ex (see the vertex prelude): the body keeps writing ex.*.
+    "uniform Sm1PsExtra exPs;\n"
+    "#define ex exPs\n"
     "\n"
     // What the pixel shader reads of its per-draw block that decides which code runs. ESSL 3.00 has no
     // specialization constants, so this is always the uniform path (the MSL backend's SM1_SPECIALISED is a
@@ -732,8 +739,10 @@ std::string Translator::Finish() {
         // GLSL ES 3.00. The entry point is always main(); ESSL 3.00 has no specialization constants, so the
         // per-draw switches are read from ex through the prelude's SM1_* macros (the uniform path), and there
         // is no per-sample variant (opt.ssaa is rejected in Run). Constants and the per-draw block are plain
-        // uniforms (ESSL 3.00 has no layout(binding)); c[] is sized to what the shader reads. The body text is
-        // the same as the MSL one, written with the MSL type names the prelude's macros map onto ESSL's.
+        // uniforms (ESSL 3.00 has no layout(binding)), named per stage -- cVs/cPs, exVs/exPs -- because one
+        // program links both stages and a shared name at two sizes or types is a link error; each c[] is
+        // sized to what its shader reads. The body text is the same as the MSL one, written with the MSL
+        // type names the prelude's macros map onto ESSL's (and c/ex with the macros below).
         res->entry = "main";
         uint32_t cc;
         if (relBase >= 0) {
@@ -746,7 +755,9 @@ std::string Translator::Finish() {
         }
         res->constCount = cc;
         o << "#version 300 es\n" << Sm1InterfaceGlsl(vs);
-        o << "\nuniform vec4 c[" << cc << "];\n";
+        const char* cName = vs ? "cVs" : "cPs";
+        o << "\nuniform vec4 " << cName << "[" << cc << "];\n"
+          << "#define c " << cName << "\n";
         if (vs) {
             // reflection (the device binds attribute r to input register r)
             for (int r : inputsUsed) {
