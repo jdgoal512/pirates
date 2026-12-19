@@ -93,6 +93,13 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    test, blend, depth/stencil) and the SM1 translator's GLSL ES 3.0 dialect (sm1_translate gains the
    dialect; validated on the host with glslang against the game's own `Assets/Shaders/FX` byte code,
    numerically on device). Exit: town, land battle and sea render.
+   The translator half is DONE 2026-12-19 (6056193d): `Sm1Dialect::GlslEs300` shares the DXBC front end
+   and all semantics with the MSL dialect (whose output is byte-identical to before, translator version
+   still 5); `linux/tests/sm1glslcheck` validates on the host with the tree's Wine assembler +
+   glslangValidator -- 539 checks, 0 failed, covering all 56 shaders the game ships (53 DX9 files, the
+   terrain ones through `g++ -E -P` as the engine does, plus the `.fx` inline asm blocks; the `.fx` HLSL
+   entries need vkd3d-shader and stay device-side). What remains of this milestone is the device itself
+   and on-device numeric agreement.
 4. **Audio + movies**: miles on SDL3/AAudio, bink on FFmpeg-for-Android (or converted movies).
 5. **Packaging + data**: APK (NativeActivity, aapt2 + zipalign + apksigner), game data bundle or
    hashed download; DC assets (`Pak9.FPK` et al) included.
