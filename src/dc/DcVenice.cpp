@@ -3,6 +3,7 @@
 #include "game/GameTypes.h"
 #include "game/EventLog.h"
 #include "game/Challenge.h"
+#include "core/TextFormat.h"
 #include "quest/TreasureMaps.h"
 #include "quest/DeliveryMissions.h"
 #include "game/CityQueries.h"

@@ -66,3 +66,9 @@ set(PIRATES_PLATFORM_ID android)
 set(PIRATES_PLATFORM_LABEL Android)
 include(${ROOT}/linux/common.cmake)
 pirates_add_libraries()
+
+# The objects need what an executable would link for: the compat headers and the engine's include dirs. (Linking
+# an OBJECT library propagates their INTERFACE includes and definitions to it.)
+if(PIRATES_OBJECT_ONLY)
+  target_link_libraries(${PIRATES_GAME_TARGET} PRIVATE win_compat ${ENGINE_LIBS})
+endif()

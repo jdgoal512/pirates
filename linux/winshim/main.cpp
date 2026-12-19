@@ -4,7 +4,9 @@
 // Linux the game's folder is the current directory, or PIRATES_GAME_DIR.
 #include <SDL3/SDL.h>
 
+#ifndef __ANDROID__  // Bionic has no <execinfo.h>; a crash there leaves a tombstone with the stack anyway.
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <unistd.h>
 
@@ -37,9 +39,11 @@ static void CrashSignal(int signal) {
     static const char message[] = "\npirates64 crashed. Build " PIRATES_BUILD_ID ". Stack:\n";
     ssize_t ignored = write(STDERR_FILENO, message, sizeof(message) - 1);
     (void)ignored;
+#ifndef __ANDROID__
     void* frames[64];
     int count = backtrace(frames, 64);
     backtrace_symbols_fd(frames, count, STDERR_FILENO);
+#endif
     ::signal(signal, SIG_DFL);
     raise(signal);
 }
