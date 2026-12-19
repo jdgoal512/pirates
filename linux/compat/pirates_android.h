@@ -45,7 +45,7 @@ static_assert(sizeof(BOOL) == 4, "BOOL");
 static_assert(sizeof(WCHAR) == 2, "WCHAR");
 static_assert(sizeof(HANDLE) == 8, "HANDLE");
 static_assert(sizeof(LARGE_INTEGER) == 8, "LARGE_INTEGER");
-static_assert(sizeof(FILETIME) == 16, "FILETIME");
+static_assert(sizeof(FILETIME) == 8, "FILETIME");
 static_assert(sizeof(SYSTEMTIME) == 16, "SYSTEMTIME");
 static_assert(sizeof(RECT) == 16, "RECT");
 static_assert(sizeof(POINT) == 8, "POINT");
