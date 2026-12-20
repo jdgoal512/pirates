@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Android harness APK: SDL3's SDLActivity (compiled from the SDL3 source tree into classes.dex by
+  android/apk/mkapk.sh) hosts the game, which is libpirates64.so's SDL_main. No game data in the APK:
+  android/apk/deploy.sh pushes an installed game's folder to the app's files directory, which SDL_main
+  chdirs to (PIRATES_GAME_DIR, linux/winshim/main.cpp).
+
+  android:debuggable for the run-as data fallback; android:extractNativeLibs because SDLActivity looks the
+  library up in nativeLibraryDir (the extracted copy, not the APK's compressed one). targetSdk 34, not 35:
+  35 forces edge-to-edge, which the harness does not handle.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="com.pirates.ultimate"
+          android:versionCode="1"
+          android:versionName="0.1">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
+    <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+
+    <application
+            android:label="Pirates Ultimate"
+            android:allowBackup="false"
+            android:debuggable="true"
+            android:extractNativeLibs="true"
+            android:hardwareAccelerated="true">
+
+        <activity
+                android:name="com.pirates.ultimate.PiratesActivity"
+                android:configChanges="orientation|keyboard|keyboardHidden|navigation|mcc|mnc|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|layoutDirection|locale"
+                android:exported="true"
+                android:launchMode="singleTask"
+                android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
