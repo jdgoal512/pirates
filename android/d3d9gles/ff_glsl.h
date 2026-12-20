@@ -83,6 +83,15 @@ uint vsStageWord(int i) { return kw[1 + i]; }
 uint bits(uint value, uint offset, uint count) {
     return (value >> offset) & ((1u << count) - 1u);
 }
+// The key words are read with plain integer literals at nearly every call site; ESSL 3.00 has no implicit
+// int->uint conversion, so this overload (casting here) serves those. The uint form above serves the few calls
+// that pass uint expressions (transformTexcoord's texcoord count).
+uint bits(uint value, int offset, int count) {
+    return (value >> uint(offset)) & ((1u << uint(count)) - 1u);
+}
+// fma() is not core in ESSL 3.00 (it needs GL_EXT_gpu_shader5, which a GLES 3 device is not required to offer);
+// a*b+c is the portable equivalent, and the dropped single-rounding is invisible in fixed-function color math.
+#define fma(a, b, c) ((a) * (b) + (c))
 
 vec4 loadTexcoord(uint index) {
     switch (index) {
@@ -209,8 +218,10 @@ Lit computeLighting(vec4 viewPos, vec3 normal) {
     if (bits(VS_FLAGS, 8, 1) == 0u) {
         return result;
     }
-    const bool localViewer = bits(VS_FLAGS, 10, 1) != 0u;
-    const float power = fc[83].w;
+    // Not const: GLSL requires a const declaration's initializer to be a compile-time constant, and these are
+    // read from the key words / constant buffer at run time.
+    bool localViewer = bits(VS_FLAGS, 10, 1) != 0u;
+    float power = fc[83].w;
     vec4 diffuseValue = vec4(0.0);
     vec4 specularValue = vec4(0.0);
     vec4 ambientValue = vec4(0.0);
@@ -289,7 +300,9 @@ void main() {
             vec4 vtxSum = vec4(0.0);
             vec3 nrmSum = vec3(0.0);
             for (uint i = 0u; i <= matrixCount; i++) {
-                uint index = indexed ? min(uint(roundEven(sm1_attr15[i])), 3u) : i;
+                // int, not uint: it only feeds the fc[] subscripts below, and keeping it int avoids int*uint /
+                // int+uint mixing in '64 + 4 * index' (ESSL 3.00 has no implicit int<->uint conversion).
+                int index = int(indexed ? min(uint(roundEven(sm1_attr15[i])), 3u) : i);
                 mat4 m = mat4(fc[64 + 4 * index], fc[65 + 4 * index], fc[66 + 4 * index], fc[67 + 4 * index]);
                 vec4 vtxResult = m * sm1_attr0;
                 vec3 nrmResult = mat3(fc[64 + 4 * index].xyz, fc[65 + 4 * index].xyz, fc[66 + 4 * index].xyz) * normal;
@@ -392,6 +405,13 @@ uint psArgsWord(int i) { return kw[19 + i]; }
 uint bits(uint value, uint offset, uint count) {
     return (value >> offset) & ((1u << count) - 1u);
 }
+// See the vertex stage: ESSL 3.00 has no implicit int->uint conversion, and the RUN_STAGE macro reads the
+// op/arg words with plain integer literals, so this overload serves those.
+uint bits(uint value, int offset, int count) {
+    return (value >> uint(offset)) & ((1u << uint(count)) - 1u);
+}
+// fma() is not core in ESSL 3.00 (it needs GL_EXT_gpu_shader5); a*b+c is the portable equivalent.
+#define fma(a, b, c) ((a) * (b) + (c))
 
 // D3DTOP_* (the Direct3D values).
 const uint TOP_DISABLE = 1u, TOP_SELECTARG1 = 2u, TOP_SELECTARG2 = 3u, TOP_MODULATE = 4u, TOP_MODULATE2X = 5u,
@@ -467,20 +487,20 @@ vec4 stageOp(uint op, vec4 dst, StageArgValues a, vec4 current, vec4 textureVal,
 // The sample itself. Plain texture(): the stage lodBias (fc[50..51]) is always 0 (the game never sets
 // D3DSAMP_MIPMAPLODBIAS) and there is no SSAA bias here, which makes this the exact sampling of fixedfunc.metal's
 // bias(0) variant (ESSL has no derivative-plus-bias form; see the header comment).
-#define STAGE_SAMPLE(i) case i: return texture(tex##i, coord.xy);
-
 vec4 sampleStage(int stage, vec4 coord, bool projected) {
     if (projected) {
         coord /= coord.w;
     }
+    // Each sampler is named outright rather than reached through a tex##i paste macro: the Adreno preprocessor
+    // rejects the token-paste here (it reports a bogus "preprocessor command" error plus 'tex' undeclared).
     switch (stage) {
-        STAGE_SAMPLE(0)
-        STAGE_SAMPLE(1)
-        STAGE_SAMPLE(2)
-        STAGE_SAMPLE(3)
-        STAGE_SAMPLE(4)
-        STAGE_SAMPLE(5)
-        STAGE_SAMPLE(6)
+        case 0: return texture(tex0, coord.xy);
+        case 1: return texture(tex1, coord.xy);
+        case 2: return texture(tex2, coord.xy);
+        case 3: return texture(tex3, coord.xy);
+        case 4: return texture(tex4, coord.xy);
+        case 5: return texture(tex5, coord.xy);
+        case 6: return texture(tex6, coord.xy);
         default: return texture(tex7, coord.xy);
     }
 }
