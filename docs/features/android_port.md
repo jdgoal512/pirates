@@ -1,9 +1,13 @@
 # Android port (design)
 
 Status: design agreed 2026-12-19; the d3d9gles backend is written, links for arm64-v8a and x86_64
-(2026-12-20), and the game now RUNS on a phone — the main menu renders and audio plays (2026-12-20,
-arm64-v8a on a Samsung SM-P613 / Android 14). Intro movies wait on Bink (M4); on-device validation of the
-3D scenes and the SM1 shader path is next. This is the fourth platform after Windows
+(2026-12-20), and the game now RUNS on a phone — the main menu, town and sea scenes render and audio
+plays (2026-12-20, arm64-v8a on a Samsung SM-P613 / Android 14, ~19-21 fps). The SM1 shader path is
+on-device (53 shaders precompiled to bytecode, all requests matched, 0 compile failures) and the
+color-corruption bug (textures created on the game's loader threads got no GL name) is fixed by deferred
+GPU materialization. Residual: the ocean renders green for a few seconds after the first departure
+(uninitialized texture contents being sampled, Adreno-specific) — reproduced headlessly, under
+investigation. Intro movies wait on Bink (M4). This is the fourth platform after Windows
 (x64, DXVK), Linux (x86-64, native DXVK -> Vulkan) and macOS (arm64, `libd3d9metal`). The tree it builds
 is the `ultimate` branch: upstream Pirates64 + the Director's Cut mod (`PIRATES_DC`, `src/dc/`,
 Config.ini `[DirectorsCut]` switches).
@@ -99,14 +103,17 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    from `android/deps/`, GLESv3, OpenSLES, aaudio, android, log; android-30 is the floor — libaaudio's
    NDK stubs start there), `-Wl,--no-dependent-libraries` for the engine's MSVC-style
    `#pragma comment(lib, "D3DX9.lib")`. The link needed two Android stand-ins of linux/ libraries:
-   `android/d3dx_min` (Wine's math.c + d3dx_helpers.c + port layer + GUIDs, plus 20 stubs for the shader/
-   effect/texture-from-file D3DX calls — all runtime-dead: every game shader is NSB binary, no caller sets
-   the load-direct-to-renderer hint, no effect libraries load) and `android/bink_stub` (every call fails
-   cleanly; the game carries on without movies). The APK harness (android/apk/) got it running on the phone
-   (2026-12-20): the menu renders and audio plays, after fixing a start-up crash (g_mainThreadId's static
-   initializer ran on the loader thread, so the SceneModel loading guards never matched and ResetParticles
-   walked a half-built model) and the FF uber-shader's ESSL 3.00 compile errors. Intro movies wait on Bink
-   (M4); the 3D scenes and the SM1 shader path are M2-M3.
+   `android/d3dx_min` (Wine's math.c + d3dx_helpers.c + port layer + GUIDs + the precompiled SM1 shader
+   bytecode below, plus stubs for the .fx effect and texture-from-file D3DX calls) and `android/bink_stub`
+   (every call fails cleanly; the game carries on without movies). The APK harness (android/apk/) got it
+   running on the phone (2026-12-20): the menu renders and audio plays, after fixing a start-up crash
+   (g_mainThreadId's static initializer ran on the loader thread, so the SceneModel loading guards never
+   matched and ResetParticles walked a half-built model) and the FF uber-shader's ESSL 3.00 compile
+   errors. Intro movies wait on Bink (M4); the 3D scenes and the SM1 shader path are M2-M3.
+   Device testing has two file switches in the game folder (`getFilesDir()`): `cmdline` (whitespace-
+   separated argv for the native SDL_main — how `/headlesstest /script=... /mode=...` runs are launched,
+   read by `PiratesActivity.getArguments()`; absent = normal play) and the winshim's `trace` / `dbg`
+   marker files (draw trace, pixel-stage overrides).
 3. **d3d9gles M2-M3 (scenes + shaders)**: 3D fixed function (lights, fog, texgen, combiners, alpha
    test, blend, depth/stencil) and the SM1 translator's GLSL ES 3.0 dialect (sm1_translate gains the
    dialect; validated on the host with glslang against the game's own `Assets/Shaders/FX` byte code,
@@ -116,8 +123,14 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    still 5); `linux/tests/sm1glslcheck` validates on the host with the tree's Wine assembler +
    glslangValidator -- 539 checks, 0 failed, covering all 56 shaders the game ships (53 DX9 files, the
    terrain ones through `g++ -E -P` as the engine does, plus the `.fx` inline asm blocks; the `.fx` HLSL
-   entries need vkd3d-shader and stay device-side). What remains of this milestone is the device itself
-   and on-device numeric agreement.
+   entries need vkd3d-shader and stay device-side). The device half is DONE 2026-12-20: the ~53 SM1
+   shaders the game requests are precompiled to bytecode on the host (`android/tools/sm1asm`, Wine's
+   assembler) and shipped as `android/d3dx_min/sm1_bytecode.c`, served through
+   `D3DXAssembleShaderFromFileA` keyed by case-insensitive basename — on device every ASM request matches
+   the table (25-27 shaders per scene, 0 compile failures, including all 8 ocean water shaders). The
+   three `.fx` HLSL effects (ocean EMBM, dance reflection) fail cleanly by design and stay deferred
+   (vkd3d-shader work). What remains: on-device numeric agreement and the green-ocean bug (uninitialized
+   texture contents sampled during the first sea view's texture-streaming window; reproduced headlessly).
 4. **Audio + movies**: miles is the real `linux/miles` (pure C/C++ — dr_wav, dr_mp3, hrtf — no SSE
    intrinsics), on SDL3's Android audio (OpenSLES + AAudio, both linked). Bink stays `android/bink_stub`
    until FFmpeg gets an Android build (or the movies are converted).
@@ -133,9 +146,11 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
 - Gradle vs raw build-tools packaging (raw is proven by the Rust port and scriptable here; Gradle buys
   Play Store signing/split machinery later).
 - Whether `d3dx` (Wine's D3DX9) is needed at all on Android or the engine's shader path can be trimmed
-  — ANSWERED 2026-12-20: only its math and format helpers are reached (five matrix functions from the
-  game's camera, the SCM code's matrix work), so `android/d3dx_min` links Wine's `math.c` +
-  `d3dx_helpers.c` + the port layer and stubs the 20 shader/effect/texture-from-file calls, all of them
-  runtime-dead (every game shader is NSB binary). The full Wine d3dx (bison/flex parsers + a
-  vkd3d-shader Android build) stays a follow-up only if a path ever needs it.
+   — ANSWERED 2026-12-20: its math and format helpers are reached (five matrix functions from the
+   game's camera, the SCM code's matrix work), and its `D3DXAssembleShaderFromFileA` is reached too — the
+   engine compiles the NSB shader sources at runtime — so `android/d3dx_min` links Wine's `math.c` +
+   `d3dx_helpers.c` + the port layer + `sm1_bytecode.c` (the game's SM1 shaders precompiled to bytecode on
+   the host, served by basename) and stubs the `.fx` effect and texture-from-file calls (the three HLSL
+   effects fail cleanly; vkd3d-shader is the follow-up if they are ever needed). The full Wine d3dx
+   (bison/flex parsers + a vkd3d-shader Android build) stays a follow-up only if a path ever needs it.
 - FFmpeg-for-Android: prebuilt binaries vs build script (linux/bink links static FFmpeg libs).
