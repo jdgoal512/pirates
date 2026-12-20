@@ -1,0 +1,3 @@
+#ifndef VKD3D_SHADER_STUB_H
+#define VKD3D_SHADER_STUB_H
+#endif

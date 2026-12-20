@@ -1,13 +1,19 @@
-// The D3DX entry points the engine references but Android never reaches, plus the private format lookup
-// math.c mentions. The game's shaders are all NSB binary (NSBShaderLib), nothing sets the
-// load-direct-to-renderer hint, and there are no .fx effect libraries, so the HLSL/ASM compilation, the
-// effect creation and the texture loading from files are dead here. Each stub prints once and fails the
-// call, so reaching one is visible in the log rather than a crash. The signatures are Wine's own — the
-// same headers the engine was compiled against — so a mismatch is a compile error.
+// The D3DX surface the Android build provides beyond Wine's math: the SM1 assembly shaders served from
+// precompiled bytecode (see Sm1Buffer below), plus stubs for the entry points that still have no
+// implementation here. The game's terrain/ocean/ship shaders are SM1 assembly (.vsh/.psh) that the
+// engine assembles at runtime through D3DXAssembleShaderFromFile; those are now answered from
+// sm1_bytecode.c (assembled on the host by Wine's d3dcompiler_43, android/tools/sm1asm). The three
+// .fx HLSL effects (D3DXCreateEffect*) and the texture loading from files are still unimplemented and
+// fail cleanly, so reaching one is visible in the log rather than a crash. The signatures are Wine's
+// own — the same headers the engine was compiled against — so a mismatch is a compile error.
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <strings.h>
 #include "d3dx9_private.h"
+#include "sm1_bytecode.h"
 
 static void StubCalled(const char* what) {
     static int said = 0;
@@ -17,9 +23,126 @@ static void StubCalled(const char* what) {
     }
 }
 
+// Temporary diagnosis (zero-D3D-shader / color-corruption investigation): the NSB binary shaders load
+// external shader program files that the engine assembles/compiles at runtime, so these stubs ARE reached
+// -- the "dead here" note above was wrong. Log every shader/effect load request (which entry point, file,
+// entry point, profile, flags) so the exact runtime set can be captured on-device. Written to the game CWD
+// (the files/ dir), pulled with run-as.
+static void LogD3DX(const char* fmt, ...) {
+    FILE* f = fopen("d3dx_params.log", "a");
+    if (f == NULL)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static void LogCompileRequest(const char* what, const char* filename, const char* entrypoint,
+        const char* profile, DWORD flags) {
+    LogD3DX("%s file=%s entry=%s profile=%s flags=0x%08lx", what,
+            filename ? filename : "(null)", entrypoint ? entrypoint : "(null)",
+            profile ? profile : "(null)", (unsigned long)flags);
+}
+
+// ---- Precompiled SM1 shader bytecode ----------------------------------------------------------
+//
+// The game's SM1 assembly shaders (.vsh/.psh under Assets/Shaders/FX/DX9) are assembled to D3D
+// bytecode on the host by Wine's d3dcompiler_43 assembler (android/tools/sm1asm) and embedded in
+// sm1_bytecode.c; the device has no bison/flex/assembler. D3DXAssembleShaderFromFileA answers from
+// that table, keyed by base name matched case-insensitively (the engine asks for paths like
+// "assets\shaders\fx\DX9\VSTerrain_1BP1_11.vsh"). The bytecode is the same stream the native
+// Linux/macOS d3dx feeds Sm1Translate, so d3d9gles translates it exactly as those ports do.
+
+// A minimal ID3DXBuffer handing out one slice of the static bytecode. The engine copies the bytes out
+// immediately (NiD3DShaderProgramCreatorAsm_DX9.cpp's LoadShaderCodeFromFile) and then Releases, so
+// the data pointer can stay in .rodata. 'base' (lpVtbl) is at offset 0, which is what the engine's
+// C++ virtual-dispatch view of ID3DXBuffer reads.
+typedef struct Sm1Buffer {
+    ID3DXBuffer base;
+    const unsigned char* data;
+    unsigned int size;
+    LONG refcount;
+} Sm1Buffer;
+
+static HRESULT WINAPI Sm1Buffer_QueryInterface(ID3DXBuffer* This, REFIID riid, void** out) {
+    if (out == NULL)
+        return D3DERR_INVALIDCALL;
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_ID3DXBuffer)) {
+        *out = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI Sm1Buffer_AddRef(ID3DXBuffer* This) {
+    Sm1Buffer* self = (Sm1Buffer*)This;
+    return (ULONG)__atomic_add_fetch(&self->refcount, 1, __ATOMIC_RELAXED);
+}
+
+static ULONG WINAPI Sm1Buffer_Release(ID3DXBuffer* This) {
+    Sm1Buffer* self = (Sm1Buffer*)This;
+    LONG remaining = __atomic_sub_fetch(&self->refcount, 1, __ATOMIC_ACQ_REL);
+    if (remaining == 0)
+        free(self);
+    return (ULONG)remaining;
+}
+
+static void* WINAPI Sm1Buffer_GetBufferPointer(ID3DXBuffer* This) {
+    return (void*)((Sm1Buffer*)This)->data;
+}
+
+static DWORD WINAPI Sm1Buffer_GetBufferSize(ID3DXBuffer* This) {
+    return (DWORD)((Sm1Buffer*)This)->size;
+}
+
+static const ID3DXBufferVtbl g_Sm1BufferVtbl = {
+    Sm1Buffer_QueryInterface,
+    Sm1Buffer_AddRef,
+    Sm1Buffer_Release,
+    Sm1Buffer_GetBufferPointer,
+    Sm1Buffer_GetBufferSize
+};
+
+// The engine passes a full path (backslashes, lowercase directories); the table is keyed by the bare
+// file name in its original case, so match the base name case-insensitively.
+static const struct sm1_shader_entry* Sm1FindShader(const char* path) {
+    const char* base = path;
+    const char* p;
+    int i;
+    if (path == NULL)
+        return NULL;
+    for (p = path; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/')
+            base = p + 1;
+    }
+    for (i = 0; i < sm1_shader_table_count; ++i) {
+        if (strcasecmp(base, sm1_shader_table[i].name) == 0)
+            return &sm1_shader_table[i];
+    }
+    return NULL;
+}
+
+static HRESULT Sm1BufferFromEntry(const struct sm1_shader_entry* entry, ID3DXBuffer** out) {
+    Sm1Buffer* buf = (Sm1Buffer*)malloc(sizeof(Sm1Buffer));
+    if (buf == NULL)
+        return E_OUTOFMEMORY;
+    buf->base.lpVtbl = &g_Sm1BufferVtbl;
+    buf->data = entry->data;
+    buf->size = entry->size;
+    buf->refcount = 1;
+    *out = (ID3DXBuffer*)buf;
+    return S_OK;
+}
+
 HRESULT WINAPI D3DXAssembleShader(const char *data, UINT data_len, const D3DXMACRO *defines,
         ID3DXInclude *include, DWORD flags, ID3DXBuffer **shader, ID3DXBuffer **error_messages) {
     StubCalled("D3DXAssembleShader");
+    LogD3DX("AssembleFromBuffer len=%u flags=0x%08lx", data_len, (unsigned long)flags);
     if (shader != NULL) *shader = NULL;
     if (error_messages != NULL) *error_messages = NULL;
     return D3DERR_INVALIDCALL;
@@ -27,16 +150,32 @@ HRESULT WINAPI D3DXAssembleShader(const char *data, UINT data_len, const D3DXMAC
 
 HRESULT WINAPI D3DXAssembleShaderFromFileA(const char *filename, const D3DXMACRO *defines,
         ID3DXInclude *include, DWORD flags, ID3DXBuffer **shader, ID3DXBuffer **error_messages) {
-    StubCalled("D3DXAssembleShaderFromFileA");
+    const struct sm1_shader_entry* entry;
+    LogD3DX("AssembleFromFile file=%s flags=0x%08lx", filename ? filename : "(null)",
+            (unsigned long)flags);
     if (shader != NULL) *shader = NULL;
     if (error_messages != NULL) *error_messages = NULL;
-    return D3DERR_INVALIDCALL;
+    // The precompiled blobs were produced with no macro defines and no #include callback -- the only
+    // call site (NiD3DShaderProgramCreatorAsm_DX9.cpp) passes NULL for both. A caller passing either
+    // would get the wrong blob, so fail cleanly rather than serve it.
+    if (defines != NULL || include != NULL) {
+        StubCalled("D3DXAssembleShaderFromFileA (defines/include not supported)");
+        return D3DERR_INVALIDCALL;
+    }
+    entry = Sm1FindShader(filename);
+    if (entry == NULL) {
+        // Not in the table (a shader the precompile pass did not produce): fall back to fixed function.
+        StubCalled("D3DXAssembleShaderFromFileA (no precompiled bytecode for this shader)");
+        return D3DERR_INVALIDCALL;
+    }
+    return Sm1BufferFromEntry(entry, shader);
 }
 
 HRESULT WINAPI D3DXCompileShader(const char *src_data, UINT data_len, const D3DXMACRO *defines,
         ID3DXInclude *include, const char *function_name, const char *profile, DWORD flags,
         ID3DXBuffer **shader, ID3DXBuffer **error_messages, ID3DXConstantTable **constant_table) {
     StubCalled("D3DXCompileShader");
+    LogCompileRequest("FromBuffer", "(buffer)", function_name, profile, flags);
     if (shader != NULL) *shader = NULL;
     if (error_messages != NULL) *error_messages = NULL;
     if (constant_table != NULL) *constant_table = NULL;
@@ -47,6 +186,7 @@ HRESULT WINAPI D3DXCompileShaderFromFileA(const char *filename, const D3DXMACRO 
         ID3DXInclude *include, const char *entrypoint, const char *profile, DWORD flags,
         ID3DXBuffer **shader, ID3DXBuffer **error_messages, ID3DXConstantTable **constant_table) {
     StubCalled("D3DXCompileShaderFromFileA");
+    LogCompileRequest("FromFile", filename, entrypoint, profile, flags);
     if (shader != NULL) *shader = NULL;
     if (error_messages != NULL) *error_messages = NULL;
     if (constant_table != NULL) *constant_table = NULL;
@@ -84,6 +224,7 @@ HRESULT WINAPI D3DXCreateEffect(struct IDirect3DDevice9 *device, const void *src
         const D3DXMACRO *defines, struct ID3DXInclude *include, DWORD flags,
         struct ID3DXEffectPool *pool, struct ID3DXEffect **effect, struct ID3DXBuffer **compilation_errors) {
     StubCalled("D3DXCreateEffect");
+    LogD3DX("CreateEffect srcdata=%p len=%u flags=0x%08lx", srcdata, srcdatalen, (unsigned long)flags);
     if (effect != NULL) *effect = NULL;
     if (compilation_errors != NULL) *compilation_errors = NULL;
     return D3DERR_INVALIDCALL;
@@ -93,6 +234,8 @@ HRESULT WINAPI D3DXCreateEffectFromFileA(struct IDirect3DDevice9 *device, const 
         const D3DXMACRO *defines, struct ID3DXInclude *include, DWORD flags,
         struct ID3DXEffectPool *pool, struct ID3DXEffect **effect, struct ID3DXBuffer **compilation_errors) {
     StubCalled("D3DXCreateEffectFromFileA");
+    LogD3DX("CreateEffectFromFile file=%s flags=0x%08lx", srcfile ? srcfile : "(null)",
+            (unsigned long)flags);
     if (effect != NULL) *effect = NULL;
     if (compilation_errors != NULL) *compilation_errors = NULL;
     return D3DERR_INVALIDCALL;
@@ -101,6 +244,8 @@ HRESULT WINAPI D3DXCreateEffectFromFileA(struct IDirect3DDevice9 *device, const 
 HRESULT WINAPI D3DXCreateEffectCompiler(const char *srcdata, UINT srcdatalen, const D3DXMACRO *defines,
         ID3DXInclude *include, DWORD flags, ID3DXEffectCompiler **compiler, ID3DXBuffer **parse_errors) {
     StubCalled("D3DXCreateEffectCompiler");
+    LogD3DX("CreateEffectCompiler srcdata=%p len=%u flags=0x%08lx", srcdata, srcdatalen,
+            (unsigned long)flags);
     if (compiler != NULL) *compiler = NULL;
     if (parse_errors != NULL) *parse_errors = NULL;
     return D3DERR_INVALIDCALL;
@@ -109,6 +254,8 @@ HRESULT WINAPI D3DXCreateEffectCompiler(const char *srcdata, UINT srcdatalen, co
 HRESULT WINAPI D3DXCreateEffectCompilerFromFileA(const char *srcfile, const D3DXMACRO *defines,
         ID3DXInclude *include, DWORD flags, ID3DXEffectCompiler **effectcompiler, ID3DXBuffer **parseerrors) {
     StubCalled("D3DXCreateEffectCompilerFromFileA");
+    LogD3DX("CreateEffectCompilerFromFile file=%s flags=0x%08lx", srcfile ? srcfile : "(null)",
+            (unsigned long)flags);
     if (effectcompiler != NULL) *effectcompiler = NULL;
     if (parseerrors != NULL) *parseerrors = NULL;
     return D3DERR_INVALIDCALL;
