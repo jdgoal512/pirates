@@ -614,6 +614,30 @@ Texture* TextureCreate(Device* d, const TextureDesc& desc) {
         glBindTexture(GL_TEXTURE_2D, t->tex);
         glTexStorage2D(GL_TEXTURE_2D, (GLsizei)t->levels, InternalFormatFor(desc.format), (GLsizei)t->width,
                        (GLsizei)t->height);
+        // glTexStorage2D leaves the contents undefined, and a driver is free to leave whatever was in that VRAM
+        // there -- on Adreno that is greenish noise, so any texture sampled before its first upload rendered as a
+        // bright green field (the green ocean after a departure). Initialize every level to transparent black so an
+        // unwritten read is harmless. This is what the zeroed CPU shadow would upload and what the engine already
+        // assumes (Texture::EnsureGpu: "a level never unlocked stays zeroed, as GL allocates it"); doing it here
+        // covers every path -- deferred materialization, render-thread creation, any pool -- and the real uploads
+        // that follow simply overwrite it. One-time cost at materialization.
+        {
+            GLenum zfFormat = GL_RGBA;
+            GLenum zfType = GL_UNSIGNED_BYTE;
+            switch (t->storeFormat) {
+                case GL_RGB565: zfFormat = GL_RGB; zfType = GL_UNSIGNED_SHORT_5_6_5; break;
+                case GL_RED: zfFormat = GL_RED; break;
+                case GL_RG: zfFormat = GL_RG; break;
+                default: zfFormat = GL_RGBA; zfType = GL_UNSIGNED_BYTE; break;
+            }
+            std::vector<uint8_t> zeros((size_t)t->width * (size_t)t->height * 4, 0);
+            for (unsigned lev = 0; lev < t->levels; lev++) {
+                unsigned lw = std::max(1u, t->width >> lev);
+                unsigned lh = std::max(1u, t->height >> lev);
+                glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)lev, 0, 0, (GLsizei)lw, (GLsizei)lh, zfFormat, zfType,
+                                zeros.data());
+            }
+        }
         if (t->renderTarget && t->samples > 1) {
             // A multisampled color target draws into the renderbuffer; `tex` is what everything else reads (the
             // resolve target). The draw framebuffer attaches the renderbuffer (AttachDrawFbo).
