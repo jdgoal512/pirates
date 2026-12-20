@@ -15,6 +15,9 @@
 #
 # What it checks on the way: the APK exists (mkapk.sh), the data has Assets/Pak0.FPK, the activity starts,
 # and the log (logcat, tags pirates64/d3d9gles/SDL) is tailed until Ctrl-C.
+#
+# Diagnostics: a "trace" file in the game directory turns the d3d9gles draw trace on at the next start
+# (linux/winshim/main.cpp); its log lands in the same directory as d3d9gles.log, pullable with run-as.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

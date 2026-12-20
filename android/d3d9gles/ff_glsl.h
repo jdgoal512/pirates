@@ -398,6 +398,12 @@ in float sm1o_fog;
 
 out vec4 sm1o_color;
 
+// Diagnostic override (PIRATES_D3D9GLES_DBG), 0 = the real pipeline. Localises a wrong picture between the two halves
+// of the backend: 1 paints the interpolated clip position (is the transform smooth, and what does the geometry cover?),
+// 2 a constant (is any geometry landing here at all, ignoring shading), 3 the raw stage-0 texture sample, 4 the raw
+// vertex colour / lighting. Each returns before the stage machine runs.
+uniform int dbgMode;
+
 #define PS_FLAGS kw[10]
 uint psOpsWord(int i) { return kw[11 + i]; }
 uint psArgsWord(int i) { return kw[19 + i]; }
@@ -578,6 +584,23 @@ vec3 pixelFog(vec3 color, float vertexFogFactor, vec4 position) {
 }
 
 void main() {
+    if (dbgMode == 1) {
+        float w = abs(sm1o_pos.w) < 1e-6 ? 1e-6 : sm1o_pos.w;
+        sm1o_color = vec4(clamp(sm1o_pos.xyz / w * 0.5 + 0.5, 0.0, 1.0), 1.0);
+        return;
+    }
+    if (dbgMode == 2) {
+        sm1o_color = vec4(1.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    if (dbgMode == 3) {
+        sm1o_color = texture(tex0, sm1o_t0.xy);
+        return;
+    }
+    if (dbgMode == 4) {
+        sm1o_color = sm1o_d0;
+        return;
+    }
     StageState state;
     state.current = sm1o_d0;
     state.temp = vec4(0.0);

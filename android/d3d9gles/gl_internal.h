@@ -110,7 +110,7 @@ struct Device {
     // The fixed-function uber-shader: one program, compiled at the first FF draw, its state read from fc/kw/ccFmt.
     GLuint ffProgram = 0;
     bool ffTried = false;
-    GLint ffFc = -1, ffKw = -1, ffCcFmt = -1, ffTex[8] = {};
+    GLint ffFc = -1, ffKw = -1, ffCcFmt = -1, ffDbg = -1, ffTex[8] = {};
     FFKey lastKey = {};
     bool keyValid = false;
 

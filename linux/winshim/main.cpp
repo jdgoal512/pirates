@@ -370,14 +370,32 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
     // g_mainThreadId would never match, and a model still loading in the background (m_pRoot not built yet) would be
     // walked and crash on its NULL root. Re-establish it here, on the thread that actually runs the game.
     g_mainThreadId = GetCurrentThreadId();
+    const char* internal = SDL_GetAndroidInternalStoragePath();
+    std::string dir = internal != NULL ? internal : "/data/data/com.pirates.ultimate";
     if (getenv("PIRATES_GAME_DIR") == NULL) {
-        const char* internal = SDL_GetAndroidInternalStoragePath();
-        std::string dir = internal != NULL ? internal : "/data/data/com.pirates.ultimate";
         if (access((dir + "/Assets/Pak0.FPK").c_str(), F_OK) == 0) {
             setenv("PIRATES_GAME_DIR", dir.c_str(), 0);
             // Documents = the game folder itself, so saved games land in <folder>/My Games (misc.cpp). HOME and
             // XDG_DATA_HOME are unset in an app process, so without this the fallback would be a "."-relative guess.
             setenv("PIRATES64_DOCUMENTS", dir.c_str(), 0);
+        }
+    }
+    // Diagnostics: a "trace" file in the game folder turns the d3d9gles draw trace on without a rebuild ("am start"
+    // cannot pass environment variables), and the trace also goes to a log file beside it, which adb can pull whole.
+    if (access((dir + "/trace").c_str(), F_OK) == 0) {
+        setenv("PIRATES_D3D9GLES_TRACE", "draws", 0);
+        setenv("PIRATES_D3D9GLES_LOG", (dir + "/d3d9gles.log").c_str(), 0);
+        setenv("PIRATES_D3D9GLES_DUMP", (dir + "/d3d9dump").c_str(), 0);
+    }
+    // A "dbg" file in the game folder whose text is a number selects a d3d9gles diagnostic override for the
+    // fixed-function pixel stage (see ff_glsl.h): 1 clip position, 2 constant, 3 raw stage-0 sample, 4 vertex colour.
+    if (access((dir + "/dbg").c_str(), F_OK) == 0) {
+        if (FILE* mode = fopen((dir + "/dbg").c_str(), "r")) {
+            char text[16] = {0};
+            if (fgets(text, sizeof(text), mode) != nullptr) {
+                setenv("PIRATES_D3D9GLES_DBG", text, 0);
+            }
+            fclose(mode);
         }
     }
     return main(argc, argv);

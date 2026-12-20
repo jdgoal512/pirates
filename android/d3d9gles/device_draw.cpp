@@ -3,6 +3,9 @@
 // and hands it to the Metal side. Programmable shaders (ps_1_1, vs_1_1 / vs_2_0) are translated to Metal (sm1_translate.cpp); one that fails to translate is counted and skipped.
 #include <fcntl.h>
 #include <unistd.h>
+#include <cstdio>
+#include <cstring>
+#include <set>
 #include <string>
 #include <algorithm>
 
@@ -368,11 +371,52 @@ bool D3D9Device::BuildDraw(gl::DrawCall* c, D3DPRIMITIVETYPE type, UINT primitiv
         CensusDraw(m_state, flags, build);
     }
     if (Tracing()) {
-        Log("draw prim %d count %u fvf %08x decl %d posT %d stages %u ztest %d blend %d src %d dst %d cull %d rt %ux%u",
-            (int)type, c->vertexCount, (unsigned)m_state.fvf, m_state.declaration != nullptr, flags.positionT,
-            build.activeStages, (int)ds.depthEnable, (int)blend.enable, blend.srcColor, blend.dstColor, c->cull,
-            m_renderTarget != nullptr ? AsSurface(m_renderTarget)->Desc().Width : 0,
-            m_renderTarget != nullptr ? AsSurface(m_renderTarget)->Desc().Height : 0);
+        // The throttle: the first kTraceWindow draws are logged as they come (a scene's startup structure), after
+        // that only draws whose signature -- everything but the frame number -- has not been seen, so a still scene
+        // stays quiet instead of flooding logcat. The frame number is the GL side's presented count, so these lines
+        // interleave with the "present N" heartbeats.
+        constexpr uint64_t kTraceWindow = 1200;
+        constexpr size_t kTraceSignatures = 4096;
+        static uint64_t window = 0;
+        static std::set<std::string> seen;
+        static bool capped = false;
+        char detail[640];
+        snprintf(detail, sizeof(detail),
+                 "draw prim %d count %u fvf %08x decl %d posT %d stages %u ztest %d blend %d src %d dst %d cull %d"
+                 " vs %d/%u ps %d/%u rt %p %ux%u vp %.0f,%.0f %.0fx%.0f",
+                 (int)type, c->vertexCount, (unsigned)m_state.fvf, m_state.declaration != nullptr, flags.positionT,
+                 build.activeStages, (int)ds.depthEnable, (int)blend.enable, blend.srcColor, blend.dstColor, c->cull,
+                 c->vs != nullptr, c->vsId, c->ps != nullptr, c->psId, (const void*)m_renderTarget,
+                 m_renderTarget != nullptr ? AsSurface(m_renderTarget)->Desc().Width : 0,
+                 m_renderTarget != nullptr ? AsSurface(m_renderTarget)->Desc().Height : 0, c->viewport[0],
+                 c->viewport[1], c->viewport[2], c->viewport[3]);
+        for (unsigned i = 0; i < kTextureStages; i++) {
+            if (c->textures[i] == nullptr) {
+                continue;
+            }
+            D3DSURFACE_DESC level;
+            size_t used = strlen(detail);
+            if (AsTexture(m_state.textures[i])->GetLevelDesc(0, &level) == D3D_OK) {
+                snprintf(detail + used, sizeof(detail) - used, " tex%d %p %ux%u fmt%x", i, (const void*)c->textures[i],
+                         level.Width, level.Height, (unsigned)level.Format);
+            } else {
+                snprintf(detail + used, sizeof(detail) - used, " tex%d %p ?", i, (const void*)c->textures[i]);
+            }
+        }
+        std::string signature(detail);
+        if (window < kTraceWindow || (seen.count(signature) == 0 && seen.size() < kTraceSignatures)) {
+            if (window >= kTraceWindow) {
+                seen.insert(signature);
+            } else {
+                window++;
+            }
+            char line[600];
+            snprintf(line, sizeof(line), "f%llu %s", (unsigned long long)gl::FramesPresented(m_gles), detail);
+            Log("%s", line);
+        } else if (!capped && seen.size() >= kTraceSignatures) {
+            capped = true;
+            Log("trace: %zu draw signatures seen, no more logged", kTraceSignatures);
+        }
     }
     return c->vertexCount != 0;
 }
@@ -574,6 +618,17 @@ HRESULT D3D9Device::StretchRect(IDirect3DSurface9* source, const RECT* sourceRec
     gl::Texture* to = GpuOf(destination);
     if (from == nullptr || to == nullptr) {
         return D3DERR_INVALIDCALL;
+    }
+    if (Tracing()) {
+        const D3DSURFACE_DESC& fd = AsSurface(source)->Desc();
+        const D3DSURFACE_DESC& td = AsSurface(destination)->Desc();
+        Log("stretchrect src %p %ux%u fmt%x dst %p %ux%u fmt%x srcrect %d,%d-%d,%d dstrect %d,%d-%d,%d filter %d",
+            (const void*)source, fd.Width, fd.Height, (unsigned)fd.Format, (const void*)destination, td.Width,
+            td.Height, (unsigned)td.Format, sourceRect ? sourceRect->left : 0, sourceRect ? sourceRect->top : 0,
+            sourceRect ? sourceRect->right : (int)fd.Width, sourceRect ? sourceRect->bottom : (int)fd.Height,
+            destinationRect ? destinationRect->left : 0, destinationRect ? destinationRect->top : 0,
+            destinationRect ? destinationRect->right : (int)td.Width,
+            destinationRect ? destinationRect->bottom : (int)td.Height, (int)filter);
     }
     // Debugging: PIRATES_D3D9GLES_DUMP_STRETCH=<dir> writes each StretchRect source that has a CPU copy (the movie's
     // frame) as <dir>/s<n>.raw (width, height, pitch as 3 ints, then the rows) and logs the call.

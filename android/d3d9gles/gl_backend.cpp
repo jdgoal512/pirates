@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -368,6 +369,16 @@ void BlitFullscreen(Device* d, Texture* source, bool throughShadow, bool linear,
     }
     glUseProgram(d->blitProgram);
     glBindVertexArray(d->emptyVao);
+    // A copy is never occluded, culled, stencil-rejected or channel-masked, and it does not set any of that itself
+    // -- the last draw's state is still in effect. The draw path runs with glFrontFace(GL_CW) (the Y flip mirrors
+    // the picture) and may leave culling on, which turns this triangle's CCW winding into a back face and culls the
+    // whole blit; a back-buffer draw also leaves the alpha colour write masked. Set the state a texel copy needs.
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDepthMask(GL_TRUE);
+    glStencilMask(0xFF);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, object);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
@@ -1088,6 +1099,7 @@ bool EnsureFfProgram(Device* d) {
     d->ffFc = glGetUniformLocation(program, "fc");
     d->ffKw = glGetUniformLocation(program, "kw");
     d->ffCcFmt = glGetUniformLocation(program, "ccFmt");
+    d->ffDbg = glGetUniformLocation(program, "dbgMode");
     for (int i = 0; i < 8; i++) {
         d->ffTex[i] = glGetUniformLocation(program, ("tex" + std::to_string(i)).c_str());
     }
@@ -1281,6 +1293,136 @@ GLuint UploadTransient(Device::Transient* tr, const void* data, size_t size) {
     return tr->buffer;
 }
 
+// ---- Diagnostic dump (PIRATES_D3D9GLES_DUMP) ------------------------------------------------------------------------
+// With the draw trace on, the first kDumpWindow draws write their vertex bytes, indices and a one-time readback of
+// every texture they bind to <dir>, so a wrong picture can be triaged offline: correct vertices over a correct texture
+// storage but a wrong picture is the shader or a transform; wrong vertices or a corrupted storage is the layout or the
+// upload. The manifest records each draw's layout (so the vertex bytes can be decoded) and each texture's file.
+constexpr unsigned kDumpWindow = 40;
+
+void DumpDraw(Device* d, const DrawCall& draw, unsigned index) {
+    static const char* dir = []() -> const char* {
+        const char* value = getenv("PIRATES_D3D9GLES_DUMP");
+        if (value == nullptr || *value == 0) {
+            return nullptr;
+        }
+        std::string make = std::string("mkdir -p '") + value + "'";
+        return system(make.c_str()) == 0 ? value : nullptr;
+    }();
+    if (dir == nullptr) {
+        return;
+    }
+    char path[600];
+    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
+    FILE* manifest = fopen(path, "a");
+    if (manifest == nullptr) {
+        return;
+    }
+    fprintf(manifest, "draw %u prim %u vcount %u indexed %u istart %u stride0 %u vp %.0f,%.0f %.0fx%.0f blend %u %u %u vs %llu ps %llu\n",
+            index, (unsigned)draw.primitive, draw.vertexCount, (unsigned)draw.indexed, draw.indexStart,
+            draw.layout.strides[0], draw.viewport[0], draw.viewport[1], draw.viewport[2], draw.viewport[3],
+            (unsigned)draw.blend.enable, (unsigned)draw.blend.srcColor, (unsigned)draw.blend.dstColor,
+            (unsigned long long)draw.vsId, (unsigned long long)draw.psId);
+    for (unsigned i = 0; i < draw.layout.count; i++) {
+        const VertexElement& e = draw.layout.elements[i];
+        fprintf(manifest, "  elem attr %u stream %u off %u fmt %u\n", (unsigned)e.attr, (unsigned)e.stream,
+                (unsigned)e.offset, (unsigned)e.format);
+    }
+    // The fixed-function constant block and key exactly as the draw uploads them: the matrices (worldView, projection,
+    // worldViewProj, texMatrix), the material/fog/stage colors and the stage configuration. A wrong picture with
+    // correct geometry and texture storage is these.
+    {
+        snprintf(path, sizeof(path), "%s/d%u_c.raw", dir, index);
+        if (FILE* file = fopen(path, "wb")) {
+            fwrite(&draw.constants, 1, sizeof(draw.constants), file);
+            fclose(file);
+        }
+        snprintf(path, sizeof(path), "%s/d%u_k.raw", dir, index);
+        if (FILE* file = fopen(path, "wb")) {
+            fwrite(&draw.key, 1, sizeof(draw.key), file);
+            fclose(file);
+        }
+    }
+    // Stream 0's vertices (UP data or the buffer shadow), capped.
+    const uint8_t* verts = nullptr;
+    unsigned vertBytes = 0;
+    if (draw.streams[0].data != nullptr) {
+        verts = (const uint8_t*)draw.streams[0].data;
+        vertBytes = draw.streams[0].dataSize;
+    } else if (draw.streams[0].buffer != nullptr) {
+        verts = draw.streams[0].buffer->shadow.data();
+        vertBytes = (unsigned)draw.streams[0].buffer->shadow.size();
+    }
+    if (verts != nullptr) {
+        unsigned count = std::min(vertBytes, 2048u);
+        snprintf(path, sizeof(path), "%s/d%u_v.raw", dir, index);
+        if (FILE* file = fopen(path, "wb")) {
+            fwrite(verts, 1, count, file);
+            fclose(file);
+        }
+    }
+    // The indices this draw reads, capped.
+    if (draw.indexed) {
+        const uint8_t* indices = nullptr;
+        unsigned indexBytes = 0;
+        if (draw.indexData != nullptr) {
+            indices = (const uint8_t*)draw.indexData;
+            indexBytes = draw.indexDataSize;
+        } else if (draw.indexBuffer != nullptr) {
+            indices = draw.indexBuffer->shadow.data();
+            indexBytes = (unsigned)draw.indexBuffer->shadow.size();
+        }
+        unsigned elemSize = draw.index32 ? 4u : 2u;
+        size_t from = (size_t)draw.indexStart * elemSize;
+        if (indices != nullptr && from < indexBytes) {
+            unsigned count = (unsigned)std::min<size_t>(indexBytes - from, 1024);
+            snprintf(path, sizeof(path), "%s/d%u_i.raw", dir, index);
+            if (FILE* file = fopen(path, "wb")) {
+                fwrite(indices + from, 1, count, file);
+                fclose(file);
+            }
+        }
+    }
+    // Every texture this draw binds, read back once (the GPU storage, true RGBA), keyed by a slot number.
+    static std::set<Texture*> seen;
+    static unsigned slot = 0;
+    for (unsigned i = 0; i < kFFStages; i++) {
+        Texture* t = draw.textures[i];
+        if (t == nullptr || seen.count(t) != 0) {
+            continue;
+        }
+        seen.insert(t);
+        unsigned which = slot++;
+        std::vector<uint8_t> rgba;
+        unsigned pitch = 0;
+        bool ok;
+        if (t->bcDecoded) {
+            // A decoded BC texture is a plain RGBA8 in GL: the API-level readback refuses it, but the dump reads
+            // the real storage, which is what the draw samples.
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, d->texFbo);
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, 0);
+            rgba.assign((size_t)t->width * t->height * 4, 0);
+            pitch = t->width * 4;
+            glReadPixels(0, 0, (GLsizei)t->width, (GLsizei)t->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            ok = glGetError() == GL_NO_ERROR;
+        } else {
+            ok = ReadLevelAsRgba8(d, t, 0, &rgba, &pitch);
+        }
+        snprintf(path, sizeof(path), "%s/tex%u.raw", dir, which);
+        if (FILE* file = fopen(path, "wb")) {
+            uint32_t header[3] = {pitch, t->width, t->height};
+            fwrite(header, 4, 3, file);
+            if (ok) {
+                fwrite(rgba.data(), 1, (unsigned)rgba.size(), file);
+            }
+            fclose(file);
+        }
+        fprintf(manifest, "  tex stage %u -> tex%u.raw %ux%u pitch %u readback %u storeFmt %u fmt %u\n", i, which,
+                t->width, t->height, pitch, (unsigned)ok, (unsigned)t->storeFormat, (unsigned)t->format);
+    }
+    fclose(manifest);
+}
+
 }  // namespace
 
 // ---- Drawing --------------------------------------------------------------------------------------
@@ -1288,6 +1430,12 @@ GLuint UploadTransient(Device::Transient* tr, const void* data, size_t size) {
 void Draw(Device* d, const DrawCall& draw) {
     if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
         return;
+    }
+    if (TraceDraws()) {
+        static unsigned dumpIndex = 0;
+        if (dumpIndex < kDumpWindow) {
+            DumpDraw(d, draw, dumpIndex++);
+        }
     }
     // The color mask and the D3DCOLOR swizzle come from the layout's color elements.
     uint32_t colorMask = 0;
@@ -1434,6 +1582,16 @@ void Draw(Device* d, const DrawCall& draw) {
     }
     if (locCcFmt >= 0) {
         glUniform1i(locCcFmt, ccFmt);
+    }
+    // The diagnostic override (PIRATES_D3D9GLES_DBG): uploaded only when set, so the shipped path is untouched.
+    if (isFf && d->ffDbg >= 0) {
+        static const int dbgMode = [] {
+            const char* value = getenv("PIRATES_D3D9GLES_DBG");
+            return value != nullptr ? atoi(value) : 0;
+        }();
+        if (dbgMode != 0) {
+            glUniform1i(d->ffDbg, dbgMode);
+        }
     }
     // The translated stages' constants and per-draw blocks, on change.
     if (prog != nullptr && draw.vs != nullptr && locCVs >= 0 && draw.vsConstants != nullptr) {
@@ -1814,6 +1972,35 @@ void Present(Device* d) {
         return;
     }
     Texture* back = d->backBuffer;
+    // One-shot diagnostic: dump the back buffer and (after the blit) the default framebuffer, so a wrong picture is
+    // told apart between "the draws filled the back buffer with this", "the blit changes it" and "the window keeps
+    // something else". Selected frames early and late, each its own file.
+    const char* dumpDir = TraceDraws() ? getenv("PIRATES_D3D9GLES_DUMP") : nullptr;
+    auto wantDump = [&](unsigned long long after) {
+        return dumpDir != nullptr && *dumpDir != 0 &&
+               (after <= 3 || after == 10 || after == 30 || after == 100 || after == 300);
+    };
+    auto writeRaw = [&](const char* what, unsigned long long n, const uint8_t* data, unsigned w, unsigned h,
+                        unsigned pitch) {
+        std::string make = std::string("mkdir -p '") + dumpDir + "'";
+        if (system(make.c_str()) != 0) {
+            return;
+        }
+        std::string path = std::string(dumpDir) + "/" + what + "_" + std::to_string(n) + ".raw";
+        if (FILE* file = fopen(path.c_str(), "wb")) {
+            uint32_t head[3] = {w, h, pitch};
+            fwrite(head, 1, sizeof(head), file);
+            fwrite(data, 1, (size_t)h * pitch, file);
+            fclose(file);
+        }
+    };
+    if (back != nullptr && wantDump(d->presented + 1)) {
+        std::vector<uint8_t> rgba;
+        unsigned pitch = 0;
+        if (ReadLevelAsRgba8(d, back, 0, &rgba, &pitch)) {
+            writeRaw("backbuffer", d->presented + 1, rgba.data(), back->width, back->height, pitch);
+        }
+    }
     if (back != nullptr) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         int pixelWidth = 0, pixelHeight = 0;
@@ -1824,11 +2011,36 @@ void Present(Device* d) {
         }
         glViewport(0, 0, pixelWidth, pixelHeight);
         glDisable(GL_SCISSOR_TEST);
+        // fb0 as it stands before the present blit: if this already shows the wrong picture and the post-blit read
+        // shows the same, the blit never reaches fb0 and the window's content comes from somewhere else entirely.
+        if (wantDump(d->presented + 1)) {
+            std::vector<uint8_t> pre((size_t)pixelWidth * pixelHeight * 4, 0);
+            glReadPixels(0, 0, pixelWidth, pixelHeight, GL_RGBA, GL_UNSIGNED_BYTE, pre.data());
+            if (!HasError("present pre readback")) {
+                writeRaw("windowpre", d->presented + 1, pre.data(), (unsigned)pixelWidth, (unsigned)pixelHeight,
+                         (unsigned)pixelWidth * 4);
+            }
+        }
         const float full[4] = {0.0f, 0.0f, 1.0f, 1.0f};
         BlitFullscreen(d, back, false, true, full, true);  // the default framebuffer is Y-up: unswapped, alpha one
+        // The window as the blit left it, before the swap: the back buffer says what the frame was, this says what
+        // the window actually received. A difference here is the blit or the surface, not the game's draws.
+        if (wantDump(d->presented + 1)) {
+            std::vector<uint8_t> rgba((size_t)pixelWidth * pixelHeight * 4, 0);
+            glReadPixels(0, 0, pixelWidth, pixelHeight, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            if (!HasError("present window readback")) {
+                writeRaw("window", d->presented + 1, rgba.data(), (unsigned)pixelWidth, (unsigned)pixelHeight,
+                         (unsigned)pixelWidth * 4);
+            }
+        }
     }
     SDL_GL_SwapWindow(d->window);
     d->presented++;
+    // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
+    // in the log even when the draw trace itself has gone quiet.
+    if (TraceDraws() && (d->presented == 1 || d->presented % 300 == 0)) {
+        Log("present %llu", (unsigned long long)d->presented);
+    }
 }
 
 Texture* BackBuffer(Device* d) {
