@@ -1,7 +1,8 @@
 # The Android build of the modern game: the same src/ and engine as linux/, built with the NDK.
-# Design: docs/features/android_port.md. The linux/ libraries (winshim, miles, bink, d3dx) are built by
-# linux/common.cmake; Direct3D 9 is android/d3d9gles (not yet written) — until it links, configure with
-# PIRATES_OBJECT_ONLY=ON (the default) and the game compiles to objects.
+# Design: docs/features/android_port.md. Direct3D 9 is android/d3d9gles (our own, on OpenGL ES 3.0 — the
+# Android twin of macos/d3d9metal). Of the linux/ libraries, winshim and miles (the SDL3 software mixer) are
+# built as they are; d3dx and bink are the Android stand-ins of android/d3dx_min and android/bink_stub, until
+# the full Wine d3dx and FFmpeg get Android builds. PIRATES_OBJECT_ONLY=ON still compiles to objects only.
 #
 # Configure through android/build.sh, which sets the NDK toolchain and locates SDL3 and Wine's headers. By hand:
 #   cmake -S android -B build/android/aarch64 -G Ninja \
@@ -36,11 +37,7 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 
-option(PIRATES_OBJECT_ONLY "Compile the game to objects only (until android/d3d9gles links)" ON)
-if(NOT DEFINED PIRATES_WITHOUT)
-  # miles, bink and d3dx need FFmpeg / vkd3d-shader for Android, which android/build.sh does not build yet.
-  set(PIRATES_WITHOUT "miles;bink;d3dx" CACHE STRING "libraries left out (empty stand-ins)")
-endif()
+option(PIRATES_OBJECT_ONLY "Compile the game to objects only (no executable to link)" OFF)
 
 # What every translation unit of the game and the engine gets: Windows' types and keywords. As linux/'s, minus
 # -mavx2 -mfma (x86-64's; aarch64 has no such flags, and x86_64 Android keeps its SSE2 baseline), plus
@@ -65,10 +62,40 @@ target_compile_options(win_compat INTERFACE
 set(PIRATES_PLATFORM_ID android)
 set(PIRATES_PLATFORM_LABEL Android)
 include(${ROOT}/linux/common.cmake)
-pirates_add_libraries()
 
-# The objects need what an executable would link for: the compat headers and the engine's include dirs. (Linking
-# an OBJECT library propagates their INTERFACE includes and definitions to it.)
+# The libraries: winshim and miles are linux/'s; d3dx and bink are the Android stand-ins of android/. (The
+# pirates_add_libraries() macro would build linux/'s d3dx and bink, which need a vkd3d-shader and an FFmpeg
+# build for Android that android/build.sh does not do yet.)
+add_subdirectory(${ROOT}/linux/winshim ${CMAKE_BINARY_DIR}/winshim)
+add_subdirectory(${ROOT}/linux/miles ${CMAKE_BINARY_DIR}/miles)
+add_subdirectory(${ROOT}/android/d3dx_min ${CMAKE_BINARY_DIR}/d3dx)
+add_subdirectory(${ROOT}/android/bink_stub ${CMAKE_BINARY_DIR}/bink)
+
+# Direct3D 9 on OpenGL ES 3.0: android/d3d9gles, mirroring macos/d3d9metal. The SM1 shader translator is
+# macos/d3d9metal's (sm1_translate.cpp), compiled here rather than copied. Its Direct3DCreate9 is resolved at
+# the executable's link (the engine's IsD3D9Create references it statically, as on macOS and Linux).
+add_library(d3d9gles STATIC
+  d3d9gles/d3d9_entry.cpp d3d9gles/device.cpp d3d9gles/device_draw.cpp d3d9gles/ff_state.cpp
+  d3d9gles/formats.cpp d3d9gles/gl_backend.cpp d3d9gles/log.cpp d3d9gles/pso_cache.cpp
+  d3d9gles/resources.cpp d3d9gles/vertex_layout.cpp
+  ${ROOT}/macos/d3d9metal/sm1_translate.cpp)
+target_include_directories(d3d9gles PRIVATE d3d9gles ${ROOT}/macos/d3d9metal ${ROOT}/linux/d3dx/wine/d3dx9_36)
+target_compile_options(d3d9gles PRIVATE -fno-rtti -fexceptions -Wall -Wno-unused-variable)
+set_target_properties(d3d9gles PROPERTIES CXX_STANDARD 20 CXX_EXTENSIONS ON POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(d3d9gles PRIVATE win_compat)
+
 if(PIRATES_OBJECT_ONLY)
+  # The objects need what an executable would link for: the compat headers and the engine's include dirs. (Linking
+  # an OBJECT library propagates their INTERFACE includes and definitions to it.)
   target_link_libraries(${PIRATES_GAME_TARGET} PRIVATE win_compat ${ENGINE_LIBS})
+else()
+  # Everything static but the system's own libraries: SDL3 (static, from DEPS — its Android audio backends want
+  # OpenSLES and aaudio, its GL loader wants GLESv3, its platform code wants android and log), the NDK's static
+  # libc++ needing no flags here. android-30 is the floor: libaaudio.so's stubs start there.
+  # --no-dependent-libraries: the engine's sources carry MSVC-style #pragma comment(lib, "D3DX9.lib") (a Windows
+  # SDK leftover); clang embeds those in the objects' .deplibs section and lld would go looking for the library.
+  target_link_options(${PIRATES_GAME_TARGET} PRIVATE -Wl,--no-dependent-libraries)
+  target_link_libraries(${PIRATES_GAME_TARGET} PRIVATE win_compat
+    -Wl,--start-group ${ENGINE_LIBS} winshim d3dx miles bink d3d9gles -Wl,--end-group
+    ${DEPS}/lib/libSDL3.a GLESv3 OpenSLES aaudio android log m dl)
 endif()

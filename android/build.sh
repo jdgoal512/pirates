@@ -19,7 +19,9 @@ fi
 [ -d "$NDK/build/cmake" ] || { echo "no NDK found (set NDK or ANDROID_NDK_HOME)"; exit 1; }
 
 ABI="${ABI:-arm64-v8a}"
-API="${API:-android-24}"
+# android-30 is the floor: SDL3's Android audio backends (AAudio and OpenSL, both compiled in unconditionally)
+# need libaaudio.so, whose NDK stubs start at API 30.
+API="${API:-android-30}"
 B="${BUILD_DIR:-build/android/$ABI}"
 DEPS="$ROOT/android/deps/$ABI"
 TOOLCHAIN="$NDK/build/cmake/android.toolchain.cmake"
@@ -65,7 +67,6 @@ fi
 cmake -S android -B "$B" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" -DANDROID_ABI="$ABI" -DANDROID_PLATFORM="$API" \
   -DWINE_INCLUDE="$WINE_INCLUDE" -DDEPS="$DEPS" \
-  -DPIRATES_OBJECT_ONLY=ON -DPIRATES_WITHOUT="miles;bink;d3dx" \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
 
 ninja -C "$B" "$@"
