@@ -35,7 +35,7 @@ so most of `linux/` ports as-is:
 | Gamebryo 1.2.2 (`third_party/gamebryo-1.2.2/source`) | portable, builds from source on every platform already |
 | `linux/winshim` | POSIX + SDL3; `/proc/self/exe` exists on Android; app-private storage via SDL_AndroidGetInternalStoragePath / Java env |
 | `linux/miles` | SDL3 audio stream -> AAudio backend; portable |
-| `linux/bink` | FFmpeg for aarch64-linux-android (prebuilt or built here); or offline-convert movies like the Rust port |
+| `linux/bink` | FFmpeg for Android, built per ABI by `android/build_ffmpeg.sh` (static, Bink demuxer + bink/binkaudio decoders + swscale/swresample) |
 | `linux/d3dx` | Wine's D3DX9 is C; vkd3d-shader is C; both compile for Android (verify) |
 | Wine Windows headers | header-only; vendored or fetched at build time |
 | SDL3 | vendored at `third_party/SDL3`; build with the NDK toolchain |
@@ -102,14 +102,19 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    SDL), and the executable links for both ABIs: everything static but the system libraries (SDL3 static
    from `android/deps/`, GLESv3, OpenSLES, aaudio, android, log; android-30 is the floor — libaaudio's
    NDK stubs start there), `-Wl,--no-dependent-libraries` for the engine's MSVC-style
-   `#pragma comment(lib, "D3DX9.lib")`. The link needed two Android stand-ins of linux/ libraries:
+   `#pragma comment(lib, "D3DX9.lib")`. The link needed one Android stand-in of a linux/ library,
    `android/d3dx_min` (Wine's math.c + d3dx_helpers.c + port layer + GUIDs + the precompiled SM1 shader
-   bytecode below, plus stubs for the .fx effect and texture-from-file D3DX calls) and `android/bink_stub`
-   (every call fails cleanly; the game carries on without movies). The APK harness (android/apk/) got it
+   bytecode below, plus stubs for the .fx effect and texture-from-file D3DX calls); bink is the real
+   `linux/bink` over the static FFmpeg `android/build_ffmpeg.sh` builds (2026-12-20, M4: FFmpeg 7.1.1,
+   the Bink demuxer + the bink/binkaudio_rdft/binkaudio_dct decoders + swscale/swresample, static,
+   `-fvisibility=hidden` so aarch64's adrp-into-table relocations are valid inside libpirates64.so;
+   the `android/bink_stub` stand-in is gone). The APK harness (android/apk/) got it
    running on the phone (2026-12-20): the menu renders and audio plays, after fixing a start-up crash
    (g_mainThreadId's static initializer ran on the loader thread, so the SceneModel loading guards never
    matched and ResetParticles walked a half-built model) and the FF uber-shader's ESSL 3.00 compile
-   errors. Intro movies wait on Bink (M4); the 3D scenes and the SM1 shader path are M2-M3.
+   errors. The intro movies play through `linux/bink` (picture to an X8R8G8B8 offscreen surface —
+   d3d9gles has no YUY2, the game's fallback — and StretchRect to the backbuffer; sound through the
+   miles mixer); device verification pending. The 3D scenes and the SM1 shader path are M2-M3.
    Device testing has two file switches in the game folder (`getFilesDir()`): `cmdline` (whitespace-
    separated argv for the native SDL_main — how `/headlesstest /script=... /mode=...` runs are launched,
    read by `PiratesActivity.getArguments()`; absent = normal play) and the winshim's `trace` / `dbg`
@@ -132,8 +137,14 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    (vkd3d-shader work). What remains: on-device numeric agreement and the green-ocean bug (uninitialized
    texture contents sampled during the first sea view's texture-streaming window; reproduced headlessly).
 4. **Audio + movies**: miles is the real `linux/miles` (pure C/C++ — dr_wav, dr_mp3, hrtf — no SSE
-   intrinsics), on SDL3's Android audio (OpenSLES + AAudio, both linked). Bink stays `android/bink_stub`
-   until FFmpeg gets an Android build (or the movies are converted).
+   intrinsics), on SDL3's Android audio (OpenSLES + AAudio, both linked). Bink is the real `linux/bink`
+   over FFmpeg 7.1.1, built per ABI by `android/build_ffmpeg.sh` (DONE 2026-12-20, M4: static, the Bink
+   demuxer + bink/binkaudio_rdft/binkaudio_dct + swscale/swresample only, `-fvisibility=hidden` so
+   aarch64's `.S` adrp-into-table relocations are valid inside libpirates64.so; x86_64 without x86 asm,
+   no yasm on the build machines). The picture path needs nothing new: the game's YUY2 surface ask fails
+   cleanly (d3d9gles has no YUY2) and falls back to X8R8G8B8, `BinkCopyToBuffer` writes the locked
+   offscreen surface, `StretchRect` puts it on the backbuffer; the sound is a miles voice. Device
+   verification pending (the movies live in the install's `Assets/Bink/`, on the tablet).
 5. **Packaging + data**: APK (NativeActivity, aapt2 + zipalign + apksigner), game data bundle or
    hashed download; DC assets (`Pak9.FPK` et al) included.
 6. **Play-through + performance**: a full game on a phone; the Rust port's on-device notes are the
@@ -154,3 +165,8 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    effects fail cleanly; vkd3d-shader is the follow-up if they are ever needed). The full Wine d3dx
    (bison/flex parsers + a vkd3d-shader Android build) stays a follow-up only if a path ever needs it.
 - FFmpeg-for-Android: prebuilt binaries vs build script (linux/bink links static FFmpeg libs).
+   — ANSWERED 2026-12-20: build script (`android/build_ffmpeg.sh`), FFmpeg 7.1.1 (the version the macOS
+   build carries, avcodec 61), configured down to the Bink demuxer + the bink/binkaudio decoders +
+   swscale/swresample + the file protocol, static and `-fvisibility=hidden`, installed per ABI under
+   `android/deps/<ABI>`; `build.sh` runs it when the libs are missing. Prebuilts would mean trusting
+   someone else's flags; the script is ~90 lines and reproducible.

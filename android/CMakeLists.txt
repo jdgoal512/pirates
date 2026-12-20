@@ -1,8 +1,9 @@
 # The Android build of the modern game: the same src/ and engine as linux/, built with the NDK.
 # Design: docs/features/android_port.md. Direct3D 9 is android/d3d9gles (our own, on OpenGL ES 3.0 — the
-# Android twin of macos/d3d9metal). Of the linux/ libraries, winshim and miles (the SDL3 software mixer) are
-# built as they are; d3dx and bink are the Android stand-ins of android/d3dx_min and android/bink_stub, until
-# the full Wine d3dx and FFmpeg get Android builds. PIRATES_OBJECT_ONLY=ON still compiles to objects only.
+# Android twin of macos/d3d9metal). Of the linux/ libraries, winshim, miles (the SDL3 software mixer) and bink
+# (Bink on FFmpeg, static, built by android/build_ffmpeg.sh) are built as they are; d3dx is the Android
+# stand-in of android/d3dx_min until the full Wine d3dx gets an Android build. PIRATES_OBJECT_ONLY=ON still
+# compiles to objects only.
 #
 # Configure through android/build.sh, which sets the NDK toolchain and locates SDL3 and Wine's headers. By hand:
 #   cmake -S android -B build/android/aarch64 -G Ninja \
@@ -18,7 +19,8 @@ endif()
 
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
-# DEPS: SDL3 now (include/ + lib/, installed by android/build.sh), FFmpeg and vkd3d-shader later.
+# DEPS: SDL3 and FFmpeg (include/ + lib/; SDL3 by android/build.sh, FFmpeg by android/build_ffmpeg.sh),
+# vkd3d-shader later.
 if(NOT DEFINED DEPS)
   set(DEPS ${CMAKE_CURRENT_SOURCE_DIR}/deps/${ANDROID_ABI} CACHE PATH "third-party libraries for ${ANDROID_ABI}")
 endif()
@@ -61,18 +63,22 @@ target_compile_options(win_compat INTERFACE
 
 set(PIRATES_PLATFORM_ID android)
 set(PIRATES_PLATFORM_LABEL Android)
+# linux/bink links ${SDL3_LIBRARY} for its clock; common.cmake's default is the .so, and Android's SDL3 is
+# static. (FFMPEG_PREFIX/FFMPEG_LIBRARIES default to DEPS, where build_ffmpeg.sh installs them.)
+set(SDL3_LIBRARY ${DEPS}/lib/libSDL3.a)
 # The game is a shared library (libpirates64.so), not an executable: the APK's SDLActivity loads it and calls
 # its SDL_main (linux/winshim/main.cpp); a bare ELF cannot run SDL video on Android anyway.
 set(PIRATES_GAME_SHARED ON)
 include(${ROOT}/linux/common.cmake)
 
-# The libraries: winshim and miles are linux/'s; d3dx and bink are the Android stand-ins of android/. (The
-# pirates_add_libraries() macro would build linux/'s d3dx and bink, which need a vkd3d-shader and an FFmpeg
-# build for Android that android/build.sh does not do yet.)
+# The libraries: winshim, miles and bink are linux/'s (bink over the static FFmpeg android/build_ffmpeg.sh
+# installs under DEPS); d3dx is the Android stand-in of android/d3dx_min. (The pirates_add_libraries() macro
+# would also build linux/'s d3dx, which needs a vkd3d-shader build for Android that android/build.sh does not
+# do yet.)
 add_subdirectory(${ROOT}/linux/winshim ${CMAKE_BINARY_DIR}/winshim)
 add_subdirectory(${ROOT}/linux/miles ${CMAKE_BINARY_DIR}/miles)
 add_subdirectory(${ROOT}/android/d3dx_min ${CMAKE_BINARY_DIR}/d3dx)
-add_subdirectory(${ROOT}/android/bink_stub ${CMAKE_BINARY_DIR}/bink)
+add_subdirectory(${ROOT}/linux/bink ${CMAKE_BINARY_DIR}/bink)
 
 # Direct3D 9 on OpenGL ES 3.0: android/d3d9gles, mirroring macos/d3d9metal. The SM1 shader translator is
 # macos/d3d9metal's (sm1_translate.cpp), compiled here rather than copied. Its Direct3DCreate9 is resolved at
@@ -100,6 +106,6 @@ else()
   # SDK leftover); clang embeds those in the objects' .deplibs section and lld would go looking for the library.
   target_link_options(${PIRATES_GAME_TARGET} PRIVATE -Wl,--no-dependent-libraries)
   target_link_libraries(${PIRATES_GAME_TARGET} PRIVATE win_compat
-    -Wl,--start-group ${ENGINE_LIBS} winshim d3dx miles bink d3d9gles -Wl,--end-group
+    -Wl,--start-group ${ENGINE_LIBS} winshim d3dx miles bink d3d9gles ${FFMPEG_LIBRARIES} -Wl,--end-group
     ${DEPS}/lib/libSDL3.a GLESv3 OpenSLES aaudio android log m dl)
 endif()

@@ -44,6 +44,11 @@ if [ ! -f "$DEPS/lib/libSDL3.a" ]; then
   cmake --install "$ROOT/android/build/sdl3-$ABI" --prefix "$DEPS"
 fi
 
+# FFmpeg 7.1.1 (the Bink demuxer + the bink/binkaudio decoders + swscale/swresample), static, for linux/bink.
+if [ ! -f "$DEPS/lib/libavcodec.a" ]; then
+  "$ROOT/android/build_ffmpeg.sh" "$ABI"
+fi
+
 # Wine's Windows SDK headers.
 if [ -z "$WINE_INCLUDE" ]; then
   for cand in /usr/include/wine/wine/windows \

@@ -6,11 +6,14 @@ Gamebryo 1.2.2, the Director's Cut mod included (`PIRATES_DC`). Design and miles
 
 ## State
 
-Milestone 1 — **done** (2026-12-19): `android/CMakeLists.txt` configures the tree through the NDK and
-builds SDL3, the engine libraries, `winshim` and all of the game's sources (Director's Cut included) to
-objects for `arm64-v8a` (`PIRATES_OBJECT_ONLY=ON`); `x86_64` follows the same path for the emulator.
-Direct3D 9 (`android/d3d9gles`) is not written yet, so there is no executable to link; `miles`, `bink`
-and `d3dx` are left out (`PIRATES_WITHOUT`) until FFmpeg and vkd3d-shader are built for Android.
+Milestones 1-3 — **done** (2026-12-19/20): the tree builds through the NDK for `arm64-v8a` and
+`x86_64` — the engine, `winshim`, `miles`, the real `linux/bink` over FFmpeg, `android/d3dx_min`, and
+`android/d3d9gles` (Direct3D 9 on OpenGL ES 3.0), linked into `libpirates64.so`; the APK harness
+(`android/apk/`) runs it on the phone (menu renders, audio plays, sea/town/battle scenes draw). The
+green-ocean bug is root-caused (uninitialized `glTexStorage2D` contents sampled during the first sea
+view's texture streaming; Adreno garbage is greenish) with the zero-fill fix staged, pending device
+verification. M4 (Bink movies) is done on the build side 2026-12-20; device playback pending (the
+movies live in the install's `Assets/Bink/`). Design and milestones: `docs/features/android_port.md`.
 
 ## Building
 
@@ -22,18 +25,22 @@ and `dpkg-deb -x` it, no root needed). SDL3 3.4.20 source is downloaded automati
     ABI=x86_64 ./android/build.sh        # the emulator ABI (KVM)
     ./android/build.sh ninja -v          # extra args go to ninja
 
-Output: `build/android/<ABI>/`. The script builds SDL3 into `android/deps/<ABI>/` (static), applies the
+Output: `build/android/<ABI>/`. The script builds SDL3 and FFmpeg (7.1.1, the Bink demuxer + decoders +
+swscale/swresample, static) into `android/deps/<ABI>/` if not there already (FFmpeg via
+`android/build_ffmpeg.sh`, which downloads the source if missing), applies the
 engine patches (`linux/tools/enginepatch.py apply` + `apply-mac`, idempotently), generates the
 case-corrected header symlinks (`build/casefix/`) if missing, and configures with the NDK toolchain
-(`-DANDROID_PLATFORM=android-24`, the GLES 3.0 floor the Rust port validated on-device).
+(`-DANDROID_PLATFORM=android-30`, the GLES 3.0 floor the Rust port validated on-device; libaaudio's
+NDK stubs start there).
 
 ## What is shared with the Linux build
 
 `linux/common.cmake` builds the engine libraries and the game for both; the Android `win_compat` is the
 Linux one minus `-mavx2 -mfma` (x86-64's), plus `PIRATES_ANDROID` next to `PIRATES_LINUX` — the game's
 non-Windows branches are Android's too (see `linux/compat/pirates_android.h`). `winshim`, `miles` (SDL3
-audio -> AAudio on Android), `bink` (FFmpeg) and `d3dx` (Wine's D3DX9 + vkd3d-shader) are the Linux
-libraries, unmodified unless Android needs a branch.
+audio -> AAudio/OpenSL on Android), `bink` (FFmpeg; its CMake skips `bink_test`, `pthread` and
+`atomic` on Android) and `d3dx` (Wine's D3DX9 + vkd3d-shader) are the Linux libraries, modified only
+where Android needs a branch.
 
 ## What is new here
 
