@@ -61,6 +61,9 @@ target_compile_options(win_compat INTERFACE
 
 set(PIRATES_PLATFORM_ID android)
 set(PIRATES_PLATFORM_LABEL Android)
+# The game is a shared library (libpirates64.so), not an executable: the APK's SDLActivity loads it and calls
+# its SDL_main (linux/winshim/main.cpp); a bare ELF cannot run SDL video on Android anyway.
+set(PIRATES_GAME_SHARED ON)
 include(${ROOT}/linux/common.cmake)
 
 # The libraries: winshim and miles are linux/'s; d3dx and bink are the Android stand-ins of android/. (The
@@ -73,7 +76,7 @@ add_subdirectory(${ROOT}/android/bink_stub ${CMAKE_BINARY_DIR}/bink)
 
 # Direct3D 9 on OpenGL ES 3.0: android/d3d9gles, mirroring macos/d3d9metal. The SM1 shader translator is
 # macos/d3d9metal's (sm1_translate.cpp), compiled here rather than copied. Its Direct3DCreate9 is resolved at
-# the executable's link (the engine's IsD3D9Create references it statically, as on macOS and Linux).
+# the game library's link (the engine's IsD3D9Create references it statically, as on macOS and Linux).
 add_library(d3d9gles STATIC
   d3d9gles/d3d9_entry.cpp d3d9gles/device.cpp d3d9gles/device_draw.cpp d3d9gles/ff_state.cpp
   d3d9gles/formats.cpp d3d9gles/gl_backend.cpp d3d9gles/log.cpp d3d9gles/pso_cache.cpp
@@ -89,9 +92,10 @@ if(PIRATES_OBJECT_ONLY)
   # an OBJECT library propagates their INTERFACE includes and definitions to it.)
   target_link_libraries(${PIRATES_GAME_TARGET} PRIVATE win_compat ${ENGINE_LIBS})
 else()
-  # Everything static but the system's own libraries: SDL3 (static, from DEPS — its Android audio backends want
-  # OpenSLES and aaudio, its GL loader wants GLESv3, its platform code wants android and log), the NDK's static
-  # libc++ needing no flags here. android-30 is the floor: libaaudio.so's stubs start there.
+  # The shared library (libpirates64.so) absorbs everything static but the system's own libraries: SDL3
+  # (static, from DEPS — its Android audio backends want OpenSLES and aaudio, its GL loader wants GLESv3, its
+  # platform code wants android and log), the NDK's static libc++ needing no flags here. android-30 is the
+  # floor: libaaudio.so's stubs start there.
   # --no-dependent-libraries: the engine's sources carry MSVC-style #pragma comment(lib, "D3DX9.lib") (a Windows
   # SDK leftover); clang embeds those in the objects' .deplibs section and lld would go looking for the library.
   target_link_options(${PIRATES_GAME_TARGET} PRIVATE -Wl,--no-dependent-libraries)

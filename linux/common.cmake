@@ -74,10 +74,14 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/build_version.h CONT
 # Studio project, which is Windows'). The includer links it.
 list(TRANSFORM GAME_SOURCES PREPEND ${ROOT}/)
 # PIRATES_OBJECT_ONLY (the Android build, until android/d3d9gles exists to link against): compile the game to
-# objects instead of an executable.
+# objects instead of an executable. PIRATES_GAME_SHARED (the Android build): a shared library instead — the
+# APK's SDLActivity loads it and calls its SDL_main (linux/winshim/main.cpp).
 if(PIRATES_OBJECT_ONLY)
   set(PIRATES_GAME_TARGET pirates_game_objects)
   add_library(${PIRATES_GAME_TARGET} OBJECT ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
+elseif(PIRATES_GAME_SHARED)
+  set(PIRATES_GAME_TARGET pirates64)
+  add_library(${PIRATES_GAME_TARGET} SHARED ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)
 else()
   set(PIRATES_GAME_TARGET pirates64)
   add_executable(${PIRATES_GAME_TARGET} ${GAME_SOURCES} ${ROOT}/src/platform/SdlHost.cpp)

@@ -317,3 +317,32 @@ int main(int argc, char** argv) {
     SDL_Quit();
     return result;
 }
+
+#ifdef PIRATES_ANDROID
+// The Android host's entry: the APK's SDLActivity (SDL3's Java class, compiled into the APK's dex) dlsym's
+// "SDL_main" from the loaded library and hands it to SDL_RunApp (SDL_android.c). SDL3 is linked statically
+// into this library, so this is the library's JNI_OnLoad too — loading it registers SDLActivity's native
+// methods before the Java side calls any of them.
+//
+// The APK bundles no game data: deploy.sh pushes an installed game's folder to the app's files directory, and
+// main() runs from there (it chdirs to PIRATES_GAME_DIR and reads Assets/ relative to the current directory).
+// The external directory is the usual target (adb push .../Android/data/<package>/files/); the internal one is
+// the fallback for devices where adb cannot write there (the APK is debuggable, so run-as can). Whichever
+// holds Assets/Pak0.FPK wins; an environment set some other way still wins over both.
+extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
+    if (getenv("PIRATES_GAME_DIR") == NULL) {
+        static const char* const kDataDirs[] = {
+            "/storage/emulated/0/Android/data/com.pirates.ultimate/files",
+            "/data/data/com.pirates.ultimate/files",
+        };
+        for (const char* dir : kDataDirs) {
+            std::string probe = std::string(dir) + "/Assets/Pak0.FPK";
+            if (access(probe.c_str(), F_OK) == 0) {
+                setenv("PIRATES_GAME_DIR", dir, 0);
+                break;
+            }
+        }
+    }
+    return main(argc, argv);
+}
+#endif

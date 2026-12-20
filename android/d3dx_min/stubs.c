@@ -5,6 +5,7 @@
 // call, so reaching one is visible in the log rather than a crash. The signatures are Wine's own — the
 // same headers the engine was compiled against — so a mismatch is a compile error.
 #include <windows.h>
+#include <stdint.h>
 #include <stdio.h>
 #include "d3dx9_private.h"
 
@@ -161,6 +162,19 @@ HRESULT WINAPI D3DXCreateVolumeTextureFromFileInMemory(struct IDirect3DDevice9 *
 
 HRESULT WINAPI D3DXGetImageInfoFromFileInMemory(LPCVOID pSrcData, UINT SrcDataSize, D3DXIMAGE_INFO *pSrcInfo) {
     StubCalled("D3DXGetImageInfoFromFileInMemory");
+    return D3DERR_INVALIDCALL;
+}
+
+// The BMP loader d3dx_helpers.c's image init calls (linux/d3dx/port/image_bmp.c in the full build). The image
+// init is only reachable from the texture/surface/volume loading from files above, all of which fail here, so
+// this fails too rather than pulling the loader into the link. The signature is d3dx_helpers.c's own.
+HRESULT d3dx_port_initialize_image_from_bmp(const void *src_data, uint32_t src_data_size,
+        struct d3dx_image *image, uint32_t flags) {
+    (void)src_data;
+    (void)src_data_size;
+    (void)image;
+    (void)flags;
+    StubCalled("d3dx_port_initialize_image_from_bmp");
     return D3DERR_INVALIDCALL;
 }
 
