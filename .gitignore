@@ -69,3 +69,7 @@ desktop.ini
 # Android harness: the debug signing key (mkapk.sh creates it) and the packaged APK
 /android/apk/debug.keystore
 /android/*/apk/
+
+# sm1asm host tool artifacts (build/ = objects + binary, out/ = the .bc files folded into sm1_bytecode.c)
+/android/tools/sm1asm/build/
+/android/tools/sm1asm/out/
