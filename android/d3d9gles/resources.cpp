@@ -126,7 +126,11 @@ Surface::Surface(DeviceLink* link, const D3DSURFACE_DESC& desc, Kind kind, bool 
         return;
     }
     if (kind == Kind::RenderTarget || kind == Kind::DepthStencil) {
-        m_gpu = MakeGpu(link, *info, desc.Width, desc.Height, 1, true, SampleCountOf(desc.MultiSampleType));
+        if (gl::OnGlThread()) {
+            m_gpu = MakeGpu(link, *info, desc.Width, desc.Height, 1, true, SampleCountOf(desc.MultiSampleType));
+        } else {
+            m_gpuDeferred = true;  // (Gpu() makes it on the render thread)
+        }
     } else if (kind == Kind::Offscreen) {
         // The CPU copy is the contents; DEFAULT-pool ones get a GPU texture when something on the GPU reads them.
         m_store.shadow = (uint8_t*)calloc(1, SurfaceBytes(*info, desc.Width, desc.Height));
@@ -165,6 +169,18 @@ gl::Texture* Surface::Gpu() {
                 m_store.dirty = true;
             }
             UploadLevel(m_link, m_gpu, *info, m_store, 0, false);
+            return m_gpu;
+        }
+        case Kind::RenderTarget:
+        case Kind::DepthStencil: {
+            if (m_gpuDeferred) {
+                m_gpuDeferred = false;
+                const FormatInfo* info = FindFormat(m_desc.Format);
+                if (info != nullptr) {
+                    m_gpu = MakeGpu(m_link, *info, m_desc.Width, m_desc.Height, 1, true,
+                                    SampleCountOf(m_desc.MultiSampleType));
+                }
+            }
             return m_gpu;
         }
         default: return m_gpu;
@@ -311,9 +327,16 @@ Texture::Texture(DeviceLink* link, UINT width, UINT height, UINT levels, DWORD u
         h = h > 1 ? h / 2 : 1;
     }
     if (pool != D3DPOOL_SYSTEMMEM) {
-        m_gpu = MakeGpu(link, *info, width, height, levels, target);
-        if (m_gpu == nullptr) {
-            return;
+        if (gl::OnGlThread()) {
+            m_gpu = MakeGpu(link, *info, width, height, levels, target);
+            if (m_gpu == nullptr) {
+                return;
+            }
+        } else {
+            // The game streams textures in on loader threads: a GL name only comes out of glGenTextures on a
+            // thread with the context current, so the GPU texture is deferred to the first Gpu() from the render
+            // thread (Direct3D's MANAGED contract: the CPU copy is the contents until the GPU needs them).
+            m_gpuDeferred = true;
         }
     }
     m_created = true;
@@ -331,7 +354,30 @@ bool Texture::Matches(REFIID riid) const {
            IsEqualGUID(riid, IID_IDirect3DResource9);
 }
 
+bool Texture::EnsureGpu() {
+    if (!m_gpuDeferred) {
+        return m_gpu != nullptr;
+    }
+    m_gpuDeferred = false;
+    if (m_levels.empty() || m_info == nullptr) {
+        return false;
+    }
+    const D3DSURFACE_DESC& first = m_levels.front().desc;
+    m_gpu = MakeGpu(m_link, *m_info, first.Width, first.Height, (UINT)m_levels.size(),
+                    (m_usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) != 0);
+    if (m_gpu != nullptr) {
+        // Everything the game wrote before the GPU texture existed goes up now (a level never unlocked stays
+        // zeroed, as GL allocates it).
+        for (LevelStore& level : m_levels) {
+            level.dirty = level.dirty || level.shadow != nullptr;
+        }
+        m_anyDirty = true;
+    }
+    return m_gpu != nullptr;
+}
+
 gl::Texture* Texture::Gpu() {
+    EnsureGpu();
     if (m_anyDirty && m_gpu != nullptr && m_keepShadow) {
         bool left = false;
         for (size_t i = 0; i < m_levels.size(); i++) {
@@ -360,7 +406,7 @@ void Texture::UpdateLevelRect(UINT level, const RECT& rect, const uint8_t* sourc
         CopyRect(*m_info, store, rect, source, sourcePitch, store.shadow);
         store.dirty = true;
         m_anyDirty = true;
-    } else if (m_gpu != nullptr && m_link->gles != nullptr) {
+    } else if (m_link->gles != nullptr && EnsureGpu()) {
         gl::TextureUpload(m_link->gles, m_gpu, level, rect.left, rect.top, rect.right - rect.left,
                            rect.bottom - rect.top, source, sourcePitch, m_info->conv);
     }

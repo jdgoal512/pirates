@@ -22,6 +22,8 @@
 #include <GLES3/gl3.h>
 #include <SDL3/SDL.h>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -75,9 +77,29 @@ bool HasError(const char* what) {
     return true;
 }
 
+// g_glThread is the device-creating (render) thread: GL object names only come out of glGen* on a thread with
+// the context current (OnGlThread), so a create elsewhere is a bug the logs below catch under a trace.
+static pid_t g_glThread = 0;
+static std::set<pid_t> s_offThreadLogged;
+
+// Under a trace: which threads touch GL texture create/upload (a create/upload on another thread has no current
+// context and its glGenTextures returns 0).
+static void LogOffThread(const char* what) {
+    if (!Trace()) {
+        return;
+    }
+    pid_t tid = gettid();
+    if (g_glThread != 0 && tid != g_glThread && s_offThreadLogged.insert(tid).second) {
+        Log("diag: %s on non-GL thread tid=%d (glthread=%d)", what, (int)tid, (int)g_glThread);
+    }
+}
+
 GLuint GenTexture() {
     GLuint tex = 0;
     glGenTextures(1, &tex);
+    if (tex == 0) {
+        Log("GenTexture FAILED: glGenTextures returned 0 on tid=%d (glthread=%d)", (int)gettid(), (int)g_glThread);
+    }
     return tex;
 }
 
@@ -241,6 +263,10 @@ GLuint LinkProgram(GLuint vertex, GLuint fragment, const char* what) {
 }
 
 }  // namespace
+
+bool OnGlThread() {
+    return g_glThread == 0 || gettid() == g_glThread;
+}
 
 namespace {
 
@@ -546,6 +572,7 @@ void DecodeBc(PixFmt format, const uint8_t* rows, unsigned pitch, unsigned width
 }  // namespace
 
 Texture* TextureCreate(Device* d, const TextureDesc& desc) {
+    LogOffThread("TextureCreate");
     if (d == nullptr || desc.width == 0 || desc.height == 0) {
         return nullptr;
     }
@@ -596,6 +623,10 @@ Texture* TextureCreate(Device* d, const TextureDesc& desc) {
                                              (GLsizei)t->width, (GLsizei)t->height);
         }
         HasError("texture create");
+        if (t->bcDecoded && Trace()) {
+            Log("BC create: %p fmt=%u %ux%u levels=%u tex=%u", (void*)t, (unsigned)desc.format, desc.width,
+                desc.height, t->levels, t->tex);
+        }
     }
     return t;
 }
@@ -673,6 +704,7 @@ void EnsureSampleShadow(Device* d, Texture* t) {
 
 void TextureUpload(Device* d, Texture* t, unsigned level, unsigned x, unsigned y, unsigned w, unsigned h,
                    const void* rows, unsigned pitch, Conv conv) {
+    LogOffThread("TextureUpload");
     if (t == nullptr || t->isDepth || rows == nullptr || level >= t->levels) {
         return;
     }
@@ -751,7 +783,21 @@ void TextureUpload(Device* d, Texture* t, unsigned level, unsigned x, unsigned y
     if (d != nullptr) {
         d->stats.textureUploads++;
     }
-    HasError("texture upload");
+    {
+        // A failed upload, once per failure mode (format, conv, store, level): world-load uploads the same
+        // format many times, so the dedup keeps the log to the distinct causes.
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR) {
+            static std::set<uint64_t> seen;
+            uint64_t key = ((uint64_t)t->format << 40) | ((uint64_t)t->storeFormat << 24) |
+                           ((uint64_t)conv << 16) | (uint64_t)level;
+            if (seen.insert(key).second) {
+                Log("texture upload FAIL: GL 0x%x fmt=%u store=0x%x conv=%u level=%u %ux%u tex=%u obj=%p",
+                    (unsigned)err, (unsigned)t->format, (unsigned)t->storeFormat, (unsigned)conv,
+                    level, w, h, t->tex, (void*)t);
+            }
+        }
+    }
 }
 
 // ---- Readback ------------------------------------------------------------------------------
@@ -785,6 +831,7 @@ bool ReadLevelAsRgba8(Device* d, Texture* t, unsigned level, std::vector<uint8_t
 }  // namespace
 
 bool TextureReadback(Device* d, Texture* t, unsigned level, void* dest, unsigned pitch) {
+    LogOffThread("TextureReadback");
     if (t == nullptr || dest == nullptr) {
         return false;
     }
@@ -2117,6 +2164,12 @@ Device* Create(void* sdlWindow, int width, int height, unsigned samples, unsigne
     d->context = context;
     d->ownsContext = true;
     SDL_GL_MakeCurrent(window, context);
+    g_glThread = gettid();
+    Log("GL thread tid=%d", (int)g_glThread);
+    GLint maxTexUnits = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxTexUnits);
+    Log("GL_RENDERER=%s GL_VERSION=%s GL_MAX_TEXTURE_IMAGE_UNITS=%d", (const char*)glGetString(GL_RENDERER),
+        (const char*)glGetString(GL_VERSION), (int)maxTexUnits);
     // The real context's caps refresh the process cache (the game may have asked DeviceName before this).
     QueryCapsInto(&g_caps);
     g_caps.queried = true;

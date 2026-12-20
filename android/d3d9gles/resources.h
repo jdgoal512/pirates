@@ -107,6 +107,7 @@ private:
     Texture* m_container = nullptr;
     UINT m_level = 0;
     bool m_gpuTried = false;
+    bool m_gpuDeferred = false;  // a target/depth surface made off the render thread: Gpu() makes it there
 };
 
 class Texture final : public Refcounted<IDirect3DTexture9>, public ResourceBase {
@@ -157,6 +158,12 @@ private:
     bool m_created = false;
     bool m_keepShadow = false;   // the CPU copy is the texture's contents for Lock (and stays after upload)
     bool m_freeable = false;     // MANAGED, directly copied: the copy is freed after upload and read back on a lock (until a lock needs one again)
+    // Made on a thread without the GL context (the game streams textures in on loader threads): the GPU texture is
+    // made by EnsureGpu at the first Gpu()/update from the render thread -- Direct3D's MANAGED contract, the CPU
+    // copy is the contents until the GPU needs them.
+    bool m_gpuDeferred = false;
+    // Makes the deferred GPU texture and marks the kept levels dirty for upload. False: nothing to make (or made).
+    bool EnsureGpu();
     gl::Texture* m_gpu = nullptr;
     std::vector<uint8_t> m_readback;
 };

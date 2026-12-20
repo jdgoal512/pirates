@@ -34,6 +34,11 @@ struct Shader;   // a translated vs_1_x / ps_1_x program, or a fixed-function va
 // Whether this machine has a GLES 3 context to work with, and its name (GL_RENDERER; "" if there is none).
 const char* DeviceName();
 
+// Whether the calling thread is the one that created the context (the render thread): GL object names only come
+// out of glGen* on a thread with the context current, so resources made on another thread (the game streams
+// textures in on loader threads) defer their GPU side to a call from this one. True before a device exists.
+bool OnGlThread();
+
 // The context for the window a Direct3D device was created on (sdlWindow is the SDL_Window* the game passes as HWND):
 // an EGL surface and a GLES 3.0 context on it, and the back buffer -- a private RGBA8 texture of width x height pixels
 // in a framebuffer object, scaled to the window's default framebuffer at Present. presentInterval is
