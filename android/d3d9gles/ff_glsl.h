@@ -93,15 +93,18 @@ uint bits(uint value, int offset, int count) {
 // a*b+c is the portable equivalent, and the dropped single-rounding is invisible in fixed-function color math.
 #define fma(a, b, c) ((a) * (b) + (c))
 
+// The case labels carry the uint suffix: ESSL 3.00 requires a case label's type to match the switch
+// expression's, and SwiftShader enforces it (Adreno tolerated bare ints, so the mismatch only surfaced on the
+// emulator: the whole vertex stage failed to compile and every fixed-function draw rendered as the clear).
 vec4 loadTexcoord(uint index) {
     switch (index) {
-        case 0: return sm1_attr2;
-        case 1: return sm1_attr3;
-        case 2: return sm1_attr4;
-        case 3: return sm1_attr5;
-        case 4: return sm1_attr6;
-        case 5: return sm1_attr7;
-        case 6: return sm1_attr8;
+        case 0u: return sm1_attr2;
+        case 1u: return sm1_attr3;
+        case 2u: return sm1_attr4;
+        case 3u: return sm1_attr5;
+        case 4u: return sm1_attr6;
+        case 5u: return sm1_attr7;
+        case 6u: return sm1_attr8;
         default: return sm1_attr9;
     }
 }
