@@ -14,7 +14,7 @@
 // ---- The window
 // A frame is the window's client area in screen coordinates: the frame around it is the window manager's.
 // A borderless window whose frame is exactly a monitor is that monitor's desktop full screen.
-#if defined(PIRATES_LINUX)
+#if defined(PIRATES_LINUX) && !defined(PIRATES_ANDROID)
 // Vulkan (DXVK's) has a loader, an instance and a graphics device (SDL's video must be initialised).
 bool SdlVulkanUsable();
 #endif

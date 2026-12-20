@@ -1,0 +1,187 @@
+// What gl_backend.cpp holds: the GL objects behind the opaque handles of gl_backend.h, in the shape of
+// macos/d3d9metal's mtl_internal.h. The differences the GLES side forces:
+// - No encoders and no shared memory: a Buffer is its CPU shadow (the single source of truth) plus a GL
+//   allocation that is (re)filled at the next draw; a Texture is uploaded in place and read back with
+//   glReadPixels. There is no frame ring, no retire list and no upload ring here.
+// - No sampler objects and no pipeline state objects: sampler state lives on the textures (a per-texture
+//   cache of the last-applied D3D parameters, re-applied per draw when it differs) and program state is
+//   bound per draw. The fixed-function uber-shader and the translated-shader program cache stand in for
+//   Metal's function specialisations and pipelines.
+// - The back buffer and every render target are stored top-first (Direct3D order); the vertex shaders'
+//   Y flip and z remap (sm1_translate's GLSL tail) put the picture there, and Present scales it back onto
+//   the window. Viewports, scissors and clears therefore take the Direct3D rectangles as they are.
+#pragma once
+
+#include <GLES3/gl3.h>
+#include <SDL3/SDL.h>
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ff_shared.h"
+#include "gl_backend.h"
+#include "log.h"
+#include "pso_cache.h"
+
+namespace d3d9gles::gl {
+
+struct Texture {
+    GLuint tex = 0;               // where the contents live: a colour texture (the resolve target of a multisampled
+                                  // one), or -- for depth -- the renderbuffer itself, multisampled when samples > 1
+    GLuint msaa = 0;              // a multisampled colour renderbuffer (samples > 1 only); `tex` resolves from it
+    PixFmt format = PixFmt::None;
+    Swizzle swizzle = Swizzle::None;
+    uint32_t width = 0, height = 0, levels = 1;
+    bool renderTarget = false;
+    uint32_t samples = 1;
+    bool isDepth = false;
+    bool hasStencil = false;
+    // What the texture actually stores, which is not always what it was created as: a BC format this context had
+    // no S3TC for became RGBA8 (decoded on upload, never readable), and D3DFMT_A8 has no ES 3.0 packing, so it
+    // stores RGBA8 with the alpha under (0, 0, 0, a) -- what Direct3D samples it as. Readback uses these.
+    GLenum storeFormat = 0;       // the GL format glReadPixels takes (the 32-bit colours read back as GL_RGBA,
+                                  // R/B swapped on the CPU back to Direct3D's BGRA order)
+    unsigned storeBytes = 0;      // bytes per texel of the stored form
+    Conv lastConv = Conv::None;   // the conversion the last upload ran (readback inverts it)
+    bool bcDecoded = false;       // a BC format stored as decoded RGBA8 (no S3TC): never readable back
+    bool dirtyShadow = false;     // an X8R8G8B8 target was drawn into or cleared since the sample shadow was filled
+    GLuint shadowTex = 0;         // the X8R8G8B8 sample shadow (alpha forced to 1); 0 until first sampled
+    bool needsResolve = false;    // the multisampled samples hold a frame `tex` does not have yet
+    // The sampler parameters this texture's GL object last got (GLES has no sampler objects: every draw re-checks
+    // and re-applies what differs from the stage state it is about to sample with). samplerAppliedTo is the object
+    // the cached parameters are on: an X8R8G8B8 target samples through its shadow, so the two differ.
+    bool samplerValid = false;
+    GLuint samplerAppliedTo = 0;
+    SamplerDesc lastSampler = {};
+};
+
+struct Buffer {
+    std::vector<uint8_t> shadow;  // the contents, the single source of truth; locks hand these out
+    GLuint gl = 0;                // 0 until the first upload
+    bool dirty = false;           // the shadow changed since the last upload
+    uint8_t lastMode = 0;         // LockMode of the last write lock: Discard orphanes the upload, the rest subdata
+    size_t length = 0;
+};
+
+// A translated vs_1_x / ps_1_x stage: self-contained (a device-less ShaderDestroy only needs this), the compiled
+// program living in the device's cache under (vsId, psId, colorMask).
+struct Shader {
+    std::string source;           // the complete GLSL ES 3.00 source (the runtime cache's value, error reports)
+    uint8_t stage = 0;            // Sm1Stage
+    uint32_t constCount = 0;      // how many cVs/cPs vectors the source declares
+    uint32_t coordMask = 0;       // a pixel shader's Sm1Result::coordMask
+    uint32_t attrMask = 0;        // a vertex shader's used input registers (bit r: layout(location = r))
+    uint32_t samplerMask = 0;     // a pixel shader's Sm1Result::samplerMask (bit n: it samples texture unit n)
+    uint64_t id = 0;
+};
+
+struct Device {
+    SDL_Window* window = nullptr;
+    SDL_GLContext context = nullptr;  // the one Create made, when it made one (ownsContext)
+    bool ownsContext = false;
+    int width = 0, height = 0;    // the back buffer's
+    unsigned samples = 1;
+    unsigned presentInterval = 0;
+
+    Texture* backBuffer = nullptr;  // owned; Resize replaces it (the handle changes)
+
+    // The framebuffer the draws, clears and copies go through: re-attached when the targets change. `fboColor` is
+    // what is attached for it (the multisampled renderbuffer of a multisampled colour target), `fboDepth` the depth
+    // renderbuffer bound with it (null when the sample counts do not match -- one log, as on Metal).
+    GLuint drawFbo = 0;
+    GLuint fboColor = 0;
+    GLuint fboDepth = 0;
+    bool fboStencil = false;     // the depth renderbuffer is attached as DEPTH_STENCIL (D24S8) rather than DEPTH
+    // A single-attachment framebuffer for reads: readbacks, resolves into `tex`, and the alpha-one shadow blits.
+    GLuint texFbo = 0;
+    // Two more single-attachment utility framebuffers: resolveFbo is the READ side (a multisampled renderbuffer,
+    // or a copy's source) and copyFbo the DRAW side (a copy's destination), so a blit never disturbs drawFbo.
+    GLuint resolveFbo = 0, copyFbo = 0;
+    GLuint resolveMsaa = 0, resolveTex = 0;   // what resolveFbo/copyFbo currently carry (re-attached on change)
+    // An empty vertex array for the utility draws (the game draws leave attribute arrays enabled on the default one).
+    GLuint emptyVao = 0;
+    // The 1x1 transparent-black texture a null stage binds (GLES sampling of an incomplete texture is undefined,
+    // so an explicit zero keeps a disabled stage from bleeding whatever was last bound to the unit).
+    GLuint dummyTex = 0;
+    // Shader ids: unique and non-zero per device (0 is the fixed-function stage's id in a program key).
+    uint64_t nextShaderId = 0;
+
+    // The fixed-function uber-shader: one program, compiled at the first FF draw, its state read from fc/kw/ccFmt.
+    GLuint ffProgram = 0;
+    bool ffTried = false;
+    GLint ffFc = -1, ffKw = -1, ffCcFmt = -1, ffTex[8] = {};
+    FFKey lastKey = {};
+    bool keyValid = false;
+
+    // The blit program (present, StretchRect, CopyTexture, and the alpha-one shadow blit through its flag).
+    GLuint blitProgram = 0;
+    bool blitTried = false;
+    GLint blitSrc = -1, blitUvRect = -1, blitAlphaOne = -1;
+
+    // Translated-shader programs, one per (vs, ps, BGRA color mask) draw state.
+    struct Program {
+        GLuint program = 0;
+        bool failed = false;      // a compile or link error: the draws that ask for it are skipped (logged once)
+        GLint cVs = -1, cPs = -1;
+        // The fixed-function half's state, present when one half of the pair is FF (a mixed draw: the FF stage's
+        // per-state values come from fc/kw/ccFmt while the translated half uses the fields below).
+        GLint fc = -1, kw = -1, ccFmt = -1;
+        GLint tex[8] = {};        // the sampler uniform locations tex0..tex7 (-1 where the stage does not declare it)
+        GLint exVsHalfPixel = -1, exVsPointSize = -1;
+        GLint exPsBumpMat = -1, exPsBumpLum = -1, exPsFogColor = -1, exPsFogParams = -1, exPsMisc = -1;
+        uint32_t vsConstCount = 0, psConstCount = 0;
+        // The attribute locations the program declares (bit n: layout(location = n)): the fixed-function vertex
+        // stage has 0-12, 14, 15; a translated stage has its used input registers. Draw binds or defaults exactly
+        // these and disables the rest.
+        uint32_t attrMask = 0;
+        Sm1VsExtra lastVsExtra = {};
+        bool vsExtraValid = false;
+        Sm1PsExtra lastPsExtra = {};
+        bool psExtraValid = false;
+        FFKey lastKey = {};         // a mixed program's fixed-function half: kw uploads on key change
+        bool keyValid = false;
+    };
+    struct ProgramKey {
+        uint64_t vs, ps;
+        uint32_t mask;
+        bool operator==(const ProgramKey& o) const { return vs == o.vs && ps == o.ps && mask == o.mask; }
+    };
+    struct ProgramKeyHash {
+        size_t operator()(const ProgramKey& k) const {
+            uint64_t w[3] = {k.vs, k.ps, k.mask};
+            return (size_t)HashWords(w, sizeof(w));
+        }
+    };
+    std::unordered_map<ProgramKey, Program, ProgramKeyHash> programs;
+
+    // DrawPrimitiveUP / DrawIndexedPrimitiveUP transient buffers: one per stream slot, subdata'd each draw.
+    struct Transient {
+        GLuint buffer = 0;
+        size_t capacity = 0;
+    };
+    Transient upStreams[kMaxStreams];
+    Transient upIndex;
+
+    bool hasS3tc = false;         // GL_EXT_texture_compression_s3tc: BC textures stay compressed, else decode to RGBA8
+    bool hasAniso = false;
+    unsigned maxAnisotropy = 1;
+    unsigned maxSamples = 1;
+    unsigned maxVertexUniformVectors = 0, maxFragmentUniformVectors = 0;
+
+    // The runtime shader-source cache (SDL_GetPrefPath + "/d3d9gles"; PIRATES_D3D9GLES_CACHE=0 turns it off).
+    std::string cacheDir;
+
+    Stats stats = {};
+    uint64_t presented = 0;
+    bool loggedNoDepth = false;   // the mismatched-sample-count draw without depth was logged
+};
+
+// gl_backend.cpp's pieces (all in the one file for now; declared here so the shape is visible):
+// - The FF uber-shader's ESSL sources (ff_glsl.h) and the blit program's, assembled with the sm1 preludes.
+// - Texture create/upload/readback with the Conv conversions and the BC decode; the alpha-one sample shadow.
+// - Buffer shadows and their lazy uploads; the UP transients; the fan expansion.
+// - Draw: program choice, uniform upload, sampler re-application, attribute binding, raster state, the draw.
+// - Present: resolve, scale to the window, swap. Clear: scissor + glClear per rect.
+
+}  // namespace d3d9gles::gl

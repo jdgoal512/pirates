@@ -630,7 +630,7 @@ void SdlSetMinimumSize(int width, int height) {
     }
 }
 
-#if defined(PIRATES_LINUX)
+#if defined(PIRATES_LINUX) && !defined(PIRATES_ANDROID)
 // Whether Vulkan has a loader, makes an instance and shows a physical device: DXVK throws out of Direct3DCreate9 when it
 // has none (and the game has no exception handling), so this asks first. Only what the loader's entry points need is
 // declared here (the Vulkan headers are not a build dependency).
@@ -686,6 +686,10 @@ HWND SdlCreateWindow(const char* title, const RECT* frame, bool bordered, bool r
 #if defined(PIRATES_MACOS)
     // SDL_WINDOW_METAL: Direct3D is d3d9metal, which makes its CAMetalLayer view on this window.
     SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_HIDDEN;
+#elif defined(PIRATES_ANDROID)
+    // SDL_WINDOW_OPENGL: Direct3D is d3d9gles, which makes an OpenGL ES 3 context on this window (gl::Create); the
+    // window stays opaque (no SDL_WINDOW_TRANSPARENT: the back buffer's alpha never reaches the screen).
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN;
 #else
     // SDL_WINDOW_VULKAN: Direct3D is DXVK, which makes its Vulkan surface on this window.
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN;

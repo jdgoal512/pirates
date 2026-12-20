@@ -1853,9 +1853,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
     ResolveConfigPath();
 #endif
-#if defined(PIRATES_LINUX)
+#if defined(PIRATES_LINUX) && !defined(PIRATES_ANDROID)
     // DXVK throws out of Direct3DCreate9 when Vulkan is missing (first the shader check in LoadConfigFile) and nothing
-    // here catches it: ask before the first call, and say so.
+    // here catches it: ask before the first call, and say so. (Android draws through d3d9gles on OpenGL ES: no Vulkan.)
     if (!SdlVulkanUsable()) {
         SdlMessageBox("Unable to initialize DirectX.\n\nThis version draws through DXVK (d3d9x64.dll), which needs a "
                       "graphics card and driver with Vulkan 1.4 support, and no Vulkan loader or graphics device was "

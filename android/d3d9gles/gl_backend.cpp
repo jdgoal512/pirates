@@ -1,0 +1,2027 @@
+// The OpenGL ES 3.0 backend of libd3d9gles: gl_backend.h's contract implemented against a state-machine API.
+//
+// The shape macos/d3d9metal's Metal side forced is kept (the same DrawCall, the same state blocks, the same
+// top-first orientation), but GL is immediate mode with no shared memory, so:
+// - Buffers are CPU shadows: locks hand the shadow out, writes mark it dirty, draws upload it (orphaning for
+//   DISCARD, glBufferSubData otherwise -- GL's in-order execution makes both safe against frames in flight).
+// - There are no pipeline state objects: a draw binds the program, the samplers and the raster state it needs.
+//   The fixed-function uber-shader and a (vs, ps, colorMask) program cache stand in for Metal's pipelines.
+// - Every render target and the back buffer is stored top-first (Direct3D order); the vertex shaders' Y flip
+//   and clip-z remap put the picture there, viewports/scissors/clears take the Direct3D rects as they are, and
+//   the blit program's UV rect carries the v swap for target copies (the default framebuffer is Y-up, so
+//   Present passes the unswapped full rect).
+// - The 32-bit colors are not GL_BGRA (not a safe GLES 3.0 upload/readback path): they store as RGBA8 with
+//   each texel's R and B swapped on the CPU on upload and readback. R5G6B5 keeps GL_RGB565.
+// - The BC (DXT) formats always decode to RGBA8 on upload: the NDK's GLES3 headers carry no compressed-upload entry
+//   points, and the Rust port validated the CPU-decode path on device. A decoded texture is never readable back.
+
+#include "gl_internal.h"
+
+#include "ff_glsl.h"
+
+#include <GLES3/gl3.h>
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+// The BC (DXT) block decoder (Public Domain; vendored at linux/d3dx/wine/d3dx9_36/bcdec.h, the build reuses that
+// copy). The game's .dds textures are DXT1/DXT5; this backend decodes them to RGBA8 on the CPU rather than leaning on
+// GL_EXT_texture_compression_s3tc (the NDK's GLES3 headers carry no compressed-upload entry points, and the Rust port
+// validated the CPU-decode path on device). The decoder writes 0xAABBGGRR little-endian, so its output bytes are
+// R, G, B, A: decoded blocks upload with no byte swap.
+#define BCDEC_IMPLEMENTATION
+#define BCDEC_STATIC
+#include "bcdec.h"
+
+// The S3TC compressed-texture and anisotropic-filtering enums (the GL_EXT_texture_compression_s3tc and
+// GL_EXT_texture_filter_anisotropic extensions; their names are in the ES 3.0 glGetStringi list, the values are
+// not in the NDK's GLES3 headers). Anisotropy is applied through the texture's GL_TEXTURE_MAX_ANISOTROPY_EXT.
+#ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
+#endif
+#ifndef GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
+#endif
+#ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#endif
+#ifndef GL_COMPRESSED_RGBA_S3TC_DXT3_EXT
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#endif
+#ifndef GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+#endif
+
+namespace d3d9gles::gl {
+
+namespace {
+
+// ---- Small helpers ------------------------------------------------------------------------------------------------
+
+bool HasError(const char* what) {
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) {
+        return false;
+    }
+    Log("%s: GL error 0x%x", what, (unsigned)err);
+    return true;
+}
+
+GLuint GenTexture() {
+    GLuint tex = 0;
+    glGenTextures(1, &tex);
+    return tex;
+}
+
+// What the texture actually stores for a PixFmt (the glReadPixels format and the bytes a texel takes). The 32-bit
+// colors store as RGBA8 (read back as GL_RGBA, R/B swapped on the CPU); R5G6B5 keeps GL_RGB565; the luma and
+// 4-bit formats expand to RGBA8; A8 has no ES 3.0 packing so it stores RGBA8 with the alpha under; V8U8 is Rg8Snorm.
+void StoreInfoFor(PixFmt format, GLenum* storeFormat, unsigned* storeBytes) {
+    switch (format) {
+        case PixFmt::Rgba8: *storeFormat = GL_RGBA; *storeBytes = 4; break;
+        case PixFmt::Bgr565: *storeFormat = GL_RGB565; *storeBytes = 2; break;
+        case PixFmt::Rgb5A1: *storeFormat = GL_RGBA; *storeBytes = 4; break;
+        case PixFmt::A8: *storeFormat = GL_RGBA; *storeBytes = 4; break;  // (0, 0, 0, a)
+        case PixFmt::R8: *storeFormat = GL_RED; *storeBytes = 1; break;
+        case PixFmt::Rg8: *storeFormat = GL_RG; *storeBytes = 2; break;
+        case PixFmt::Rg8Snorm: *storeFormat = GL_RG; *storeBytes = 2; break;
+        case PixFmt::Bc1: *storeFormat = GL_RGBA; *storeBytes = 4; break;  // decoded (no S3TC): RGBA8
+        case PixFmt::Bc2: *storeFormat = GL_RGBA; *storeBytes = 4; break;
+        case PixFmt::Bc3: *storeFormat = GL_RGBA; *storeBytes = 4; break;
+        case PixFmt::Depth24Stencil8: *storeFormat = GL_DEPTH24_STENCIL8; *storeBytes = 4; break;
+        case PixFmt::Depth16: *storeFormat = GL_DEPTH_COMPONENT16; *storeBytes = 2; break;
+        default: *storeFormat = GL_RGBA; *storeBytes = 4; break;
+    }
+}
+
+// The level's size in texels (block aligned for the BC formats, which are stored 4x4).
+void LevelSize(uint32_t width, uint32_t height, unsigned level, uint32_t* w, uint32_t* h) {
+    *w = std::max(1u, width >> level);
+    *h = std::max(1u, height >> level);
+}
+
+// ---- The context's capabilities ----------------------------------------------------------------------------------
+//
+// DeviceName, SupportsSampleCount and the caps queries can run before a device exists (the game asks
+// GetAdapterIdentifier and CheckDeviceMultiSampleType at startup), so they lazily create a hidden 1x1 window and
+// an ES 3.0 context on it, query once, and tear it down. The real device context (Create) refreshes the same
+// cache, so the values are the ones the game actually renders with. One GPU, so the cache is process-wide.
+
+struct Caps {
+    bool queried = false;
+    std::string name;
+    unsigned maxSamples = 0;
+    bool aniso = false;
+    unsigned maxAniso = 0;
+    bool s3tc = false;
+    unsigned maxVertexUniformVectors = 0, maxFragmentUniformVectors = 0;
+};
+
+Caps g_caps;
+
+void QueryCapsInto(Caps* caps) {
+    const GLubyte* renderer = glGetString(GL_RENDERER);
+    caps->name = renderer != nullptr ? reinterpret_cast<const char*>(renderer) : "";
+    GLint value = 0;
+    glGetIntegerv(GL_MAX_SAMPLES, &value);
+    caps->maxSamples = value > 0 ? (unsigned)value : 0;
+    glGetIntegerv(GL_MAX_VERTEX_UNIFORM_VECTORS, &value);
+    caps->maxVertexUniformVectors = value > 0 ? (unsigned)value : 0;
+    glGetIntegerv(GL_MAX_FRAGMENT_UNIFORM_VECTORS, &value);
+    caps->maxFragmentUniformVectors = value > 0 ? (unsigned)value : 0;
+    caps->s3tc = false;
+    caps->aniso = false;
+    GLint extCount = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &extCount);
+    for (GLint i = 0; i < extCount; i++) {
+        const GLubyte* name = glGetStringi(GL_EXTENSIONS, (unsigned)i);
+        if (name == nullptr) {
+            continue;
+        }
+        const char* s = reinterpret_cast<const char*>(name);
+        if (strcmp(s, "GL_EXT_texture_compression_s3tc") == 0) {
+            caps->s3tc = true;
+        } else if (strcmp(s, "GL_EXT_texture_filter_anisotropic") == 0) {
+            caps->aniso = true;
+        }
+    }
+    caps->maxAniso = 0;
+    if (caps->aniso) {
+        glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &value);
+        caps->maxAniso = value > 0 ? (unsigned)value : 0;
+    }
+}
+
+// Runs `fn` with a temporary ES 3.0 context current (a hidden 1x1 window), then tears it down. False if no
+// context could be made (the caller keeps its defaults).
+template <class Fn>
+bool WithTempContext(Fn fn) {
+    SDL_Window* window = SDL_CreateWindow("", 1, 1, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (window == nullptr) {
+        return false;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    if (context == nullptr) {
+        SDL_DestroyWindow(window);
+        return false;
+    }
+    SDL_GL_MakeCurrent(window, context);
+    fn();
+    SDL_GL_MakeCurrent(window, nullptr);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    return true;
+}
+
+const Caps& GlobalCaps() {
+    if (!g_caps.queried) {
+        g_caps.queried = true;  // a failed attempt is cached too (one window, not one per call)
+        WithTempContext([] { QueryCapsInto(&g_caps); });
+    }
+    return g_caps;
+}
+
+// ---- Shader and program compilation ------------------------------------------------------------------------------
+
+// Compiles one stage; on failure logs the info log once and returns 0. `stage` is GL_VERTEX_SHADER / GL_FRAGMENT_SHADER.
+GLuint CompileStage(GLenum stage, const char* source, const char* what) {
+    GLuint shader = glCreateShader(stage);
+    if (shader == 0) {
+        return 0;
+    }
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled == GL_TRUE) {
+        return shader;
+    }
+    char log[2048] = "";
+    glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+    Log("%s: compile failed: %s", what, log);
+    glDeleteShader(shader);
+    return 0;
+}
+
+// Links a program from its (already compiled) stage objects; detaches and deletes them either way. On failure logs
+// once and returns 0.
+GLuint LinkProgram(GLuint vertex, GLuint fragment, const char* what) {
+    GLuint program = glCreateProgram();
+    if (program == 0) {
+        glDeleteShader(vertex);
+        glDeleteShader(fragment);
+        return 0;
+    }
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glLinkProgram(program);
+    glDeleteShader(vertex);
+    glDeleteShader(fragment);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked == GL_TRUE) {
+        return program;
+    }
+    char log[2048] = "";
+    glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+    Log("%s: link failed: %s", what, log);
+    glDeleteProgram(program);
+    return 0;
+}
+
+}  // namespace
+
+namespace {
+
+// ---- Framebuffers ---------------------------------------------------------------------------------
+//
+// drawFbo is the framebuffer the draws, clears and copies go through; it is re-attached when the targets change.
+// The utility framebuffers (texFbo, resolveFbo, copyFbo) are single-attachment, for reads, resolves and the blit
+// program's destinations. Every render target and the back buffer is stored top-first, so a fragment's framebuffer
+// y (from the bottom) equals its picture row (from the top): viewports, scissors and clear rects take the
+// Direct3D rectangles as they are, and the vertex shaders' Y flip puts the picture there.
+
+// (Re)binds drawFbo for a draw into color/depth. A multisampled colour target draws into its renderbuffer (its
+// `tex` is the resolve target); the depth renderbuffer goes with it when the sample counts match (one log, as on
+// Metal, when they do not). The depth attachment is DEPTH_STENCIL for D24S8 and DEPTH otherwise; both slots are
+// cleared on a re-attach so a switch between them cannot leave two depth attachments (an incomplete framebuffer).
+void AttachDrawFbo(Device* d, Texture* color, Texture* depth) {
+    GLuint colorAtt = 0;
+    if (color != nullptr) {
+        colorAtt = color->msaa != 0 ? color->msaa : color->tex;
+    }
+    GLuint depthAtt = 0;
+    bool stencil = false;
+    if (depth != nullptr && depth->tex != 0) {
+        unsigned colorSamples = color != nullptr ? (color->msaa != 0 ? color->samples : 1u) : 1u;
+        if (color != nullptr && depth->samples != colorSamples) {
+            if (!d->loggedNoDepth) {
+                d->loggedNoDepth = true;
+                Log("draw into a %u-sample colour target with a %u-sample depth target: drawing without depth",
+                    colorSamples, depth->samples);
+            }
+        } else {
+            depthAtt = depth->tex;
+            stencil = depth->hasStencil;
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, d->drawFbo);
+    if (colorAtt == d->fboColor && depthAtt == d->fboDepth && stencil == d->fboStencil) {
+        return;   // the attachments are already right (drawFbo is bound either way)
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorAtt, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+    if (depthAtt != 0) {
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, depthAtt);
+    }
+    d->fboColor = colorAtt;
+    d->fboDepth = depthAtt;
+    d->fboStencil = stencil;
+}
+
+// Binds the utility FBO pair for a resolve or a copy: resolveFbo reads `msaa`, copyFbo writes `tex`. Re-attached
+// when either side changes.
+void EnsureResolveFbos(Device* d, GLuint msaa, GLuint tex) {
+    if (d->resolveMsaa != msaa || d->resolveTex != tex) {
+        glBindFramebuffer(GL_FRAMEBUFFER, d->resolveFbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaa);
+        glBindFramebuffer(GL_FRAMEBUFFER, d->copyFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        d->resolveMsaa = msaa;
+        d->resolveTex = tex;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, d->resolveFbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->copyFbo);
+}
+
+// Resolves a multisampled colour target into its texture, before anything reads, copies or presents it. GLES
+// resolves through a blit (a multisampled renderbuffer cannot be sampled); NEAREST is the resolve filter.
+void ResolveIfPending(Device* d, Texture* t) {
+    if (t == nullptr || t->msaa == 0 || !t->needsResolve) {
+        return;
+    }
+    EnsureResolveFbos(d, t->msaa, t->tex);
+    glBlitFramebuffer(0, 0, (GLsizei)t->width, (GLsizei)t->height, 0, 0, (GLsizei)t->width, (GLsizei)t->height,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    t->needsResolve = false;
+    HasError("resolve");
+}
+
+// ---- The blit program ------------------------------------------------------------------------------
+
+// Compiles the blit program once (the first copy, present or shadow fill that needs it).
+void EnsureBlitProgram(Device* d) {
+    if (d->blitTried) {
+        return;
+    }
+    d->blitTried = true;
+    GLuint vertex = CompileStage(GL_VERTEX_SHADER, kBlitVertexGlsl, "blit program");
+    GLuint fragment = CompileStage(GL_FRAGMENT_SHADER, kBlitPixelGlsl, "blit program");
+    if (vertex != 0 && fragment != 0) {
+        d->blitProgram = LinkProgram(vertex, fragment, "blit program");
+    } else {
+        if (vertex != 0) glDeleteShader(vertex);
+        if (fragment != 0) glDeleteShader(fragment);
+    }
+    if (d->blitProgram != 0) {
+        d->blitSrc = glGetUniformLocation(d->blitProgram, "uSrc");
+        d->blitUvRect = glGetUniformLocation(d->blitProgram, "uUvRect");
+        d->blitAlphaOne = glGetUniformLocation(d->blitProgram, "uAlphaOne");
+        d->stats.psoCreated++;
+        d->stats.vertexFunctions++;
+        d->stats.fragmentFunctions++;
+    }
+}
+
+// The fullscreen-triangle blit: samples `source` over the whole currently bound draw framebuffer (the caller binds
+// the framebuffer, the viewport and the scissor). `throughShadow` samples the X8R8G8B8 sample shadow (an alpha-one
+// render target); else the texture itself, resolved when multisampled. uvRect is in the blit program's convention
+// (ff_glsl.h): for a target-to-target copy the v endpoints are swapped, because the program does not flip y. The
+// source's filter is set to `linear`/point and its sampler cache invalidated (the blit's filter is not D3D state).
+void BlitFullscreen(Device* d, Texture* source, bool throughShadow, bool linear, const float uvRect[4], bool alphaOne) {
+    EnsureBlitProgram(d);
+    if (d->blitProgram == 0 || source == nullptr) {
+        return;
+    }
+    // A pending resolve rebinds the read/draw framebuffers for its blit; the draw below must land on the
+    // framebuffer the caller bound, so remember it and restore it (the caller binds GL_FRAMEBUFFER, so that
+    // is the binding to put back for both read and draw).
+    GLint fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    ResolveIfPending(d, source);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    GLuint object = throughShadow ? source->shadowTex : source->tex;
+    if (object == 0) {
+        return;
+    }
+    glUseProgram(d->blitProgram);
+    glBindVertexArray(d->emptyVao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, object);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
+    source->samplerValid = false;   // the object's filter no longer matches its cached D3D sampler state
+    glUniform1i(d->blitSrc, 0);
+    glUniform4fv(d->blitUvRect, 1, uvRect);
+    glUniform1i(d->blitAlphaOne, alphaOne ? 1 : 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    HasError("blit");
+}
+
+// ---- The back buffer ------------------------------------------------------------------------------
+
+void DestroyBackBuffer(Device* d) {
+    if (d->backBuffer != nullptr) {
+        TextureDestroy(d, d->backBuffer);
+        d->backBuffer = nullptr;
+    }
+    // The draw framebuffer's attachments referenced it: force a re-attach.
+    d->fboColor = 0;
+    d->fboDepth = 0;
+    d->fboStencil = false;
+}
+
+// The back buffer: an offscreen RGBA8 texture (scaled to the window's default framebuffer at Present), the sample
+// count the device was given. device.cpp's Surface carries the Direct3D format for its own pitch and readback;
+// the GL side is always RGBA8 (the 32-bit colours read back with their R and B swapped).
+void BuildBackBuffer(Device* d, int width, int height, unsigned samples) {
+    DestroyBackBuffer(d);
+    TextureDesc desc = {};
+    desc.format = PixFmt::Rgba8;
+    desc.swizzle = Swizzle::None;
+    desc.width = (uint32_t)width;
+    desc.height = (uint32_t)height;
+    desc.levels = 1;
+    desc.renderTarget = true;
+    desc.samples = samples;
+    d->backBuffer = TextureCreate(d, desc);
+    d->width = width;
+    d->height = height;
+    d->samples = samples;
+}
+
+}  // namespace
+
+namespace {
+
+// ---- Textures ---------------------------------------------------------------------------------
+//
+// A texture is its GL object plus what it really stores. The 32-bit colors store as RGBA8 (the CPU rows are BGRA and
+// the upload swaps each texel's R and B; readback swaps back), R5G6B5 keeps GL_RGB565, the 5-5-5 and 4-4-4 colors and
+// the luma formats expand to RGBA8 through their Conv, A8 has no ES 3.0 packing so it stores (0, 0, 0, a) as RGBA8,
+// V8U8 is RG8 signed-normalized, and the BC formats decode to RGBA8 on upload (bcDecoded, never readable back).
+// Depth is a renderbuffer (multisampled when samples > 1), never sampled and never read back.
+
+bool IsBc(PixFmt f) {
+    return f == PixFmt::Bc1 || f == PixFmt::Bc2 || f == PixFmt::Bc3;
+}
+
+// The glTexStorage2D internal format of a color texture's PixFmt (depth uses its own below).
+GLenum InternalFormatFor(PixFmt f) {
+    switch (f) {
+        case PixFmt::Bgr565: return GL_RGB565;
+        case PixFmt::R8: return GL_R8;
+        case PixFmt::Rg8:
+        case PixFmt::Rg8Snorm: return GL_RG8;
+        default: return GL_RGBA8;  // Rgba8, Rgb5A1, A8 and the decoded BC formats
+    }
+}
+
+GLenum DepthInternalFormat(PixFmt f) {
+    return f == PixFmt::Depth24Stencil8 ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT16;
+}
+
+// The 5/4-bit channel expansions GL itself uses (replicating the top bits), so a readback's re-pack is lossless.
+inline uint8_t Expand5(uint8_t v5) { return (uint8_t)((v5 << 3) | (v5 >> 2)); }
+inline uint8_t Expand4(uint8_t v4) { return (uint8_t)(v4 * 17); }
+
+// Expands the CPU rows of a 16-bit or luma Direct3D format into tightly packed RGBA8 (`conv`'s destination). The 5-5-5
+// and 4-4-4 colors keep GL's own bit replication; the luma formats put the luma under the channels sampling needs.
+// (L8, A8L8 and A4L4 are for the format enum's history -- the game's textures are 32-bit colors, the DXT formats and
+// depth -- so their byte order follows the format names rather than a device check.)
+void ExpandToRgba8(Conv conv, const uint8_t* rows, unsigned pitch, uint8_t* dst, unsigned width, unsigned height) {
+    // The CPU rows are 1 or 2 bytes a texel depending on the format (the 16-bit colors and A8L8 are two bytes, the
+    // 8-bit L8 and A4L4 one); the destination is always tightly packed RGBA8.
+    unsigned srcBytes = (conv == Conv::L8ToRgba8 || conv == Conv::A4L4ToRgba8) ? 1u : 2u;
+    for (unsigned y = 0; y < height; y++) {
+        const uint8_t* src = rows + (size_t)y * pitch;
+        uint8_t* out = dst + (size_t)y * width * 4;
+        for (unsigned x = 0; x < width; x++) {
+            switch (conv) {
+                case Conv::X1R5G5B5ToRgba8: {
+                    uint16_t v = (uint16_t)(src[0] | (src[1] << 8));
+                    out[0] = Expand5((uint8_t)((v >> 10) & 0x1f));
+                    out[1] = Expand5((uint8_t)((v >> 5) & 0x1f));
+                    out[2] = Expand5((uint8_t)(v & 0x1f));
+                    out[3] = 0xff;
+                    break;
+                }
+                case Conv::A1R5G5B5ToRgba8: {
+                    uint16_t v = (uint16_t)(src[0] | (src[1] << 8));
+                    out[0] = Expand5((uint8_t)((v >> 10) & 0x1f));
+                    out[1] = Expand5((uint8_t)((v >> 5) & 0x1f));
+                    out[2] = Expand5((uint8_t)(v & 0x1f));
+                    out[3] = (v & 0x8000) ? 0xff : 0x00;
+                    break;
+                }
+                case Conv::A4R4G4B4ToRgba8: {
+                    uint16_t v = (uint16_t)(src[0] | (src[1] << 8));
+                    out[0] = Expand4((uint8_t)((v >> 8) & 0xf));
+                    out[1] = Expand4((uint8_t)((v >> 4) & 0xf));
+                    out[2] = Expand4((uint8_t)(v & 0xf));
+                    out[3] = Expand4((uint8_t)((v >> 12) & 0xf));
+                    break;
+                }
+                case Conv::L8ToRgba8:
+                    out[0] = out[1] = out[2] = src[0];
+                    out[3] = 0xff;
+                    break;
+                case Conv::A8L8ToRgba8:
+                    out[0] = out[1] = out[2] = src[0];  // luma
+                    out[3] = src[1];                    // alpha
+                    break;
+                case Conv::A4L4ToRgba8: {
+                    uint8_t v = src[0];
+                    out[0] = out[1] = out[2] = Expand4((uint8_t)(v & 0xf));    // luma
+                    out[3] = Expand4((uint8_t)((v >> 4) & 0xf));               // alpha
+                    break;
+                }
+                default:
+                    break;  // not reached: the caller only passes the expansion conversions
+            }
+            src += srcBytes;
+            out += 4;
+        }
+    }
+}
+
+// Decodes a rectangle of BC blocks into tightly packed RGBA8. The rows are the compressed blocks (blockBytes each,
+// `pitch` bytes per block row); each 4x4 block lands at its texel position. The decoder's output is RGBA-ordered, so
+// no swap follows. A rect that is not block aligned (the Direct3D side keeps BC rects block aligned) decodes its edge
+// blocks whole and the caller uploads only the width x height it asked for.
+void DecodeBc(PixFmt format, const uint8_t* rows, unsigned pitch, unsigned width, unsigned height,
+              std::vector<uint8_t>* out, unsigned* outPitch) {
+    unsigned blockBytes = format == PixFmt::Bc1 ? 8u : 16u;
+    unsigned blocksX = (width + 3) / 4, blocksY = (height + 3) / 4;
+    unsigned pw = blocksX * 4;
+    out->resize((size_t)pw * blocksY * 4 * 4);
+    unsigned tempPitch = pw * 4;
+    for (unsigned by = 0; by < blocksY; by++) {
+        for (unsigned bx = 0; bx < blocksX; bx++) {
+            const void* block = rows + (size_t)by * pitch + (size_t)bx * blockBytes;
+            void* dst = out->data() + (size_t)(by * 4) * tempPitch + (size_t)(bx * 4) * 4;
+            switch (format) {
+                case PixFmt::Bc1: bcdec_bc1(block, dst, (int)tempPitch); break;
+                case PixFmt::Bc2: bcdec_bc2(block, dst, (int)tempPitch); break;
+                default: bcdec_bc3(block, dst, (int)tempPitch); break;
+            }
+        }
+    }
+    *outPitch = tempPitch;
+}
+
+}  // namespace
+
+Texture* TextureCreate(Device* d, const TextureDesc& desc) {
+    if (d == nullptr || desc.width == 0 || desc.height == 0) {
+        return nullptr;
+    }
+    Texture* t = new Texture();
+    t->format = desc.format;
+    t->swizzle = desc.swizzle;
+    t->width = desc.width;
+    t->height = desc.height;
+    t->levels = desc.levels != 0 ? desc.levels : 1;
+    t->renderTarget = desc.renderTarget;
+    t->samples = desc.samples != 0 ? desc.samples : 1;
+    t->isDepth = desc.format == PixFmt::Depth24Stencil8 || desc.format == PixFmt::Depth16;
+    t->hasStencil = desc.format == PixFmt::Depth24Stencil8;
+    StoreInfoFor(desc.format, &t->storeFormat, &t->storeBytes);
+    if (IsBc(desc.format)) {
+        // No S3TC upload path on this context: the formats store decoded RGBA8 and are never readable back.
+        t->bcDecoded = true;
+        t->storeFormat = GL_RGBA;
+        t->storeBytes = 4;
+    } else if (desc.format == PixFmt::A8) {
+        t->storeFormat = GL_RGBA;  // (0, 0, 0, a)
+        t->storeBytes = 4;
+    }
+    // An X8R8G8B8 target's stored alpha is whatever the draws leave there, so it samples through an alpha-one shadow
+    // that starts unfilled: mark it dirty so the first sample fills it (Draw and Clear mark it again after writing).
+    t->dirtyShadow = desc.swizzle == Swizzle::AlphaOne;
+    if (t->isDepth) {
+        glGenRenderbuffers(1, &t->tex);
+        glBindRenderbuffer(GL_RENDERBUFFER, t->tex);
+        GLenum internal = DepthInternalFormat(desc.format);
+        if (t->samples > 1) {
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, (GLsizei)t->samples, internal, (GLsizei)t->width,
+                                             (GLsizei)t->height);
+        } else {
+            glRenderbufferStorage(GL_RENDERBUFFER, internal, (GLsizei)t->width, (GLsizei)t->height);
+        }
+    } else {
+        t->tex = GenTexture();
+        glBindTexture(GL_TEXTURE_2D, t->tex);
+        glTexStorage2D(GL_TEXTURE_2D, (GLsizei)t->levels, InternalFormatFor(desc.format), (GLsizei)t->width,
+                       (GLsizei)t->height);
+        if (t->renderTarget && t->samples > 1) {
+            // A multisampled color target draws into the renderbuffer; `tex` is what everything else reads (the
+            // resolve target). The draw framebuffer attaches the renderbuffer (AttachDrawFbo).
+            glGenRenderbuffers(1, &t->msaa);
+            glBindRenderbuffer(GL_RENDERBUFFER, t->msaa);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, (GLsizei)t->samples, InternalFormatFor(desc.format),
+                                             (GLsizei)t->width, (GLsizei)t->height);
+        }
+        HasError("texture create");
+    }
+    return t;
+}
+
+void TextureDestroy(Device* d, Texture* t) {
+    if (t == nullptr) {
+        return;
+    }
+    if (t->tex != 0) {
+        if (t->isDepth) {
+            glDeleteRenderbuffers(1, &t->tex);
+        } else {
+            glDeleteTextures(1, &t->tex);
+        }
+        t->tex = 0;
+    }
+    if (t->msaa != 0) {
+        glDeleteRenderbuffers(1, &t->msaa);
+        t->msaa = 0;
+    }
+    if (t->shadowTex != 0) {
+        glDeleteTextures(1, &t->shadowTex);
+        t->shadowTex = 0;
+    }
+    if (d != nullptr) {
+        // Anything holding the destroyed objects must re-attach (a GL name could be reused by a fresh object).
+        if (d->fboColor == t->tex || (t->msaa != 0 && d->fboColor == t->msaa)) {
+            d->fboColor = 0;
+        }
+        if (d->fboDepth == t->tex) {
+            d->fboDepth = 0;
+            d->fboStencil = false;
+        }
+        if ((t->msaa != 0 && d->resolveMsaa == t->msaa) || d->resolveTex == t->tex) {
+            d->resolveMsaa = 0;
+            d->resolveTex = 0;
+        }
+        if (d->backBuffer == t) {
+            d->backBuffer = nullptr;
+        }
+    }
+    delete t;
+}
+
+namespace {
+
+// The X8R8G8B8 sample shadow: a render target whose stored alpha is whatever the draws left there must sample as
+// alpha 1 (Direct3D's X8R8G8B8), which GLES cannot swizzle, so such a target keeps a copy blitted with the alpha
+// forced to 1 and the shadow is what a shader samples. Filled on the first sample after a draw or clear.
+void EnsureSampleShadow(Device* d, Texture* t) {
+    if (t->shadowTex == 0) {
+        t->shadowTex = GenTexture();
+        glBindTexture(GL_TEXTURE_2D, t->shadowTex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, (GLsizei)t->width, (GLsizei)t->height);
+    }
+    if (!t->dirtyShadow) {
+        return;
+    }
+    t->dirtyShadow = false;
+    glBindFramebuffer(GL_FRAMEBUFFER, d->texFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->shadowTex, 0);
+    glViewport(0, 0, (GLsizei)t->width, (GLsizei)t->height);
+    glDisable(GL_SCISSOR_TEST);
+    // The shadow is an FBO-texture destination, so the blit program's v endpoints are swapped (the program does
+    // not flip y): {0, 1, 1, 0} maps the target's top row to the shadow's top row.
+    const float full[4] = {0.0f, 1.0f, 1.0f, 0.0f};
+    BlitFullscreen(d, t, false, true, full, true);  // sample the target itself, alpha forced to 1
+    // The blit disturbed the draw framebuffer's binding: the next draw re-attaches it (AttachDrawFbo binds drawFbo).
+    glBindFramebuffer(GL_FRAMEBUFFER, d->drawFbo);
+}
+
+}  // namespace
+
+// ---- Uploads --------------------------------------------------------------------------------
+
+void TextureUpload(Device* d, Texture* t, unsigned level, unsigned x, unsigned y, unsigned w, unsigned h,
+                   const void* rows, unsigned pitch, Conv conv) {
+    if (t == nullptr || t->isDepth || rows == nullptr || level >= t->levels) {
+        return;
+    }
+    unsigned lw = t->width >> level, lh = t->height >> level;
+    if (x >= lw || y >= lh || w == 0 || h == 0) {
+        return;
+    }
+    if (x + w > lw) w = lw - x;
+    if (y + h > lh) h = lh - y;
+    // `rows` are the rectangle's own rows: the caller has already positioned them at the rectangle's top left (a full
+    // level passes x = y = 0), so no source offset is added -- (x, y) is where they land in the texture.
+    const uint8_t* src = (const uint8_t*)rows;
+
+    glBindTexture(GL_TEXTURE_2D, t->tex);
+    if (t->bcDecoded) {
+        // The rows are a block-aligned rectangle of compressed blocks; decode it to tightly packed RGBA8 and upload
+        // that at the texel rectangle. The decoder's output is RGBA-ordered: no byte swap.
+        std::vector<uint8_t> decoded;
+        unsigned decodedPitch = 0;
+        DecodeBc(t->format, src, pitch, w, h, &decoded, &decodedPitch);
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, decoded.data());
+    } else if (conv == Conv::BgraAlphaOne) {
+        // X8R8G8B8: the CPU rows are BGRA; swap R and B and force the alpha byte to 1 (the X byte is not part of the
+        // format), into the RGBA8 store.
+        std::vector<uint8_t> swapped((size_t)w * 4 * h);
+        for (unsigned row = 0; row < h; row++) {
+            const uint8_t* s = src + (size_t)row * pitch;
+            uint8_t* o = swapped.data() + (size_t)row * w * 4;
+            for (unsigned i = 0; i < w; i++) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 0xff; s += 4; o += 4; }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, swapped.data());
+    } else if (conv == Conv::None && t->format == PixFmt::Rgba8) {
+        // A8R8G8B8: the CPU rows are BGRA, the store is RGBA8: swap each texel's R and B.
+        std::vector<uint8_t> swapped((size_t)w * 4 * h);
+        for (unsigned row = 0; row < h; row++) {
+            const uint8_t* s = src + (size_t)row * pitch;
+            uint8_t* o = swapped.data() + (size_t)row * w * 4;
+            for (unsigned i = 0; i < w; i++) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3]; s += 4; o += 4; }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, swapped.data());
+    } else if (conv == Conv::None && t->format == PixFmt::Bgr565) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGB,
+                        GL_UNSIGNED_SHORT_5_6_5, src);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    } else if (conv != Conv::None) {
+        // The 5-5-5 and 4-4-4 colors and the luma formats expand to the RGBA8 store through their conversion.
+        std::vector<uint8_t> expanded((size_t)w * 4 * h);
+        ExpandToRgba8(conv, src, pitch, expanded.data(), w, h);
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, expanded.data());
+    } else if (t->format == PixFmt::A8) {
+        // D3DFMT_A8 has no ES 3.0 packing: store (0, 0, 0, a) as RGBA8, what Direct3D samples it as.
+        std::vector<uint8_t> rgba((size_t)w * 4 * h);
+        for (unsigned row = 0; row < h; row++) {
+            const uint8_t* s = src + (size_t)row * pitch;
+            uint8_t* o = rgba.data() + (size_t)row * w * 4;
+            for (unsigned i = 0; i < w; i++) { o[0] = 0; o[1] = 0; o[2] = 0; o[3] = s[i]; o += 4; }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, GL_RGBA,
+                        GL_UNSIGNED_BYTE, rgba.data());
+    } else {
+        // V8U8 (RG8 signed-normalized) and the plain R/G formats upload their packed rows as-is.
+        GLenum glFormat = t->storeFormat == GL_RG ? GL_RG : t->storeFormat == GL_RED ? GL_RED : GL_RGBA;
+        GLenum glType = t->format == PixFmt::Rg8Snorm ? GL_BYTE : GL_UNSIGNED_BYTE;
+        glTexSubImage2D(GL_TEXTURE_2D, (GLsizei)level, (GLsizei)x, (GLsizei)y, (GLsizei)w, (GLsizei)h, glFormat,
+                        glType, src);
+    }
+    t->lastConv = conv;
+    if (t->swizzle == Swizzle::AlphaOne) {
+        t->dirtyShadow = true;   // the sample shadow is stale after a direct write to the target
+    }
+    if (d != nullptr) {
+        d->stats.textureUploads++;
+    }
+    HasError("texture upload");
+}
+
+// ---- Readback ------------------------------------------------------------------------------
+
+namespace {
+
+// Reads back one level as tightly packed RGBA8. Returns false when the format cannot be read back (depth, or a BC
+// texture decoded to RGBA8). A multisampled target's samples live in its renderbuffer, so they are resolved into `tex`
+// first (a targeted blit; EnsureResolveFbos re-attaches the utility pair when the target changes). Multisampled
+// targets are the device's render targets and the back buffer, always a single level.
+bool ReadLevelAsRgba8(Device* d, Texture* t, unsigned level, std::vector<uint8_t>* out, unsigned* outPitch) {
+    if (t->isDepth || t->bcDecoded) {
+        return false;
+    }
+    unsigned lw = t->width >> level, lh = t->height >> level;
+    out->assign((size_t)lw * lh * 4, 0);
+    *outPitch = lw * 4;
+    if (t->msaa != 0) {
+        EnsureResolveFbos(d, t->msaa, t->tex);
+        glBlitFramebuffer(0, 0, (GLsizei)t->width, (GLsizei)t->height, 0, 0, (GLsizei)t->width, (GLsizei)t->height,
+                          GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        t->needsResolve = false;
+        HasError("readback resolve");
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, d->texFbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->tex, level);
+    glReadPixels(0, 0, (GLsizei)lw, (GLsizei)lh, GL_RGBA, GL_UNSIGNED_BYTE, out->data());
+    return !HasError("texture readback");
+}
+
+}  // namespace
+
+bool TextureReadback(Device* d, Texture* t, unsigned level, void* dest, unsigned pitch) {
+    if (t == nullptr || dest == nullptr) {
+        return false;
+    }
+    if (t->isDepth) {
+        return false;
+    }
+    // Resolve a pending MSAA write before sampling the resolved texture.
+    if (t->msaa != 0) {
+        ResolveIfPending(d, t);
+    }
+    std::vector<uint8_t> rgba;
+    unsigned srcPitch = 0;
+    if (!ReadLevelAsRgba8(d, t, level, &rgba, &srcPitch)) {
+        return false;
+    }
+    unsigned lw = t->width >> level, lh = t->height >> level;
+    uint8_t* dst = (uint8_t*)dest;
+    if (t->format == PixFmt::Rgba8) {
+        // The 32-bit colors swap R and B back to the caller's BGRA. The 16-bit and luma formats also store RGBA8
+        // (formats.cpp promotes them), so the conversion the last upload ran says how to pack the rows back: the
+        // stored format alone does not tell X1R5G5B5 from A1R5G5B5 from A4R4G4B4 from L8.
+        switch (t->lastConv) {
+            case Conv::None:         // A8R8G8B8
+            case Conv::BgraAlphaOne: {  // X8R8G8B8: the X byte comes back as whatever the draws left in it
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint8_t* o = dst + (size_t)y * pitch;
+                    for (unsigned x = 0; x < lw; x++) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3]; s += 4; o += 4; }
+                }
+                break;
+            }
+            case Conv::X1R5G5B5ToRgba8: {  // 15 bits; the X byte is not part of the format
+                uint16_t* o = (uint16_t*)dst;
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint16_t* r = o + (size_t)y * (pitch / 2);
+                    for (unsigned x = 0; x < lw; x++) {
+                        r[x] = (uint16_t)(((s[0] >> 3) << 10) | ((s[1] >> 3) << 5) | (s[2] >> 3));
+                        s += 4;
+                    }
+                }
+                break;
+            }
+            case Conv::A1R5G5B5ToRgba8: {  // 16 bits, alpha included
+                uint16_t* o = (uint16_t*)dst;
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint16_t* r = o + (size_t)y * (pitch / 2);
+                    for (unsigned x = 0; x < lw; x++) {
+                        r[x] = (uint16_t)((s[3] ? 0x8000 : 0) | ((s[0] >> 3) << 10) | ((s[1] >> 3) << 5) | (s[2] >> 3));
+                        s += 4;
+                    }
+                }
+                break;
+            }
+            case Conv::A4R4G4B4ToRgba8: {  // 4-4-4-4: the upload expanded each nibble by * 17, so / 17 is exact
+                uint16_t* o = (uint16_t*)dst;
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint16_t* r = o + (size_t)y * (pitch / 2);
+                    for (unsigned x = 0; x < lw; x++) {
+                        r[x] = (uint16_t)(((s[3] / 17) << 12) | ((s[2] / 17) << 8) | ((s[1] / 17) << 4) | (s[0] / 17));
+                        s += 4;
+                    }
+                }
+                break;
+            }
+            case Conv::L8ToRgba8: {  // one byte: the luma under all three channels
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint8_t* o = dst + (size_t)y * pitch;
+                    for (unsigned x = 0; x < lw; x++) { o[0] = s[0]; s += 4; o += 1; }
+                }
+                break;
+            }
+            case Conv::A8L8ToRgba8: {  // two bytes: luma, alpha
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint8_t* o = dst + (size_t)y * pitch;
+                    for (unsigned x = 0; x < lw; x++) { o[0] = s[0]; o[1] = s[3]; s += 4; o += 2; }
+                }
+                break;
+            }
+            case Conv::A4L4ToRgba8: {  // one byte: (alpha << 4) | luma, nibbles re-packed
+                for (unsigned y = 0; y < lh; y++) {
+                    const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+                    uint8_t* o = dst + (size_t)y * pitch;
+                    for (unsigned x = 0; x < lw; x++) { o[0] = (uint8_t)(((s[3] / 17) << 4) | (s[0] / 17)); s += 4; o += 1; }
+                }
+                break;
+            }
+        }
+    } else if (t->format == PixFmt::Bgr565) {
+        // Re-quantize the expanded RGBA8 read back to RGB565.
+        for (unsigned y = 0; y < lh; y++) {
+            const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+            uint16_t* o = (uint16_t*)(dst + (size_t)y * pitch);
+            for (unsigned x = 0; x < lw; x++) {
+                uint8_t r = (uint8_t)(s[0] >> 3), g = (uint8_t)(s[1] >> 2), b = (uint8_t)(s[2] >> 3);
+                o[x] = (uint16_t)((r << 11) | (g << 5) | b);
+                s += 4;
+            }
+        }
+    } else if (t->format == PixFmt::A8) {
+        // The (0, 0, 0, a) store: the alpha byte is the format.
+        for (unsigned y = 0; y < lh; y++) {
+            const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+            uint8_t* o = dst + (size_t)y * pitch;
+            for (unsigned x = 0; x < lw; x++) { o[0] = s[3]; s += 4; o += 1; }
+        }
+    } else if (t->format == PixFmt::Rg8Snorm) {
+        // V8U8: the GL read normalized the signed-normalized pair to 0..255; invert to the format's signed bytes
+        // (b/127 was the upload's meaning; the round trip is approximate, which the format's own range allows).
+        for (unsigned y = 0; y < lh; y++) {
+            const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+            uint8_t* o = dst + (size_t)y * pitch;
+            for (unsigned x = 0; x < lw; x++) {
+                for (unsigned i = 0; i < 2; i++) {
+                    float snorm = (float)s[i] / 255.0f * 2.0f - 1.0f;
+                    o[i] = (uint8_t)(int8_t)std::lrint(snorm * 127.0f);
+                }
+                s += 4; o += 2;
+            }
+        }
+    } else {
+        // R8 and Rg8 (the formats nothing maps to today): the first bytes of the RGBA8 read.
+        unsigned dstBytes = t->storeBytes;
+        for (unsigned y = 0; y < lh; y++) {
+            const uint8_t* s = rgba.data() + (size_t)y * srcPitch;
+            uint8_t* o = dst + (size_t)y * pitch;
+            for (unsigned x = 0; x < lw; x++) {
+                for (unsigned i = 0; i < dstBytes; i++) o[i] = s[i];
+                s += 4; o += dstBytes;
+            }
+        }
+    }
+    return true;
+}
+
+// ---- Buffers ---------------------------------------------------------------------------------
+
+Buffer* BufferCreate(Device* d, size_t length) {
+    if (d == nullptr || length == 0) {
+        return nullptr;
+    }
+    Buffer* b = new Buffer();
+    b->length = length;
+    b->shadow.resize(length);
+    // No GL allocation yet: the first draw uploads the shadow (a fresh glBufferData for the first Discard lock,
+    // glBufferSubData into the live allocation otherwise).
+    return b;
+}
+
+void BufferDestroy(Device* d, Buffer* b) {
+    if (b == nullptr) {
+        return;
+    }
+    if (b->gl != 0) {
+        glDeleteBuffers(1, &b->gl);
+        b->gl = 0;
+    }
+    delete b;
+}
+
+// Every mode hands back the CPU shadow (the single source of truth: the game only ever writes through locks, so it is
+// current). Write modes mark the shadow dirty; the next draw uploads it (a fresh allocation for the last Discard,
+// glBufferSubData otherwise). ReadOnly needs no upload bookkeeping: nothing writes the GPU copy alone.
+void* BufferLock(Device* d, Buffer* b, size_t offset, LockMode mode) {
+    if (b == nullptr || offset > b->length) {
+        return nullptr;
+    }
+    if (mode == LockMode::ReadOnly) {
+        return b->shadow.data() + offset;
+    }
+    b->dirty = true;
+    b->lastMode = (uint8_t)mode;
+    return b->shadow.data() + offset;
+}
+
+const void* BufferData(const Buffer* b) {
+    return b != nullptr ? b->shadow.data() : nullptr;
+}
+
+// ---- Shaders ---------------------------------------------------------------------------------
+//
+// ShaderCreate translates the token stream to ESSL 3.00 and keeps the source: the GL program compiles lazily at the
+// first draw that uses the pair (device->programs), so the cost lands on the frame that needs it rather than on the
+// load. A translation error returns false with *error set; a compile error shows at the first draw that uses the
+// shader (the draw is skipped). The runtime source cache (device->cacheDir) is wired for a clean follow-up: every
+// translation runs for now.
+
+bool ShaderCreate(Device* d, const uint32_t* tokens, size_t count, Sm1Result* result, Shader** outShader,
+                  std::string* error) {
+    if (d == nullptr || outShader == nullptr) {
+        return false;
+    }
+    Sm1Options options;
+    options.dialect = Sm1Dialect::GlslEs300;
+    Sm1Result translated;
+    auto t0 = std::chrono::steady_clock::now();
+    bool ok = Sm1Translate(tokens, count, options, &translated, error);
+    auto t1 = std::chrono::steady_clock::now();
+    d->stats.shaderTranslateSeconds += std::chrono::duration<double>(t1 - t0).count();
+    if (!ok) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = translated;
+    }
+    Shader* s = new Shader();
+    s->source = std::move(translated.msl);
+    s->stage = (uint8_t)translated.stage;
+    s->constCount = translated.constCount;
+    s->coordMask = translated.coordMask;
+    s->samplerMask = translated.samplerMask;
+    // The used input registers, one bit each: a register is the layout(location = n) the generated stage declares,
+    // and the layout element that feeds it carries the same register (vertex_layout.cpp), so the draw binds by it.
+    uint32_t attrMask = 0;
+    for (const Sm1Input& input : translated.inputs) {
+        if (input.reg < 32) {
+            attrMask |= 1u << input.reg;
+        }
+    }
+    s->attrMask = attrMask;
+    s->id = ++d->nextShaderId;
+    d->stats.shadersCreated++;
+    *outShader = s;
+    return true;
+}
+
+void ShaderDestroy(Device* d, Shader* s) {
+    if (s == nullptr) {
+        return;
+    }
+    if (d != nullptr) {
+        // Drop any cached program that used this shader (the id is gone with it).
+        for (auto it = d->programs.begin(); it != d->programs.end();) {
+            if (it->first.vs == s->id || it->first.ps == s->id) {
+                if (it->second.program != 0) {
+                    glDeleteProgram(it->second.program);
+                }
+                it = d->programs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    delete s;
+}
+
+uint64_t ShaderId(const Shader* s) {
+    return s != nullptr ? s->id : 0;
+}
+
+uint32_t ShaderCoordMask(const Shader* s) {
+    return s != nullptr ? s->coordMask : 0;
+}
+
+namespace {
+
+// ---- Program choice ---------------------------------------------------------------------------------
+//
+// One fixed-function uber-shader (device->ffProgram, its state read from fc/kw/ccFmt) plus a cache of
+// (vs, ps, colorMask) programs for the translated stages and the mixed draws. A program compiles lazily at the
+// first draw that needs it; one that fails is cached with failed = true and its draws are skipped.
+
+// The vertex attribute pointer for a VtxFmt. Metal's mapping (pipelines.mm): Color is UBYTE4 normalized and the
+// shader swizzles it (.bgra, picked by ccFmt); UByte4 is raw; the N forms normalize; halves are GL_HALF_FLOAT.
+void AttributePointer(GLuint location, VtxFmt format, GLsizei stride, const void* pointer) {
+    switch (format) {
+        case VtxFmt::Float1: glVertexAttribPointer(location, 1, GL_FLOAT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Float2: glVertexAttribPointer(location, 2, GL_FLOAT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Float3: glVertexAttribPointer(location, 3, GL_FLOAT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Float4: glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Color: glVertexAttribPointer(location, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, pointer); break;
+        case VtxFmt::UByte4: glVertexAttribPointer(location, 4, GL_UNSIGNED_BYTE, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Short2: glVertexAttribPointer(location, 2, GL_SHORT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Short4: glVertexAttribPointer(location, 4, GL_SHORT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::UByte4N: glVertexAttribPointer(location, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, pointer); break;
+        case VtxFmt::Short2N: glVertexAttribPointer(location, 2, GL_SHORT, GL_TRUE, stride, pointer); break;
+        case VtxFmt::Short4N: glVertexAttribPointer(location, 4, GL_SHORT, GL_TRUE, stride, pointer); break;
+        case VtxFmt::UShort2N: glVertexAttribPointer(location, 2, GL_UNSIGNED_SHORT, GL_TRUE, stride, pointer); break;
+        case VtxFmt::UShort4N: glVertexAttribPointer(location, 4, GL_UNSIGNED_SHORT, GL_TRUE, stride, pointer); break;
+        case VtxFmt::Half2: glVertexAttribPointer(location, 2, GL_HALF_FLOAT, GL_FALSE, stride, pointer); break;
+        case VtxFmt::Half4: glVertexAttribPointer(location, 4, GL_HALF_FLOAT, GL_FALSE, stride, pointer); break;
+    }
+}
+
+bool EnsureFfProgram(Device* d) {
+    if (d->ffProgram != 0) {
+        return true;
+    }
+    if (d->ffTried) {
+        return false;
+    }
+    d->ffTried = true;
+    auto t0 = std::chrono::steady_clock::now();
+    GLuint vs = CompileStage(GL_VERTEX_SHADER, kFFVertexGlsl, "fixed-function vertex stage");
+    GLuint ps = CompileStage(GL_FRAGMENT_SHADER, kFFPixelGlsl, "fixed-function pixel stage");
+    GLuint program = 0;
+    if (vs != 0 && ps != 0) {
+        program = LinkProgram(vs, ps, "fixed-function program");
+    } else {
+        if (vs != 0) glDeleteShader(vs);
+        if (ps != 0) glDeleteShader(ps);
+    }
+    d->stats.shaderCompileSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (program == 0) {
+        return false;
+    }
+    d->ffProgram = program;
+    d->ffFc = glGetUniformLocation(program, "fc");
+    d->ffKw = glGetUniformLocation(program, "kw");
+    d->ffCcFmt = glGetUniformLocation(program, "ccFmt");
+    for (int i = 0; i < 8; i++) {
+        d->ffTex[i] = glGetUniformLocation(program, ("tex" + std::to_string(i)).c_str());
+    }
+    d->stats.psoCreated++;
+    d->stats.vertexFunctions++;
+    d->stats.fragmentFunctions++;
+    return true;
+}
+
+// The (vsId, psId, colorMask) program, compiled on first use. The translated sources are already ESSL 3.00; a
+// D3DCOLOR color element rides through Sm1VsColorSwizzle (the .bgra swizzle keyed by colorMask). The fixed-function
+// half's fc/kw/ccFmt locations are queried too (present when one half is FF; -1 otherwise).
+bool EnsureProgram(Device* d, const DrawCall& draw, uint32_t colorMask, GLuint* out) {
+    Device::ProgramKey key{draw.vsId, draw.psId, colorMask};
+    auto found = d->programs.find(key);
+    if (found != d->programs.end()) {
+        if (found->second.failed) {
+            return false;
+        }
+        *out = found->second.program;
+        return true;
+    }
+    Device::Program p = {};
+    Shader* vs = draw.vs;
+    Shader* ps = draw.ps;
+    std::string vsSrc, psSrc;
+    if (vs != nullptr) {
+        if (colorMask != 0) {
+            Sm1VsColorSwizzle(vs->source, colorMask, &vsSrc);
+        } else {
+            vsSrc = vs->source;
+        }
+        p.vsConstCount = vs->constCount;
+        p.attrMask = vs->attrMask;
+    } else {
+        vsSrc = kFFVertexGlsl;
+        p.attrMask = 0xDFFFu;  // the fixed-function vertex stage declares 0-12, 14, 15
+    }
+    if (ps != nullptr) {
+        psSrc = ps->source;
+        p.psConstCount = ps->constCount;
+    } else {
+        psSrc = kFFPixelGlsl;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    GLuint glVs = CompileStage(GL_VERTEX_SHADER, vsSrc.c_str(), "vertex stage");
+    GLuint glPs = 0, program = 0;
+    if (glVs != 0) {
+        glPs = CompileStage(GL_FRAGMENT_SHADER, psSrc.c_str(), "pixel stage");
+    }
+    if (glVs != 0 && glPs != 0) {
+        program = LinkProgram(glVs, glPs, "shader program");
+    } else {
+        if (glVs != 0) glDeleteShader(glVs);
+        if (glPs != 0) glDeleteShader(glPs);
+    }
+    d->stats.shaderCompileSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    p.failed = (program == 0);
+    if (!p.failed) {
+        p.program = program;
+        if (vs != nullptr) {
+            p.cVs = glGetUniformLocation(program, "cVs");
+            p.exVsHalfPixel = glGetUniformLocation(program, "exVs.halfPixel");
+            if (p.exVsHalfPixel < 0) {
+                p.exVsHalfPixel = glGetUniformLocation(program, "exVs");  // the struct base is its first member
+            }
+            p.exVsPointSize = glGetUniformLocation(program, "exVs.pointSize");
+        }
+        if (ps != nullptr) {
+            p.cPs = glGetUniformLocation(program, "cPs");
+            p.exPsBumpMat = glGetUniformLocation(program, "exPs.bumpMat");
+            if (p.exPsBumpMat < 0) {
+                p.exPsBumpMat = glGetUniformLocation(program, "exPs");
+            }
+            p.exPsBumpLum = glGetUniformLocation(program, "exPs.bumpLum");
+            p.exPsFogColor = glGetUniformLocation(program, "exPs.fogColor");
+            p.exPsFogParams = glGetUniformLocation(program, "exPs.fogParams");
+            p.exPsMisc = glGetUniformLocation(program, "exPs.misc");
+        }
+        p.fc = glGetUniformLocation(program, "fc");
+        p.kw = glGetUniformLocation(program, "kw");
+        p.ccFmt = glGetUniformLocation(program, "ccFmt");
+        for (int i = 0; i < 8; i++) {
+            p.tex[i] = glGetUniformLocation(program, ("tex" + std::to_string(i)).c_str());
+        }
+        d->stats.psoCreated++;
+        d->stats.vertexFunctions++;
+        d->stats.fragmentFunctions++;
+        if (vs != nullptr || ps != nullptr) {
+            d->stats.pixelVariants++;
+        }
+    }
+    d->programs.emplace(key, p);
+    *out = p.program;
+    return !p.failed;
+}
+
+// ---- Sampler state ---------------------------------------------------------------------------------
+//
+// GLES has no sampler objects: the state lives on the texture's GL object, re-applied per draw when it differs
+// from the cached last application (per object, so an X8R8G8B8 target's shadow and its target cache separately).
+
+bool SamplerEquals(const SamplerDesc& a, const SamplerDesc& b) {
+    return a.minFilter == b.minFilter && a.magFilter == b.magFilter && a.mipFilter == b.mipFilter &&
+           a.addressU == b.addressU && a.addressV == b.addressV && a.maxAnisotropy == b.maxAnisotropy &&
+           a.maxMipLevel == b.maxMipLevel && a.borderColor == b.borderColor;
+}
+
+GLenum AddressMode(uint8_t address) {
+    switch (address) {
+        case 2: return GL_MIRRORED_REPEAT;   // D3DTADDRESS_MIRROR
+        case 3: return GL_CLAMP_TO_EDGE;     // D3DTADDRESS_CLAMP
+        case 4: return GL_CLAMP_TO_EDGE;     // D3DTADDRESS_BORDER: ES has no border color, clamp instead
+        case 5: return GL_MIRRORED_REPEAT;   // D3DTADDRESS_MIRRORONCE: ES 3.0 has no mirror-clamp
+        default: return GL_REPEAT;           // D3DTADDRESS_WRAP
+    }
+}
+
+void ApplySamplerState(Device* d, Texture* t, const SamplerDesc& s) {
+    if (t == nullptr) {
+        return;
+    }
+    GLuint object = (t->swizzle == Swizzle::AlphaOne && t->shadowTex != 0) ? t->shadowTex : t->tex;
+    if (object == 0) {
+        return;
+    }
+    if (t->samplerValid && t->samplerAppliedTo == object && SamplerEquals(t->lastSampler, s)) {
+        return;
+    }
+    t->samplerValid = true;
+    t->samplerAppliedTo = object;
+    t->lastSampler = s;
+    glBindTexture(GL_TEXTURE_2D, object);
+    bool aniso = d->hasAniso && (s.minFilter == 3 || s.magFilter == 3);  // D3DTEXF_ANISOTROPY
+    bool linearMag = s.magFilter >= 2 || aniso;
+    bool linearMin = s.minFilter >= 2 || aniso;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linearMag ? GL_LINEAR : GL_NEAREST);
+    GLenum minBase = linearMin ? GL_LINEAR : GL_NEAREST;
+    GLenum minFilter;
+    switch (s.mipFilter) {
+        case 1: minFilter = linearMin ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST; break;
+        case 2: minFilter = linearMin ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR; break;
+        default: minFilter = minBase; break;  // 0: not mipmapped
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, AddressMode(s.addressU));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, AddressMode(s.addressV));
+    if (aniso) {
+        unsigned maxAniso = std::min<unsigned>(std::max<unsigned>(s.maxAnisotropy, 1), d->maxAnisotropy);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, (GLint)maxAniso);
+    }
+    // D3DSAMP_MAXMIPLEVEL is the most detailed level that may be sampled (a minimum LOD): GL_TEXTURE_MIN_LOD, as
+    // the Metal backend's lodMinClamp. Only meaningful with mips (a non-mip filter ignores LOD).
+    float minLod = (s.mipFilter != 0 && s.maxMipLevel != 0) ? (float)s.maxMipLevel : 0.0f;
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, minLod);
+}
+
+// ---- Buffer and transient uploads ------------------------------------------------------------------
+
+void UploadBuffer(Buffer* b) {
+    if (b == nullptr || !b->dirty) {
+        return;
+    }
+    if (b->gl == 0 || b->lastMode == (uint8_t)LockMode::Discard) {
+        if (b->gl == 0) {
+            glGenBuffers(1, &b->gl);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, b->gl);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)b->shadow.size(), b->shadow.data(), GL_DYNAMIC_DRAW);
+    } else {
+        glBindBuffer(GL_ARRAY_BUFFER, b->gl);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)b->shadow.size(), b->shadow.data());
+    }
+    b->dirty = false;
+}
+
+// A transient buffer (a UP stream or the fan expansion): grown to `size` and filled with `data`.
+GLuint UploadTransient(Device::Transient* tr, const void* data, size_t size) {
+    if (tr->buffer == 0 || tr->capacity < size) {
+        if (tr->buffer != 0) {
+            glDeleteBuffers(1, &tr->buffer);
+        }
+        glGenBuffers(1, &tr->buffer);
+        glBindBuffer(GL_ARRAY_BUFFER, tr->buffer);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)size, data, GL_DYNAMIC_DRAW);
+        tr->capacity = size;
+    } else {
+        glBindBuffer(GL_ARRAY_BUFFER, tr->buffer);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)size, data);
+    }
+    return tr->buffer;
+}
+
+}  // namespace
+
+// ---- Drawing --------------------------------------------------------------------------------------
+
+void Draw(Device* d, const DrawCall& draw) {
+    if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
+        return;
+    }
+    // The color mask and the D3DCOLOR swizzle come from the layout's color elements.
+    uint32_t colorMask = 0;
+    int ccFmt = 0;
+    for (unsigned i = 0; i < draw.layout.count; i++) {
+        const VertexElement& e = draw.layout.elements[i];
+        if (e.format == VtxFmt::Color) {
+            colorMask |= 1u << e.attr;
+            if (e.attr == AttrColor0) ccFmt |= 1;
+            if (e.attr == AttrColor1) ccFmt |= 2;
+        }
+    }
+    // Sampler prep first: the sample shadow and any pending resolve disturb the FBO and VAO bindings, so they run
+    // before the draw framebuffer is attached.
+    for (unsigned i = 0; i < kFFStages; i++) {
+        Texture* t = draw.textures[i];
+        if (t == nullptr) {
+            continue;
+        }
+        if (t->swizzle == Swizzle::AlphaOne) {
+            EnsureSampleShadow(d, t);
+        }
+        if (t->msaa != 0 && t->needsResolve) {
+            ResolveIfPending(d, t);
+        }
+    }
+    AttachDrawFbo(d, draw.color, draw.depth);
+    // Scissor: inside the target and not empty (the game never enables it; this is the safety net). An empty rect
+    // skips the draw. Rects are Direct3D's as they are (framebuffer y from the bottom is the row from the top).
+    if (draw.scissorEnable) {
+        int x1 = std::max(0, std::min((int)draw.color->width, draw.scissor[0]));
+        int y1 = std::max(0, std::min((int)draw.color->height, draw.scissor[1]));
+        int x2 = std::max(x1, std::min((int)draw.color->width, draw.scissor[2]));
+        int y2 = std::max(y1, std::min((int)draw.color->height, draw.scissor[3]));
+        if (x2 == x1 || y2 == y1) {
+            return;
+        }
+        glScissor(x1, y1, x2 - x1, y2 - y1);
+        glEnable(GL_SCISSOR_TEST);
+    } else {
+        glDisable(GL_SCISSOR_TEST);
+    }
+    glViewport((int)draw.viewport[0], (int)draw.viewport[1], (int)draw.viewport[2], (int)draw.viewport[3]);
+    glDepthRangef(std::min(1.0f, std::max(0.0f, draw.viewport[4])), std::min(1.0f, std::max(0.0f, draw.viewport[5])));
+    // Vertex streams: UP data goes to a per-slot transient; buffer streams upload their shadow.
+    GLuint streamGl[kMaxStreams] = {};
+    for (unsigned s = 0; s < kMaxStreams; s++) {
+        const StreamBinding& stream = draw.streams[s];
+        if (stream.data != nullptr) {
+            streamGl[s] = UploadTransient(&d->upStreams[s], stream.data, stream.dataSize);
+        } else if (stream.buffer != nullptr) {
+            UploadBuffer(stream.buffer);
+            streamGl[s] = stream.buffer->gl;
+        }
+    }
+    // Indices.
+    bool fan = (draw.primitive == PrimTriangleFan);
+    GLenum indexType = draw.index32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+    GLuint indexGl = 0;
+    GLsizeiptr indexOffset = 0;
+    std::vector<uint32_t> fanIndices;
+    uint32_t drawCount = draw.vertexCount;
+    if (fan) {
+        if (draw.vertexCount < 3) {
+            return;  // a fan of fewer than three vertices draws nothing
+        }
+        drawCount = (draw.vertexCount - 2) * 3;
+        fanIndices.resize(drawCount);
+        // The index source, read on the CPU (a buffer's shadow or the UP data), at indexStart + i.
+        const uint8_t* indexSource = nullptr;
+        unsigned elemSize = draw.index32 ? 4u : 2u;
+        if (draw.indexData != nullptr) {
+            indexSource = (const uint8_t*)draw.indexData;
+        } else if (draw.indexBuffer != nullptr) {
+            indexSource = draw.indexBuffer->shadow.data();
+        }
+        uint32_t base = draw.indexed ? 0 : draw.vertexStart;  // a non-indexed fan's indices are absolute
+        auto fetch = [&](unsigned i) -> uint32_t {
+            if (!draw.indexed || indexSource == nullptr) {
+                return base + i;
+            }
+            const uint8_t* p = indexSource + (size_t)(draw.indexStart + i) * elemSize;
+            return draw.index32 ? *(const uint32_t*)p : *(const uint16_t*)p;
+        };
+        uint32_t center = fetch(0);
+        for (unsigned i = 0; i + 2 < draw.vertexCount; i++) {
+            fanIndices[3 * i + 0] = center;
+            fanIndices[3 * i + 1] = fetch(i + 1);
+            fanIndices[3 * i + 2] = fetch(i + 2);
+        }
+        indexGl = UploadTransient(&d->upIndex, fanIndices.data(), drawCount * sizeof(uint32_t));
+        indexType = GL_UNSIGNED_INT;
+        indexOffset = 0;
+    } else if (draw.indexed) {
+        if (draw.indexData != nullptr) {
+            indexGl = UploadTransient(&d->upIndex, draw.indexData, draw.indexDataSize);
+            indexOffset = (GLsizeiptr)draw.indexStart * (draw.index32 ? 4u : 2u);
+        } else if (draw.indexBuffer != nullptr) {
+            UploadBuffer(draw.indexBuffer);
+            indexGl = draw.indexBuffer->gl;
+            indexOffset = (GLsizeiptr)draw.indexStart * (draw.index32 ? 4u : 2u);
+        }
+    }
+    // The program, then its uniforms.
+    GLuint program = 0;
+    Device::Program* prog = nullptr;
+    bool isFf = (draw.vs == nullptr && draw.ps == nullptr);
+    GLint locFc = -1, locKw = -1, locCcFmt = -1, locCVs = -1, locCPs = -1;
+    GLint texLoc[8] = {};
+    if (isFf) {
+        if (!EnsureFfProgram(d)) {
+            d->stats.drawsSkippedNoPso++;
+            return;
+        }
+        program = d->ffProgram;
+        locFc = d->ffFc;
+        locKw = d->ffKw;
+        locCcFmt = d->ffCcFmt;
+        memcpy(texLoc, d->ffTex, sizeof(texLoc));
+    } else {
+        if (!EnsureProgram(d, draw, colorMask, &program)) {
+            d->stats.drawsSkippedNoPso++;
+            return;
+        }
+        prog = &d->programs[Device::ProgramKey{draw.vsId, draw.psId, colorMask}];
+        locFc = prog->fc;
+        locKw = prog->kw;
+        locCcFmt = prog->ccFmt;
+        locCVs = prog->cVs;
+        locCPs = prog->cPs;
+        memcpy(texLoc, prog->tex, sizeof(texLoc));
+    }
+    glUseProgram(program);
+    // The fixed-function constants and key (the whole FFConstants block every draw; the key words on change).
+    if (locFc >= 0) {
+        glUniform4fv(locFc, 141, (const float*)&draw.constants);
+    }
+    bool& keyValid = isFf ? d->keyValid : prog->keyValid;
+    FFKey& lastKey = isFf ? d->lastKey : prog->lastKey;
+    if (locKw >= 0 && (!keyValid || memcmp(&lastKey, &draw.key, sizeof(FFKey)) != 0)) {
+        glUniform1uiv(locKw, 27, (const GLuint*)&draw.key);
+        lastKey = draw.key;
+        keyValid = true;
+    }
+    if (locCcFmt >= 0) {
+        glUniform1i(locCcFmt, ccFmt);
+    }
+    // The translated stages' constants and per-draw blocks, on change.
+    if (prog != nullptr && draw.vs != nullptr && locCVs >= 0 && draw.vsConstants != nullptr) {
+        glUniform4fv(locCVs, (GLsizei)std::min<uint32_t>(prog->vsConstCount, 256), draw.vsConstants);
+    }
+    if (prog != nullptr && draw.ps != nullptr && locCPs >= 0 && draw.psConstants != nullptr) {
+        glUniform4fv(locCPs, (GLsizei)std::min<uint32_t>(prog->psConstCount, 8), draw.psConstants);
+    }
+    if (prog != nullptr && draw.vs != nullptr &&
+        (!prog->vsExtraValid || memcmp(&prog->lastVsExtra, &draw.vsExtra, sizeof(Sm1VsExtra)) != 0)) {
+        if (prog->exVsHalfPixel >= 0) {
+            glUniform2fv(prog->exVsHalfPixel, 1, draw.vsExtra.halfPixel);
+        }
+        if (prog->exVsPointSize >= 0) {
+            glUniform1f(prog->exVsPointSize, draw.vsExtra.pointSize);
+        }
+        prog->lastVsExtra = draw.vsExtra;
+        prog->vsExtraValid = true;
+    }
+    if (prog != nullptr && draw.ps != nullptr &&
+        (!prog->psExtraValid || memcmp(&prog->lastPsExtra, &draw.psExtra, sizeof(Sm1PsExtra)) != 0)) {
+        if (prog->exPsBumpMat >= 0) {
+            glUniform4fv(prog->exPsBumpMat, 8, &draw.psExtra.bumpMat[0][0]);
+        }
+        if (prog->exPsBumpLum >= 0) {
+            glUniform2fv(prog->exPsBumpLum, 8, &draw.psExtra.bumpLum[0][0]);
+        }
+        if (prog->exPsFogColor >= 0) {
+            glUniform4fv(prog->exPsFogColor, 1, draw.psExtra.fogColor);
+        }
+        if (prog->exPsFogParams >= 0) {
+            glUniform4fv(prog->exPsFogParams, 1, draw.psExtra.fogParams);
+        }
+        if (prog->exPsMisc >= 0) {
+            glUniform4uiv(prog->exPsMisc, 1, &draw.psExtra.misc[0]);
+        }
+        prog->lastPsExtra = draw.psExtra;
+        prog->psExtraValid = true;
+    }
+    // Sampler binds: each stage's texture (its shadow for an X8R8G8B8 target, the dummy for the draw target or a
+    // null stage) on unit n, its sampler state applied. A location the program does not declare (-1) is skipped.
+    for (unsigned i = 0; i < kFFStages; i++) {
+        if (texLoc[i] < 0) {
+            continue;
+        }
+        glActiveTexture(GL_TEXTURE0 + i);
+        Texture* t = draw.textures[i];
+        GLuint object = d->dummyTex;
+        if (t != nullptr && t != draw.color) {
+            object = (t->swizzle == Swizzle::AlphaOne && t->shadowTex != 0) ? t->shadowTex : t->tex;
+            if (object != 0) {
+                ApplySamplerState(d, t, draw.samplers[i]);
+            }
+        }
+        glBindTexture(GL_TEXTURE_2D, object);
+        glUniform1i(texLoc[i], (int)i);
+    }
+    // Attribute binding on the default VAO (the game's draws leave arrays enabled there). A location the program
+    // declares but the layout lacks is defaulted to (0, 0, 0, 1); one the program lacks is disabled.
+    uint32_t attrMask = isFf ? 0xDFFFu : (prog != nullptr ? prog->attrMask : 0);
+    int32_t baseBake = 0;
+    if (draw.indexed && draw.baseVertex != 0) {
+        if (draw.baseVertex < 0) {
+            static bool loggedNegative = false;
+            if (!loggedNegative) {
+                loggedNegative = true;
+                Log("draw with a negative baseVertex (%d): treated as 0", draw.baseVertex);
+            }
+        } else {
+            baseBake = draw.baseVertex;
+        }
+    }
+    glBindVertexArray(0);
+    for (unsigned loc = 0; loc < AttrCount; loc++) {
+        bool declared = ((attrMask >> loc) & 1u) != 0;
+        const VertexElement* element = nullptr;
+        for (unsigned i = 0; i < draw.layout.count; i++) {
+            if (draw.layout.elements[i].attr == loc) {
+                element = &draw.layout.elements[i];
+                break;
+            }
+        }
+        if (declared && element != nullptr && element->stream < kMaxStreams && streamGl[element->stream] != 0) {
+            uint32_t stride = draw.layout.strides[element->stream];
+            uint32_t offset = draw.streams[element->stream].offset + (uint32_t)(baseBake * (int32_t)stride) +
+                              element->offset;
+            glBindBuffer(GL_ARRAY_BUFFER, streamGl[element->stream]);
+            AttributePointer(loc, element->format, (GLsizei)stride, (const void*)(uintptr_t)offset);
+            glEnableVertexAttribArray(loc);
+        } else if (declared) {
+            glDisableVertexAttribArray(loc);
+            glVertexAttrib4f(loc, 0.0f, 0.0f, 0.0f, 1.0f);
+        } else {
+            glDisableVertexAttribArray(loc);
+        }
+    }
+    // Raster state.
+    glFrontFace(GL_CW);  // the Y flip mirrors the picture in GL window space (the Rust oracle's mapping)
+    if (draw.cull == 2) {        // D3DCULL_CW
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+    } else if (draw.cull == 3) {  // D3DCULL_CCW
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_FRONT);
+    } else {
+        glDisable(GL_CULL_FACE);
+    }
+    if (draw.wireframe) {
+        static bool loggedWireframe = false;
+        if (!loggedWireframe) {
+            loggedWireframe = true;
+            Log("wireframe requested: GL ES has no polygon mode; drawing filled");
+        }
+    }
+    auto blendFactor = [](uint8_t f) -> GLenum {
+        switch (f) {
+            case 1: return GL_ZERO;
+            case 2: return GL_ONE;
+            case 3: return GL_SRC_COLOR;
+            case 4: return GL_ONE_MINUS_SRC_COLOR;
+            case 5: return GL_SRC_ALPHA;
+            case 6: return GL_ONE_MINUS_SRC_ALPHA;
+            case 7: return GL_DST_ALPHA;
+            case 8: return GL_ONE_MINUS_DST_ALPHA;
+            case 9: return GL_DST_COLOR;
+            case 10: return GL_ONE_MINUS_DST_COLOR;
+            case 11: return GL_SRC_ALPHA_SATURATE;
+            default: return GL_ONE;
+        }
+    };
+    auto blendEq = [](uint8_t op) -> GLenum {
+        switch (op) {
+            case 2: return GL_FUNC_SUBTRACT;
+            case 3: return GL_FUNC_REVERSE_SUBTRACT;
+            case 4: return GL_MIN;
+            case 5: return GL_MAX;
+            default: return GL_FUNC_ADD;
+        }
+    };
+    if (draw.blend.enable) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(blendFactor(draw.blend.srcColor), blendFactor(draw.blend.dstColor),
+                            blendFactor(draw.blend.srcAlpha), blendFactor(draw.blend.dstAlpha));
+        glBlendEquationSeparate(blendEq(draw.blend.opColor), blendEq(draw.blend.opAlpha));
+        uint32_t f = draw.blend.factor;
+        glBlendColor(((f >> 16) & 0xff) / 255.0f, ((f >> 8) & 0xff) / 255.0f, (f & 0xff) / 255.0f,
+                     ((f >> 24) & 0xff) / 255.0f);
+    } else {
+        glDisable(GL_BLEND);
+    }
+    // The color write mask; the back buffer never takes an alpha (Present forces it to 1).
+    uint32_t wm = draw.blend.writeMask;
+    bool backBuffer = (draw.color == d->backBuffer);
+    glColorMask((wm & 0x1) != 0, (wm & 0x2) != 0, (wm & 0x4) != 0, backBuffer ? GL_FALSE : (wm & 0x8) != 0);
+    auto compare = [](uint8_t f) -> GLenum {
+        unsigned c = f < 1 ? 1 : (f > 8 ? 8 : f);
+        return (GLenum)(GL_NEVER + (c - 1));
+    };
+    auto stencilOp = [](uint8_t op) -> GLenum {
+        switch (op) {
+            case 2: return GL_ZERO;
+            case 3: return GL_REPLACE;
+            case 4: return GL_INCR;       // INCRSAT: GL_INCR saturates on ES (the Rust oracle's mapping)
+            case 5: return GL_DECR;       // DECRSAT
+            case 6: return GL_INVERT;
+            case 7: return GL_INCR_WRAP;  // D3D's wrapping increment
+            case 8: return GL_DECR_WRAP;
+            default: return GL_KEEP;
+        }
+    };
+    const DepthStencilState& ds = draw.depthStencil;
+    if (ds.stencilEnable) {
+        glEnable(GL_STENCIL_TEST);
+        if (ds.twoSided) {
+            glStencilFuncSeparate(GL_FRONT, compare(ds.stencilFunc), draw.stencilRef, ds.stencilMask);
+            glStencilOpSeparate(GL_FRONT, stencilOp(ds.stencilFail), stencilOp(ds.stencilZFail),
+                                stencilOp(ds.stencilPass));
+            glStencilFuncSeparate(GL_BACK, compare(ds.ccwFunc), draw.stencilRef, ds.stencilMask);
+            glStencilOpSeparate(GL_BACK, stencilOp(ds.ccwFail), stencilOp(ds.ccwZFail), stencilOp(ds.ccwPass));
+        } else {
+            glStencilFunc(compare(ds.stencilFunc), draw.stencilRef, ds.stencilMask);
+            glStencilOp(stencilOp(ds.stencilFail), stencilOp(ds.stencilZFail), stencilOp(ds.stencilPass));
+        }
+        glStencilMask(ds.stencilMask);
+    } else {
+        glDisable(GL_STENCIL_TEST);
+    }
+    if (ds.depthEnable) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(compare(ds.depthFunc));
+    } else {
+        glDisable(GL_DEPTH_TEST);
+    }
+    glDepthMask(ds.depthWrite != 0);
+    float biasScale = (draw.depth != nullptr && draw.depth->format == PixFmt::Depth16) ? 65535.0f : 16777215.0f;
+    glPolygonOffset(draw.depthBias * biasScale, draw.slopeScaleDepthBias);
+    // The draw.
+    GLenum mode;
+    switch (draw.primitive) {
+        case PrimPointList: mode = GL_POINTS; break;
+        case PrimLineList: mode = GL_LINES; break;
+        case PrimLineStrip: mode = GL_LINE_STRIP; break;
+        case PrimTriangleStrip: mode = GL_TRIANGLE_STRIP; break;
+        default: mode = GL_TRIANGLES; break;  // triangle list, and the fan (expanded above)
+    }
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexGl);
+    if (fan || draw.indexed) {
+        glDrawElements(mode, (GLsizei)drawCount, indexType, (const void*)indexOffset);
+    } else {
+        glDrawArrays(mode, (GLint)draw.vertexStart, (GLsizei)draw.vertexCount);
+    }
+    d->stats.draws++;
+    d->stats.passes++;
+    // Post marks: a multisampled target owes a resolve; an X8R8G8B8 target's sample shadow is stale.
+    if (draw.color->msaa != 0) {
+        draw.color->needsResolve = true;
+    }
+    if (draw.color->swizzle == Swizzle::AlphaOne) {
+        draw.color->dirtyShadow = true;
+    }
+}
+
+void Clear(Device* d, Texture* color, Texture* depth, unsigned flags, uint32_t colorArgb, float z, unsigned stencil,
+           const int32_t* rects, unsigned rectCount) {
+    if (d == nullptr) {
+        return;
+    }
+    AttachDrawFbo(d, color, depth);
+    glClearColor(((colorArgb >> 16) & 0xff) / 255.0f, ((colorArgb >> 8) & 0xff) / 255.0f, (colorArgb & 0xff) / 255.0f,
+                 ((colorArgb >> 24) & 0xff) / 255.0f);
+    glClearDepthf(z);
+    glClearStencil((int)stencil);
+    GLenum bits = 0;
+    if ((flags & kClearTarget) != 0 && color != nullptr) {
+        bits |= GL_COLOR_BUFFER_BIT;
+    }
+    if ((flags & kClearZ) != 0 && depth != nullptr) {
+        bits |= GL_DEPTH_BUFFER_BIT;
+    }
+    if ((flags & kClearStencil) != 0 && depth != nullptr && depth->hasStencil) {
+        bits |= GL_STENCIL_BUFFER_BIT;
+    }
+    if (bits == 0) {
+        return;
+    }
+    if (rects == nullptr || rectCount == 0) {
+        glDisable(GL_SCISSOR_TEST);
+        glClear(bits);
+    } else {
+        glEnable(GL_SCISSOR_TEST);
+        for (unsigned i = 0; i < rectCount; i++) {
+            int32_t l = std::max(0, rects[4 * i]);
+            int32_t t = std::max(0, rects[4 * i + 1]);
+            int32_t r = rects[4 * i + 2];
+            int32_t b = rects[4 * i + 3];
+            if (color != nullptr) {
+                r = std::min(r, (int32_t)color->width);
+                b = std::min(b, (int32_t)color->height);
+            }
+            if (r <= l || b <= t) {
+                continue;
+            }
+            glScissor(l, t, r - l, b - t);
+            glClear(bits);
+            d->stats.clearQuads++;
+        }
+        glDisable(GL_SCISSOR_TEST);
+    }
+    if (color != nullptr) {
+        if (color->msaa != 0) {
+            color->needsResolve = true;
+        }
+        if (color->swizzle == Swizzle::AlphaOne) {
+            color->dirtyShadow = true;
+        }
+    }
+}
+
+// ---- Texel-rectangle copies -------------------------------------------------------------------------
+
+bool StretchRect(Device* d, Texture* source, const int32_t* sourceRect, Texture* destination,
+                 const int32_t* destinationRect, bool linear) {
+    if (d == nullptr || source == nullptr || destination == nullptr || source == destination || source->isDepth ||
+        destination->isDepth) {
+        return false;
+    }
+    int32_t s[4] = {0, 0, (int32_t)source->width, (int32_t)source->height};
+    int32_t t[4] = {0, 0, (int32_t)destination->width, (int32_t)destination->height};
+    if (sourceRect != nullptr) {
+        memcpy(s, sourceRect, sizeof(s));
+    }
+    if (destinationRect != nullptr) {
+        memcpy(t, destinationRect, sizeof(t));
+    }
+    if (s[2] <= s[0] || s[3] <= s[1] || t[2] <= t[0] || t[3] <= t[1] || s[0] < 0 || s[1] < 0 ||
+        s[2] > (int32_t)source->width || s[3] > (int32_t)source->height) {
+        return false;
+    }
+    ResolveIfPending(d, source);
+    ResolveIfPending(d, destination);
+    bool sameSize = (s[2] - s[0]) == (t[2] - t[0]) && (s[3] - s[1]) == (t[3] - t[1]);
+    bool inside = t[0] >= 0 && t[1] >= 0 && t[2] <= (int32_t)destination->width && t[3] <= (int32_t)destination->height;
+    if (source->format == destination->format && sameSize && inside && destination->msaa == 0) {
+        // A blit: source and destination as the read/draw framebuffers (the utility pair, re-attached and then
+        // invalidated so a later resolve re-attaches it).
+        GLuint srcTex = source->tex, dstTex = destination->tex;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, d->resolveFbo);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTex, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->copyFbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dstTex, 0);
+        glBlitFramebuffer(s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        d->resolveMsaa = 0;
+        d->resolveTex = 0;
+        HasError("stretch blit");
+        return true;
+    }
+    if (!destination->renderTarget) {
+        return false;
+    }
+    // The quad path: the destination rect as the viewport, the scissor clamped inside it (empty returns true), and
+    // the source rectangle sampled through the blit program (its v endpoints swapped for a texture destination).
+    AttachDrawFbo(d, destination, nullptr);
+    glViewport(t[0], t[1], t[2] - t[0], t[3] - t[1]);
+    int x1 = std::max(0, t[0]), y1 = std::max(0, t[1]);
+    int x2 = std::min((int32_t)destination->width, t[2]), y2 = std::min((int32_t)destination->height, t[3]);
+    if (x2 <= x1 || y2 <= y1) {
+        return true;
+    }
+    glScissor(x1, y1, x2 - x1, y2 - y1);
+    glEnable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    if (source->swizzle == Swizzle::AlphaOne) {
+        EnsureSampleShadow(d, source);
+    }
+    float uv[4] = {(float)s[0] / source->width, (float)s[3] / source->height, (float)s[2] / source->width,
+                   (float)s[1] / source->height};
+    bool throughShadow = (source->swizzle == Swizzle::AlphaOne && source->shadowTex != 0);
+    BlitFullscreen(d, source, throughShadow, linear, uv, false);
+    glDisable(GL_SCISSOR_TEST);
+    if (destination->msaa != 0) {
+        destination->needsResolve = true;
+    }
+    if (destination->swizzle == Swizzle::AlphaOne) {
+        destination->dirtyShadow = true;
+    }
+    return true;
+}
+
+bool CopyTexture(Device* d, Texture* source, unsigned sourceLevel, Texture* destination, unsigned destinationLevel) {
+    if (d == nullptr || source == nullptr || destination == nullptr || source->format != destination->format) {
+        return false;
+    }
+    if (destination->msaa != 0) {
+        // No blit into samples: the whole level through StretchRect's quad path.
+        return sourceLevel == 0 && destinationLevel == 0 && source->width == destination->width &&
+               source->height == destination->height && StretchRect(d, source, nullptr, destination, nullptr, false);
+    }
+    ResolveIfPending(d, source);
+    ResolveIfPending(d, destination);
+    GLuint w = std::max(1u, source->width >> sourceLevel), h = std::max(1u, source->height >> sourceLevel);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, d->resolveFbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source->tex, sourceLevel);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d->copyFbo);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destination->tex, destinationLevel);
+    glBlitFramebuffer(0, 0, (GLsizei)w, (GLsizei)h, 0, 0, (GLsizei)w, (GLsizei)h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    d->resolveMsaa = 0;
+    d->resolveTex = 0;
+    HasError("copy texture");
+    return true;
+}
+
+// ---- Present and readback ----------------------------------------------------------------------------
+
+void Present(Device* d) {
+    if (d == nullptr) {
+        return;
+    }
+    Texture* back = d->backBuffer;
+    if (back != nullptr) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        int pixelWidth = 0, pixelHeight = 0;
+        SDL_GetWindowSizeInPixels(d->window, &pixelWidth, &pixelHeight);
+        if (pixelWidth <= 0 || pixelHeight <= 0) {
+            pixelWidth = d->width;
+            pixelHeight = d->height;
+        }
+        glViewport(0, 0, pixelWidth, pixelHeight);
+        glDisable(GL_SCISSOR_TEST);
+        const float full[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        BlitFullscreen(d, back, false, true, full, true);  // the default framebuffer is Y-up: unswapped, alpha one
+    }
+    SDL_GL_SwapWindow(d->window);
+    d->presented++;
+}
+
+Texture* BackBuffer(Device* d) {
+    return d != nullptr ? d->backBuffer : nullptr;
+}
+
+bool ReadBackBuffer(Device* d, void* destination, size_t pitch) {
+    if (d == nullptr || d->backBuffer == nullptr) {
+        return false;
+    }
+    return TextureReadback(d, d->backBuffer, 0, destination, (unsigned)pitch);
+}
+
+uint64_t FramesPresented(const Device* d) {
+    return d != nullptr ? d->presented : 0;
+}
+
+// ---- Lifecycle ------------------------------------------------------------------------------------
+
+const char* DeviceName() {
+    return GlobalCaps().name.c_str();
+}
+
+bool SupportsSampleCount(unsigned samples) {
+    if (samples <= 1) {
+        return true;
+    }
+    return GlobalCaps().maxSamples >= samples;
+}
+
+unsigned EffectiveSamples(unsigned requested) {
+    const char* env = std::getenv("PIRATES_D3D9GLES_MSAA");
+    if (env != nullptr) {
+        int forced = std::atoi(env);
+        if (forced > 0) {
+            requested = (unsigned)forced;
+        }
+    }
+    if (requested <= 1) {
+        return 1;
+    }
+    const Caps& caps = GlobalCaps();
+    static const unsigned counts[3] = {8, 4, 2};
+    for (unsigned c : counts) {
+        if (c <= requested && c <= caps.maxSamples) {
+            return c;
+        }
+    }
+    return 1;
+}
+
+Device* Create(void* sdlWindow, int width, int height, unsigned samples, unsigned presentInterval, char* error,
+               size_t errorSize) {
+    SDL_Window* window = (SDL_Window*)sdlWindow;
+    if (window == nullptr || width <= 0 || height <= 0) {
+        if (error != nullptr && errorSize > 0) {
+            snprintf(error, errorSize, "no window or a non-positive size");
+        }
+        return nullptr;
+    }
+    Device* d = new Device();
+    d->window = window;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    if (context == nullptr) {
+        if (error != nullptr && errorSize > 0) {
+            snprintf(error, errorSize, "SDL_GL_CreateContext: %s", SDL_GetError());
+        }
+        delete d;
+        return nullptr;
+    }
+    d->context = context;
+    d->ownsContext = true;
+    SDL_GL_MakeCurrent(window, context);
+    // The real context's caps refresh the process cache (the game may have asked DeviceName before this).
+    QueryCapsInto(&g_caps);
+    g_caps.queried = true;
+    d->hasS3tc = g_caps.s3tc;
+    d->hasAniso = g_caps.aniso;
+    d->maxAnisotropy = g_caps.maxAniso;
+    d->maxSamples = g_caps.maxSamples;
+    d->maxVertexUniformVectors = g_caps.maxVertexUniformVectors;
+    d->maxFragmentUniformVectors = g_caps.maxFragmentUniformVectors;
+    if (d->maxFragmentUniformVectors > 0 && d->maxFragmentUniformVectors < 224) {
+        Log("the context has only %u fragment uniform vectors; the fixed-function pixel stage wants about 148",
+            d->maxFragmentUniformVectors);
+    }
+    glGenFramebuffers(1, &d->drawFbo);
+    glGenFramebuffers(1, &d->texFbo);
+    glGenFramebuffers(1, &d->resolveFbo);
+    glGenFramebuffers(1, &d->copyFbo);
+    glGenVertexArrays(1, &d->emptyVao);
+    // The 1x1 transparent-black dummy a null stage binds (sampling an incomplete texture is undefined).
+    d->dummyTex = GenTexture();
+    glBindTexture(GL_TEXTURE_2D, d->dummyTex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
+    const uint8_t zero[4] = {0, 0, 0, 0};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, zero);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    BuildBackBuffer(d, width, height, samples);
+    if (d->backBuffer == nullptr) {
+        if (error != nullptr && errorSize > 0) {
+            snprintf(error, errorSize, "the back buffer could not be created");
+        }
+        Destroy(d);
+        return nullptr;
+    }
+    d->presentInterval = presentInterval;
+    SDL_GL_SetSwapInterval(presentInterval == 0x80000000u ? 0 : 1);
+    const char* cache = std::getenv("PIRATES_D3D9GLES_CACHE");
+    if (cache == nullptr || strcmp(cache, "0") != 0) {
+        char* path = SDL_GetPrefPath(nullptr, "pirates");
+        if (path != nullptr) {
+            d->cacheDir = std::string(path) + "d3d9gles";
+            SDL_free(path);
+        }
+    }
+    return d;
+}
+
+void Destroy(Device* d) {
+    if (d == nullptr) {
+        return;
+    }
+    DestroyBackBuffer(d);
+    if (d->ffProgram != 0) {
+        glDeleteProgram(d->ffProgram);
+    }
+    if (d->blitProgram != 0) {
+        glDeleteProgram(d->blitProgram);
+    }
+    for (auto& kv : d->programs) {
+        if (kv.second.program != 0) {
+            glDeleteProgram(kv.second.program);
+        }
+    }
+    for (auto& tr : d->upStreams) {
+        if (tr.buffer != 0) {
+            glDeleteBuffers(1, &tr.buffer);
+        }
+    }
+    if (d->upIndex.buffer != 0) {
+        glDeleteBuffers(1, &d->upIndex.buffer);
+    }
+    if (d->dummyTex != 0) {
+        glDeleteTextures(1, &d->dummyTex);
+    }
+    if (d->emptyVao != 0) {
+        glDeleteVertexArrays(1, &d->emptyVao);
+    }
+    if (d->drawFbo != 0) glDeleteFramebuffers(1, &d->drawFbo);
+    if (d->texFbo != 0) glDeleteFramebuffers(1, &d->texFbo);
+    if (d->resolveFbo != 0) glDeleteFramebuffers(1, &d->resolveFbo);
+    if (d->copyFbo != 0) glDeleteFramebuffers(1, &d->copyFbo);
+    if (d->ownsContext && d->context != nullptr) {
+        SDL_GL_MakeCurrent(d->window, nullptr);
+        SDL_GL_DestroyContext(d->context);
+        d->context = nullptr;
+    }
+    delete d;
+}
+
+bool Resize(Device* d, int width, int height, unsigned samples, unsigned presentInterval) {
+    if (d == nullptr || width <= 0 || height <= 0) {
+        return false;
+    }
+    BuildBackBuffer(d, width, height, samples);
+    if (d->backBuffer == nullptr) {
+        return false;
+    }
+    d->presentInterval = presentInterval;
+    SDL_GL_SetSwapInterval(presentInterval == 0x80000000u ? 0 : 1);
+    return true;
+}
+
+Stats GetStats(const Device* d) {
+    Stats s = {};
+    if (d == nullptr) {
+        return s;
+    }
+    s = d->stats;
+    s.pipelineCount = (d->ffProgram != 0 ? 1 : 0) + (d->blitProgram != 0 ? 1 : 0);
+    for (const auto& kv : d->programs) {
+        if (kv.second.program != 0) {
+            s.pipelineCount++;
+        }
+    }
+    return s;
+}
+
+}  // namespace d3d9gles::gl
