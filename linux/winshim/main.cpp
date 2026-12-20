@@ -26,7 +26,7 @@ extern std::string g_gameFolder;
 extern DWORD g_mainThreadId;  // game/GameGlobals.cpp: the thread the game's main loop runs on
 void SetCommandLine(int argc, char** argv);
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show);
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
 void CpuCheckAnchor();  // cpucheck.cpp
 #endif
 
@@ -244,7 +244,7 @@ static bool EnterGameFolder() {
 #endif
 
 int main(int argc, char** argv) {
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
     CpuCheckAnchor();
 #endif
     static const int s_crashSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT

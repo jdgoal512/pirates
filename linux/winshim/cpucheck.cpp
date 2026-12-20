@@ -2,7 +2,10 @@
 // (linux/CMakeLists.txt), static initialisers included, so a CPU without them dies with SIGILL before main and before
 // the crash handler. This file is compiled without them (winshim/CMakeLists.txt) and its constructor, priority 101,
 // runs before the game's and the engine's (which have none). Keep it free of anything that could use them.
-#if defined(__linux__) && defined(__x86_64__)
+// Android is out: its build keeps the SSE2 baseline (android/CMakeLists.txt), so nothing there needs AVX2, and the
+// warning below could not run there anyway — a constructor runs during dlopen, before the JavaVM is attached, and
+// SDL_ShowSimpleMessageBox segfaults on the null one (emulator x86_64, tombstone 2026-12-20).
+#if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
 #include <stdio.h>
 #include <stdlib.h>
 
