@@ -1,6 +1,7 @@
 # Android port (design)
 
-Status: design agreed 2026-12-19; implementation starting. This is the fourth platform after Windows
+Status: design agreed 2026-12-19; the d3d9gles backend is written and the executable links for arm64-v8a
+and x86_64 (2026-12-20); on-device validation next. This is the fourth platform after Windows
 (x64, DXVK), Linux (x86-64, native DXVK -> Vulkan) and macOS (arm64, `libd3d9metal`). The tree it builds
 is the `ultimate` branch: upstream Pirates64 + the Director's Cut mod (`PIRATES_DC`, `src/dc/`,
 Config.ini `[DirectorsCut]` switches).
@@ -89,6 +90,19 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    and resource stubs with the unimplemented-call census (the macOS pattern), `Clear` + present, then
    the 2D fixed-function menu path (XYZRHW, `DrawPrimitiveUP`, texture formats, VB/IB with DISCARD
    renames). Exit: the main menu and intro movies render.
+   The backend is WRITTEN 2026-12-20 (`android/d3d9gles/`, ~2000-line `gl_backend.cpp` plus the device,
+   resources, FF state, formats, PSO cache and vertex layout; the SM1 translator is compiled from
+   `macos/d3d9metal/`), the SDL window carries the ES context (`SDL_WINDOW_OPENGL`, context owned by
+   SDL), and the executable links for both ABIs: everything static but the system libraries (SDL3 static
+   from `android/deps/`, GLESv3, OpenSLES, aaudio, android, log; android-30 is the floor — libaaudio's
+   NDK stubs start there), `-Wl,--no-dependent-libraries` for the engine's MSVC-style
+   `#pragma comment(lib, "D3DX9.lib")`. The link needed two Android stand-ins of linux/ libraries:
+   `android/d3dx_min` (Wine's math.c + d3dx_helpers.c + port layer + GUIDs, plus 20 stubs for the shader/
+   effect/texture-from-file D3DX calls — all runtime-dead: every game shader is NSB binary, no caller sets
+   the load-direct-to-renderer hint, no effect libraries load) and `android/bink_stub` (every call fails
+   cleanly; the game carries on without movies). What remains is on-device validation: the picture's
+   orientation, cull and alpha, via an APK on the phone (a bare ELF cannot run SDL video — SDL3 Android
+   wants an Activity).
 3. **d3d9gles M2-M3 (scenes + shaders)**: 3D fixed function (lights, fog, texgen, combiners, alpha
    test, blend, depth/stencil) and the SM1 translator's GLSL ES 3.0 dialect (sm1_translate gains the
    dialect; validated on the host with glslang against the game's own `Assets/Shaders/FX` byte code,
@@ -100,7 +114,9 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    terrain ones through `g++ -E -P` as the engine does, plus the `.fx` inline asm blocks; the `.fx` HLSL
    entries need vkd3d-shader and stay device-side). What remains of this milestone is the device itself
    and on-device numeric agreement.
-4. **Audio + movies**: miles on SDL3/AAudio, bink on FFmpeg-for-Android (or converted movies).
+4. **Audio + movies**: miles is the real `linux/miles` (pure C/C++ — dr_wav, dr_mp3, hrtf — no SSE
+   intrinsics), on SDL3's Android audio (OpenSLES + AAudio, both linked). Bink stays `android/bink_stub`
+   until FFmpeg gets an Android build (or the movies are converted).
 5. **Packaging + data**: APK (NativeActivity, aapt2 + zipalign + apksigner), game data bundle or
    hashed download; DC assets (`Pak9.FPK` et al) included.
 6. **Play-through + performance**: a full game on a phone; the Rust port's on-device notes are the
@@ -113,5 +129,9 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
 - Gradle vs raw build-tools packaging (raw is proven by the Rust port and scriptable here; Gradle buys
   Play Store signing/split machinery later).
 - Whether `d3dx` (Wine's D3DX9) is needed at all on Android or the engine's shader path can be trimmed
-  (the macOS build still uses vkd3d-shader, so presumably yes).
+  — ANSWERED 2026-12-20: only its math and format helpers are reached (five matrix functions from the
+  game's camera, the SCM code's matrix work), so `android/d3dx_min` links Wine's `math.c` +
+  `d3dx_helpers.c` + the port layer and stubs the 20 shader/effect/texture-from-file calls, all of them
+  runtime-dead (every game shader is NSB binary). The full Wine d3dx (bison/flex parsers + a
+  vkd3d-shader Android build) stays a follow-up only if a path ever needs it.
 - FFmpeg-for-Android: prebuilt binaries vs build script (linux/bink links static FFmpeg libs).
