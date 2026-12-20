@@ -15,6 +15,9 @@
 #if defined(PIRATES_MACOS)
 #include <crt_externs.h>
 #endif
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #include <string>
 #include <vector>
@@ -1567,10 +1570,16 @@ BOOL WINAPI SetEnvironmentVariableA(LPCSTR name, LPCSTR value) {
 }
 
 void WINAPI OutputDebugStringA(LPCSTR text) {
+#ifdef __ANDROID__
+    // An APK's stderr goes nowhere; logcat is where a device's log is. The remark and debug printers are rare
+    // callers, so this is low volume; tag it so it can be pulled out of the log.
+    __android_log_print(ANDROID_LOG_INFO, "pirates64", "%s", text);
+#else
     static const bool s_show = getenv("PIRATES64_DEBUG") != NULL;
     if (s_show) {
         fputs(text, stderr);
     }
+#endif
 }
 
 INT WINAPI MulDiv(INT a, INT b, INT c) {

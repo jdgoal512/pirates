@@ -8,7 +8,12 @@
 #include <execinfo.h>
 #endif
 #include <signal.h>
+#include <string.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/log.h>  // the crash handler logs the faulting registers to logcat
+#include <ucontext.h>     // ... and reads them out of the signal context
+#endif
 
 #include <string>
 
@@ -18,6 +23,7 @@
 #include "winshim.h"
 
 extern std::string g_gameFolder;
+extern DWORD g_mainThreadId;  // game/GameGlobals.cpp: the thread the game's main loop runs on
 void SetCommandLine(int argc, char** argv);
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show);
 #if defined(__linux__) && defined(__x86_64__)
@@ -35,8 +41,25 @@ void NoteFrameForHangWatchdog(void*) {
 void NoteBusyForHangWatchdog(int) {
 }
 
-static void CrashSignal(int signal) {
-    static const char message[] = "\npirates64 crashed. Build " PIRATES_BUILD_ID ". Stack:\n";
+static void CrashSignal(int signal, siginfo_t* info, void* ucontext) {
+#ifdef __ANDROID__
+    // The backtrace alone does not say which pointer was bad, and a tombstone is not readable from adb here. Dump
+    // the faulting address and the registers to logcat first: that is what tells a corrupted `this` from a bad
+    // mapping. si_code/si_addr live in siginfo_t on every architecture; the register walk below is aarch64's, whose
+    // sigcontext carries the hardware fault address and x0-x30, sp and pc (x86_64's mcontext has no such fields).
+    __android_log_print(ANDROID_LOG_ERROR, "pirates64-crash", "signal %d si_code %d si_addr %p",
+                        signal, info->si_code, info->si_addr);
+#ifdef __aarch64__
+    ucontext_t* context = (ucontext_t*)ucontext;
+    struct sigcontext* frame = &context->uc_mcontext;
+    __android_log_print(ANDROID_LOG_ERROR, "pirates64-crash", "fault %p pc %p sp %p",
+                        (void*)frame->fault_address, (void*)frame->pc, (void*)frame->sp);
+    for (int i = 0; i < 31; i++) {
+        __android_log_print(ANDROID_LOG_ERROR, "pirates64-crash", "x%-2d %016llx", i, (unsigned long long)frame->regs[i]);
+    }
+#endif
+#endif
+    static const char message[] = "\npirates64 crashed. Build " PIRATES_BUILD_ID ".\n";
     ssize_t ignored = write(STDERR_FILENO, message, sizeof(message) - 1);
     (void)ignored;
 #ifndef __ANDROID__
@@ -230,8 +253,15 @@ int main(int argc, char** argv) {
                                          , SIGTRAP
 #endif
     };
+    // sigaction with SA_SIGINFO, not signal(): the handler needs the siginfo and the register context. (On Android
+    // signal()-installed handlers never ran; libsigchain reverted to SIG_DFL before reaching them.)
+    struct sigaction crashAction;
+    memset(&crashAction, 0, sizeof(crashAction));
+    crashAction.sa_sigaction = CrashSignal;
+    crashAction.sa_flags = SA_SIGINFO;
+    sigemptyset(&crashAction.sa_mask);
     for (int signal : s_crashSignals) {
-        ::signal(signal, CrashSignal);
+        sigaction(signal, &crashAction, NULL);
     }
 
     // A relative /script= is the launch folder's, not the game folder's (entered below): make it absolute first.
@@ -324,23 +354,30 @@ int main(int argc, char** argv) {
 // into this library, so this is the library's JNI_OnLoad too — loading it registers SDLActivity's native
 // methods before the Java side calls any of them.
 //
-// The APK bundles no game data: deploy.sh pushes an installed game's folder to the app's files directory, and
-// main() runs from there (it chdirs to PIRATES_GAME_DIR and reads Assets/ relative to the current directory).
-// The external directory is the usual target (adb push .../Android/data/<package>/files/); the internal one is
-// the fallback for devices where adb cannot write there (the APK is debuggable, so run-as can). Whichever
-// holds Assets/Pak0.FPK wins; an environment set some other way still wins over both.
+// The APK bundles no game data: android/apk/deploy.sh pushes an installed game's folder into the app's
+// internal files directory — /data/data/<package>/files, which is what SDL_GetAndroidInternalStoragePath()
+// returns (SDL's C wrapper over Context.getFilesDir()). On Android SDL resolves every relative path against
+// that directory (SDL_SYS_GetPathInfo's Android branch, which the shim's GetFileAttributesA and SDL_IOFromFile
+// go through), while the shim's fopen resolves them against the current directory; the game folder has to be
+// that same directory for the two schemes to agree, and main() enters it as PIRATES_GAME_DIR. Without data
+// there, main() runs on and WinMain's own check says so. HOME is unset in an app process, so the saved games
+// go to PIRATES64_DOCUMENTS (misc.cpp's SHGetSpecialFolderPathA) — set to the game folder below — rather than
+// a "."-relative guess.
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
+    // The game's main thread is this one: SDL calls SDL_main on it, and WinMain and the whole game loop run here.
+    // g_mainThreadId's static initializer (game/GameGlobals.cpp) ran when this library was loaded, which on Android
+    // is the host's loading thread, not this one — so the SceneModel guards that compare GetCurrentThreadId() with
+    // g_mainThreadId would never match, and a model still loading in the background (m_pRoot not built yet) would be
+    // walked and crash on its NULL root. Re-establish it here, on the thread that actually runs the game.
+    g_mainThreadId = GetCurrentThreadId();
     if (getenv("PIRATES_GAME_DIR") == NULL) {
-        static const char* const kDataDirs[] = {
-            "/storage/emulated/0/Android/data/com.pirates.ultimate/files",
-            "/data/data/com.pirates.ultimate/files",
-        };
-        for (const char* dir : kDataDirs) {
-            std::string probe = std::string(dir) + "/Assets/Pak0.FPK";
-            if (access(probe.c_str(), F_OK) == 0) {
-                setenv("PIRATES_GAME_DIR", dir, 0);
-                break;
-            }
+        const char* internal = SDL_GetAndroidInternalStoragePath();
+        std::string dir = internal != NULL ? internal : "/data/data/com.pirates.ultimate";
+        if (access((dir + "/Assets/Pak0.FPK").c_str(), F_OK) == 0) {
+            setenv("PIRATES_GAME_DIR", dir.c_str(), 0);
+            // Documents = the game folder itself, so saved games land in <folder>/My Games (misc.cpp). HOME and
+            // XDG_DATA_HOME are unset in an app process, so without this the fallback would be a "."-relative guess.
+            setenv("PIRATES64_DOCUMENTS", dir.c_str(), 0);
         }
     }
     return main(argc, argv);
