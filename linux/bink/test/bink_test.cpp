@@ -350,8 +350,10 @@ static void TestRealTime(const std::string& name) {
            queuedSeconds);
     Check(queuedSeconds == 0.0, "the voice ran dry in the stall");
     // The sound is back at the first poll. The picture is not: it catches up a frame a poll, as it does in the
-    // game (no frame is skipped), which for 2 s of a 30 frames a second movie takes about 3 s.
-    sync = PlayRealTime(bink, 4.0, 0.1);
+    // game (no frame is skipped), which for 2 s of a 30 frames a second movie takes 3-4.5 s: the polls run at
+    // whatever the machine's 20 ms delay plus the decode add up to (about 44 a second on a slow host), so the
+    // net catch-up is only the difference to 30. Once caught up, BinkWait paces again and picture follows clock.
+    sync = PlayRealTime(bink, 6.0, 0.1);
     BinkTestSoundClock(bink, &soundSeconds, &queuedSeconds, &clockSeconds);
     const double pictureAfter = (bink->FrameNum - 1) / fps;
     printf("  4 s later: clock %.3f s, picture %.3f s, sound %.3f s (worst %.0f ms from the clock since the "
