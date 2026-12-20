@@ -1,7 +1,9 @@
 # Android port (design)
 
-Status: design agreed 2026-12-19; the d3d9gles backend is written and the executable links for arm64-v8a
-and x86_64 (2026-12-20); on-device validation next. This is the fourth platform after Windows
+Status: design agreed 2026-12-19; the d3d9gles backend is written, links for arm64-v8a and x86_64
+(2026-12-20), and the game now RUNS on a phone — the main menu renders and audio plays (2026-12-20,
+arm64-v8a on a Samsung SM-P613 / Android 14). Intro movies wait on Bink (M4); on-device validation of the
+3D scenes and the SM1 shader path is next. This is the fourth platform after Windows
 (x64, DXVK), Linux (x86-64, native DXVK -> Vulkan) and macOS (arm64, `libd3d9metal`). The tree it builds
 is the `ultimate` branch: upstream Pirates64 + the Director's Cut mod (`PIRATES_DC`, `src/dc/`,
 Config.ini `[DirectorsCut]` switches).
@@ -100,9 +102,11 @@ texgen reflection vector, COLORVERTEX, alpha test, SELECTARG1/2 + MODULATE + ADD
    `android/d3dx_min` (Wine's math.c + d3dx_helpers.c + port layer + GUIDs, plus 20 stubs for the shader/
    effect/texture-from-file D3DX calls — all runtime-dead: every game shader is NSB binary, no caller sets
    the load-direct-to-renderer hint, no effect libraries load) and `android/bink_stub` (every call fails
-   cleanly; the game carries on without movies). What remains is on-device validation: the picture's
-   orientation, cull and alpha, via an APK on the phone (a bare ELF cannot run SDL video — SDL3 Android
-   wants an Activity).
+   cleanly; the game carries on without movies). The APK harness (android/apk/) got it running on the phone
+   (2026-12-20): the menu renders and audio plays, after fixing a start-up crash (g_mainThreadId's static
+   initializer ran on the loader thread, so the SceneModel loading guards never matched and ResetParticles
+   walked a half-built model) and the FF uber-shader's ESSL 3.00 compile errors. Intro movies wait on Bink
+   (M4); the 3D scenes and the SM1 shader path are M2-M3.
 3. **d3d9gles M2-M3 (scenes + shaders)**: 3D fixed function (lights, fog, texgen, combiners, alpha
    test, blend, depth/stencil) and the SM1 translator's GLSL ES 3.0 dialect (sm1_translate gains the
    dialect; validated on the host with glslang against the game's own `Assets/Shaders/FX` byte code,
