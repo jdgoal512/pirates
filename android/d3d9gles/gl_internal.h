@@ -92,6 +92,19 @@ struct Device {
     unsigned long long drawsThisFrame = 0;
     int64_t statsLastMs = 0;
     int64_t statsInPresentNs = 0;
+    // The structural counters (the lag triage, second round): what the frame's draws make the driver and GPU do
+    // beyond the draws themselves. A tile-based GPU (Adreno, Mali) pays a flush per render-target re-attachment, so
+    // fboSwitches matters more than the draw count; the uploads and program switches say what the frame churns.
+    // Logged per frame with the frame stats, then reset.
+    unsigned long long statFboSwitches = 0;
+    unsigned long long statResolves = 0;
+    unsigned long long statShadows = 0;
+    unsigned long long statUpUploads = 0;
+    unsigned long long statBufUploads = 0;
+    unsigned long long statTexUploads = 0;
+    unsigned long long statTexBytes = 0;
+    unsigned long long statProgSwitches = 0;
+    GLuint lastProgram = 0;  // the last program bound by Draw (reset at Present: switches are counted within a frame)
 
     Texture* backBuffer = nullptr;  // owned; Resize replaces it (the handle changes)
 

@@ -306,6 +306,7 @@ void AttachDrawFbo(Device* d, Texture* color, Texture* depth) {
     if (colorAtt == d->fboColor && depthAtt == d->fboDepth && stencil == d->fboStencil) {
         return;   // the attachments are already right (drawFbo is bound either way)
     }
+    d->statFboSwitches++;  // a re-attachment ends and restarts the render pass on a tile-based GPU
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorAtt, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
@@ -343,6 +344,7 @@ void ResolveIfPending(Device* d, Texture* t) {
     glBlitFramebuffer(0, 0, (GLsizei)t->width, (GLsizei)t->height, 0, 0, (GLsizei)t->width, (GLsizei)t->height,
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
     t->needsResolve = false;
+    d->statResolves++;
     HasError("resolve");
 }
 
@@ -710,6 +712,7 @@ void EnsureSampleShadow(Device* d, Texture* t) {
         return;
     }
     t->dirtyShadow = false;
+    d->statShadows++;
     glBindFramebuffer(GL_FRAMEBUFFER, d->texFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->shadowTex, 0);
     glViewport(0, 0, (GLsizei)t->width, (GLsizei)t->height);
@@ -738,6 +741,8 @@ void TextureUpload(Device* d, Texture* t, unsigned level, unsigned x, unsigned y
     }
     if (x + w > lw) w = lw - x;
     if (y + h > lh) h = lh - y;
+    d->statTexUploads++;
+    d->statTexBytes += (unsigned long long)w * h * 4;  // every upload stores RGBA8
     // `rows` are the rectangle's own rows: the caller has already positioned them at the rectangle's top left (a full
     // level passes x = y = 0), so no source offset is added -- (x, y) is where they land in the texture.
     const uint8_t* src = (const uint8_t*)rows;
@@ -1557,8 +1562,12 @@ void Draw(Device* d, const DrawCall& draw) {
     for (unsigned s = 0; s < kMaxStreams; s++) {
         const StreamBinding& stream = draw.streams[s];
         if (stream.data != nullptr) {
+            d->statUpUploads++;
             streamGl[s] = UploadTransient(&d->upStreams[s], stream.data, stream.dataSize);
         } else if (stream.buffer != nullptr) {
+            if (stream.buffer->dirty) {
+                d->statBufUploads++;
+            }
             UploadBuffer(stream.buffer);
             streamGl[s] = stream.buffer->gl;
         }
@@ -1606,6 +1615,9 @@ void Draw(Device* d, const DrawCall& draw) {
             indexGl = UploadTransient(&d->upIndex, draw.indexData, draw.indexDataSize);
             indexOffset = (GLsizeiptr)draw.indexStart * (draw.index32 ? 4u : 2u);
         } else if (draw.indexBuffer != nullptr) {
+            if (draw.indexBuffer->dirty) {
+                d->statBufUploads++;
+            }
             UploadBuffer(draw.indexBuffer);
             indexGl = draw.indexBuffer->gl;
             indexOffset = (GLsizeiptr)draw.indexStart * (draw.index32 ? 4u : 2u);
@@ -1641,6 +1653,10 @@ void Draw(Device* d, const DrawCall& draw) {
         memcpy(texLoc, prog->tex, sizeof(texLoc));
     }
     glUseProgram(program);
+    if (program != d->lastProgram) {
+        d->lastProgram = program;
+        d->statProgSwitches++;
+    }
     // The fixed-function constants and key (the whole FFConstants block every draw; the key words on change).
     if (locFc >= 0) {
         glUniform4fv(locFc, 141, (const float*)&draw.constants);
@@ -2112,6 +2128,7 @@ void Present(Device* d) {
     d->presented++;
     const uint64_t freq = SDL_GetPerformanceFrequency();
     d->statsInPresentNs += (int64_t)((SDL_GetPerformanceCounter() - enterCounter) * 1000000000LL / (freq ? freq : 1));
+    d->lastProgram = 0;  // program switches are counted within a frame; the blit's program does not count as one
     // The frame-stats log: every 60 frames, one line -- wall time per frame and draws per frame. CPU-bound shows a
     // high draw count with the wall time tracking it; a low draw count with a long wall time points at the GPU or
     // a stall, and the present split says which: a high "present" share is the blit/swap (GPU or a vsync wait),
@@ -2131,11 +2148,24 @@ void Present(Device* d) {
         double fps = spanMs > 0 ? (double)d->statsFrames * 1000.0 / (double)spanMs : 0.0;
         double drawsPerFrame = (double)d->frameDraws / (double)d->statsFrames;
         double msInPresent = (double)d->statsInPresentNs / 1e6 / (double)d->statsFrames;
-        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame, %.1f ms present / %.1f ms game",
-            msPerFrame, fps, drawsPerFrame, msInPresent, msPerFrame - msInPresent);
+        double f = (double)d->statsFrames;
+        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame, %.1f ms present / %.1f ms game | "
+            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f",
+            msPerFrame, fps, drawsPerFrame, msInPresent, msPerFrame - msInPresent,
+            (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
+            (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statTexUploads / f,
+            (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f);
         d->statsFrames = 0;
         d->frameDraws = 0;
         d->statsInPresentNs = 0;
+        d->statFboSwitches = 0;
+        d->statResolves = 0;
+        d->statShadows = 0;
+        d->statUpUploads = 0;
+        d->statBufUploads = 0;
+        d->statTexUploads = 0;
+        d->statTexBytes = 0;
+        d->statProgSwitches = 0;
         d->statsLastMs = nowMs;
     }
     // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
