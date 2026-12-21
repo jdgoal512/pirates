@@ -50,6 +50,9 @@
 // RenderFrame's keepHud of the frame before.
 static bool s_bLastFrameKeptHud;
 
+// /noglow (debug): skips the glow passes (render/FrameRender.h).
+bool g_bNoSailGlow;
+
 #ifdef PIRATES_MODERN
 // The last frame's HUD, world text and backdrops as ClearHudNodes took them off (DrawLastFrame).
 static NiAVObjectPtr s_spLastInterfaceHud;
@@ -301,10 +304,12 @@ void RenderFrame(bool keepHud, float flashDuration, const NiPoint3* lightCentre)
         g_pAdvancedLighting = new AdvancedLighting;
         g_pAdvancedLighting->Init();
     }
-    if (g_bEnableAdvLighting && g_screenId < 0) {
-        g_pAdvancedLighting->RenderWorldGlow();
-    } else if (g_pAdvancedLighting->m_pReflectiveLists->GetEffectiveSize() != 0) {
-        g_pAdvancedLighting->RenderReflectiveGlow();
+    if (!g_bNoSailGlow) {
+        if (g_bEnableAdvLighting && g_screenId < 0) {
+            g_pAdvancedLighting->RenderWorldGlow();
+        } else if (g_pAdvancedLighting->m_pReflectiveLists->GetEffectiveSize() != 0) {
+            g_pAdvancedLighting->RenderReflectiveGlow();
+        }
     }
     if (g_pInterface != NULL) {
         g_pInterface->Update((float)g_elapsedInputLogTimeSecs);

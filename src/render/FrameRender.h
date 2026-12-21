@@ -6,6 +6,11 @@
 #include <NiTPointerList.h>
 #include <NiTextureAccumulator.h>
 
+// /noglow (debug, the cmdline file on device): skips both glow passes -- the cotton-sail bloom
+// (AdvancedLighting::RenderReflectiveGlow) and the advanced lighting's world glow -- so a sail-trail artifact can be
+// told apart from the rest of the frame.
+extern bool g_bNoSailGlow;
+
 // The frame: RenderFrame runs one (input clocks, scene updates, DrawScene, present, the screen flash), DrawScene draws
 // the world camera's passes. checks/lanes/framerender.md describes the order.
 

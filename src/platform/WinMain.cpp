@@ -1899,6 +1899,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_bClipCursor = false;
     }
 #endif
+    // The glow passes off (the cotton-sail bloom's trail artifact A/B): game-side, so a plain global, not an env.
+    g_bNoSailGlow = strstr(lpCmdLine, "/noglow") != NULL;
     // The Android d3d9gles backends' per-draw bisects (gl_backend.cpp reads the variables at the first draw; the
     // cmdline file is the device-side switch, adb shell is not available to the tester). /gpudraw measures each
     // draw's GPU time (glFinish-bounded; the frame's wall time under it is meaningless); /cpudraw measures each
