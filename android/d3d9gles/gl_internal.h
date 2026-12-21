@@ -109,11 +109,13 @@ struct Device {
     unsigned long long statWindows = 0;    // stats lines emitted (the bisect log dedupes per window)
     GLuint lastProgram = 0;  // the last program bound by Draw (reset at Present: switches are counted within a frame)
     // GPU time (GL_TIME_ELAPSED): one query per frame, begun at a Present and ended at the next one's start, so it
-    // spans the frame's draws and nothing of the present blit. The result is read after the swap (the GPU has run
-    // past the query's end by then, so the read does not wait). A stack that errors on the queries disables them
-    // for the run, logged once -- the emulator's ANGLE stack once turned every blit into an INVALID_OPERATION.
+    // spans the frame's draws and nothing of the present blit. The result is read after the swap -- and on a
+    // GPU-bound frame that read DOES wait (the tablet's fight: game 115 ms = ~20 ms engine + the ~96 ms the read
+    // blocks for), which serialises CPU and GPU: stable for A/B measurement, distorting for "how does it feel".
+    // /nogputimer (PIRATES_D3D9GLES_NOTIMER) turns the timer off for the latter. A stack that errors on the
+    // queries disables them for the run, logged once.
     GLuint gpuQuery = 0;
-    bool gpuTimerOn = true;
+    bool gpuTimerOn = getenv("PIRATES_D3D9GLES_NOTIMER") == nullptr;
     char gpuOffReason[48] = {0};  // why the timer turned off, for the stats line: the one-shot reason line fires
                                   // at startup and scrolls away before a late logcat capture starts
     bool statGpuPending = false;  // a query is live (begun at the last Present) and its result is due

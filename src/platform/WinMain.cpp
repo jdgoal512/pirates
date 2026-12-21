@@ -1908,6 +1908,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (skipSig != NULL) {
         setenv("PIRATES_D3D9GLES_SKIPSIG", skipSig + strlen("/skipsig="), 1);
     }
+    // The GPU timer's per-frame result read serialises CPU and GPU (stable for A/B, distorting for feel); this
+    // turns it off for the latter.
+    if (strstr(lpCmdLine, "/nogputimer") != NULL) {
+        setenv("PIRATES_D3D9GLES_NOTIMER", "1", 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;

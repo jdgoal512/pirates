@@ -51,6 +51,9 @@ std::vector<Mode> DisplayModes() {
     // fill-rate lever; the desktop's own size still sorts first (the game's BuildModeList).
     static const Mode kSmallerModes[] = {
         {1920, 1080, 60}, {1600, 900, 60}, {1366, 768, 60}, {1280, 720, 60}, {1024, 768, 60}, {800, 600, 60},
+        // 640x480 and 480x360: the fill-rate bisect's low end (the GPU timer's first real numbers on the tablet
+        // put the fight's draw phase at ~90 ms for 50k tris at 800x600 -- if that is fill, these modes show it).
+        {640, 480, 60}, {480, 360, 60},
     };
     for (const Mode& mode : kSmallerModes) {
         add(mode);
