@@ -85,10 +85,13 @@ struct Device {
     unsigned presentInterval = 0;
 
     // Frame statistics, logged every 60 frames (the lag triage): draws since the last log and wall time per frame.
+    // The present split: nanoseconds accumulated inside Present (the render blit and the swap -- GPU and stall time)
+    // against the total; what is left over is the game's own work between frames (update, scene traversal, state).
     unsigned long long statsFrames = 0;
     unsigned long long frameDraws = 0;
     unsigned long long drawsThisFrame = 0;
     int64_t statsLastMs = 0;
+    int64_t statsInPresentNs = 0;
 
     Texture* backBuffer = nullptr;  // owned; Resize replaces it (the handle changes)
 

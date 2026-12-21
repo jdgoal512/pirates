@@ -2043,6 +2043,8 @@ void Present(Device* d) {
     if (d == nullptr) {
         return;
     }
+    // The present split's clock: time inside this call (render, blit, swap) against the game's work between calls.
+    const uint64_t enterCounter = SDL_GetPerformanceCounter();
     Texture* back = d->backBuffer;
     // One-shot diagnostic: dump the back buffer and (after the blit) the default framebuffer, so a wrong picture is
     // told apart between "the draws filled the back buffer with this", "the blit changes it" and "the window keeps
@@ -2108,10 +2110,13 @@ void Present(Device* d) {
     }
     SDL_GL_SwapWindow(d->window);
     d->presented++;
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    d->statsInPresentNs += (int64_t)((SDL_GetPerformanceCounter() - enterCounter) * 1000000000LL / (freq ? freq : 1));
     // The frame-stats log: every 60 frames, one line -- wall time per frame and draws per frame. CPU-bound shows a
     // high draw count with the wall time tracking it; a low draw count with a long wall time points at the GPU or
-    // a stall. (A GL_TIME_ELAPSED GPU timer was tried here and removed: it upset the emulator's ANGLE stack --
-    // INVALID_OPERATION on every blit after the first campaign draw.)
+    // a stall, and the present split says which: a high "present" share is the blit/swap (GPU or a vsync wait),
+    // a high "game" share the engine's own update between frames. (A GL_TIME_ELAPSED GPU timer was tried here and
+    // removed: it upset the emulator's ANGLE stack -- INVALID_OPERATION on every blit after the first campaign draw.)
     d->statsFrames++;
     d->frameDraws += d->drawsThisFrame;
     d->drawsThisFrame = 0;
@@ -2125,9 +2130,12 @@ void Present(Device* d) {
         double msPerFrame = spanMs > 0 ? (double)spanMs / (double)d->statsFrames : 0.0;
         double fps = spanMs > 0 ? (double)d->statsFrames * 1000.0 / (double)spanMs : 0.0;
         double drawsPerFrame = (double)d->frameDraws / (double)d->statsFrames;
-        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame", msPerFrame, fps, drawsPerFrame);
+        double msInPresent = (double)d->statsInPresentNs / 1e6 / (double)d->statsFrames;
+        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame, %.1f ms present / %.1f ms game",
+            msPerFrame, fps, drawsPerFrame, msInPresent, msPerFrame - msInPresent);
         d->statsFrames = 0;
         d->frameDraws = 0;
+        d->statsInPresentNs = 0;
         d->statsLastMs = nowMs;
     }
     // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
