@@ -1690,6 +1690,71 @@ struct DrawCostEntry {
 // only fills for rows that survive the table); 256 covers the census of both scenes with room to spare.
 constexpr unsigned kDrawCostEntries = 256;
 DrawCostEntry s_drawCost[kDrawCostEntries];
+// The CPU bisect's table (PIRATES_D3D9GLES_CPUDRAW, the /cpudraw cmdline line): the same rows and signatures,
+// filled with the draw's wall time on the render thread instead of its GPU time.
+DrawCostEntry s_cpuDrawCost[kDrawCostEntries];
+
+// The draw's triangle count (both bisects report it beside the time).
+unsigned long long DrawCostTris(const DrawCall& draw) {
+    switch (draw.primitive) {
+        case PrimTriangleList: return draw.vertexCount / 3;
+        case PrimTriangleStrip:
+        case PrimTriangleFan: return draw.vertexCount >= 3 ? draw.vertexCount - 2 : 0;
+        default: return 0;
+    }
+}
+
+// The row for a signature: the matching one, a free one, or -- the table full -- slot 0 recycled with a "?" desc.
+DrawCostEntry* FindOrCreateDrawCostEntry(DrawCostEntry* table, uint64_t key) {
+    for (unsigned i = 0; i < kDrawCostEntries; i++) {
+        if (table[i].key == key) {
+            return &table[i];
+        }
+    }
+    for (unsigned i = 0; i < kDrawCostEntries; i++) {
+        if (table[i].key == 0) {
+            table[i].key = key;
+            return &table[i];
+        }
+    }
+    table[0].key = key;
+    table[0].desc[0] = '?';
+    table[0].desc[1] = 0;
+    return &table[0];
+}
+
+// The signature description, on the row's first hit: rt, ps, tex sizes, blend, depth.
+void FillDrawCostDesc(DrawCostEntry* entry, const DrawCall& draw) {
+    char texText[96];
+    texText[0] = 0;
+    size_t used = 0;
+    for (unsigned i = 0; i < kFFStages; i++) {
+        const Texture* t = draw.textures[i];
+        int n = snprintf(texText + used, sizeof(texText) - used, "%s%ux%u", used != 0 ? "," : "",
+                         t != nullptr ? (unsigned)t->width : 0u, t != nullptr ? (unsigned)t->height : 0u);
+        if (n < 0 || (size_t)n >= sizeof(texText) - used) {
+            break;
+        }
+        used += (size_t)n;
+    }
+    snprintf(entry->desc, sizeof(entry->desc), "rt %ux%u, ps %llx, tex %s, blend %u %u/%u, depth %u wr%u",
+             (unsigned)draw.color->width, (unsigned)draw.color->height, (unsigned long long)draw.psId, texText,
+             (unsigned)draw.blend.enable, (unsigned)draw.blend.srcColor, (unsigned)draw.blend.dstColor,
+             (unsigned)draw.depthStencil.depthEnable, (unsigned)draw.depthStencil.depthWrite);
+}
+
+// The accumulator step both bisects share: the row's count, time and triangle totals.
+void AddDrawCostSample(DrawCostEntry* entry, double ms, unsigned long long tris) {
+    entry->count++;
+    entry->totalMs += ms;
+    entry->totalTris += tris;
+    if (ms > entry->maxMs) {
+        entry->maxMs = ms;
+    }
+    if (tris > entry->maxTris) {
+        entry->maxTris = tris;
+    }
+}
 
 struct DrawCostScope {
     Device* device;
@@ -1713,63 +1778,44 @@ struct DrawCostScope {
         glFinish();
         const uint64_t freq = SDL_GetPerformanceFrequency();
         const double ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / (freq != 0 ? freq : 1);
-        unsigned long long tris = 0;
-        switch (draw.primitive) {
-            case PrimTriangleList: tris = draw.vertexCount / 3; break;
-            case PrimTriangleStrip:
-            case PrimTriangleFan: tris = draw.vertexCount >= 3 ? draw.vertexCount - 2 : 0; break;
-            default: break;
-        }
         uint64_t key = DrawCostKey(draw);
-        DrawCostEntry* entry = nullptr;
-        for (unsigned i = 0; i < kDrawCostEntries; i++) {
-            if (s_drawCost[i].key == key) {
-                entry = &s_drawCost[i];
-                break;
-            }
+        DrawCostEntry* entry = FindOrCreateDrawCostEntry(s_drawCost, key);
+        if (entry->desc[0] == 0) {
+            FillDrawCostDesc(entry, draw);
         }
-        if (entry == nullptr) {
-            for (unsigned i = 0; i < kDrawCostEntries; i++) {
-                if (s_drawCost[i].key == 0) {
-                    entry = &s_drawCost[i];
-                    break;
-                }
-            }
+        AddDrawCostSample(entry, ms, DrawCostTris(draw));
+    }
+};
+
+// The CPU bisect's guard: the wall time the draw's submission costs the render thread -- command writing, state
+// and uniform setup, the upload calls, and any driver blocking when the command queue is full. No glFinish: a
+// finish here would replace that with the GPU's time and hide the very stalls this bisect exists to surface. The
+// frame stays meaningful under it, so a real fight can run with /cpudraw on and its ranking is its real cost.
+struct CpuDrawCostScope {
+    const DrawCall& draw;
+    uint64_t begin = 0;
+    bool active = false;
+
+    explicit CpuDrawCostScope(const DrawCall& call) : draw(call) {
+        static const bool on = getenv("PIRATES_D3D9GLES_CPUDRAW") != nullptr;
+        if (!on) {
+            return;
         }
-        if (entry == nullptr) {  // the table is full: recycle the first slot rather than lose the draw
-            entry = &s_drawCost[0];
-            entry->key = key;
-            entry->desc[0] = '?';
-            entry->desc[1] = 0;
-        } else if (entry->desc[0] == 0) {
-            char texText[96];
-            texText[0] = 0;
-            size_t used = 0;
-            for (unsigned i = 0; i < kFFStages; i++) {
-                const Texture* t = draw.textures[i];
-                int n = snprintf(texText + used, sizeof(texText) - used, "%s%ux%u", used != 0 ? "," : "",
-                                 t != nullptr ? (unsigned)t->width : 0u, t != nullptr ? (unsigned)t->height : 0u);
-                if (n < 0 || (size_t)n >= sizeof(texText) - used) {
-                    break;
-                }
-                used += (size_t)n;
-            }
-            snprintf(entry->desc, sizeof(entry->desc), "rt %ux%u, ps %llx, tex %s, blend %u %u/%u, depth %u wr%u",
-                     (unsigned)draw.color->width, (unsigned)draw.color->height, (unsigned long long)draw.psId,
-                     texText, (unsigned)draw.blend.enable, (unsigned)draw.blend.srcColor,
-                     (unsigned)draw.blend.dstColor, (unsigned)draw.depthStencil.depthEnable,
-                     (unsigned)draw.depthStencil.depthWrite);
+        active = true;
+        begin = SDL_GetPerformanceCounter();
+    }
+    ~CpuDrawCostScope() {
+        if (!active) {
+            return;
         }
-        entry->key = key;
-        entry->count++;
-        entry->totalMs += ms;
-        entry->totalTris += tris;
-        if (ms > entry->maxMs) {
-            entry->maxMs = ms;
+        const uint64_t freq = SDL_GetPerformanceFrequency();
+        const double ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / (freq != 0 ? freq : 1);
+        uint64_t key = DrawCostKey(draw);
+        DrawCostEntry* entry = FindOrCreateDrawCostEntry(s_cpuDrawCost, key);
+        if (entry->desc[0] == 0) {
+            FillDrawCostDesc(entry, draw);
         }
-        if (tris > entry->maxTris) {
-            entry->maxTris = tris;
-        }
+        AddDrawCostSample(entry, ms, DrawCostTris(draw));
     }
 };
 
@@ -1787,7 +1833,7 @@ void LogDrawCostRanking(Device* d, double frames) {
             }
         }
         if (best == nullptr) {
-            return;
+            break;
         }
         Log("gpu cost #%d: %.2f ms/frame (%.0f ms total, %u draws, max %.2f, %llu tris/frame, max draw %llu), "
             "sig %016llx, %s",
@@ -1798,6 +1844,66 @@ void LogDrawCostRanking(Device* d, double frames) {
         best->maxMs = 0.0;
         best->totalTris = 0;
         best->maxTris = 0;
+    }
+    // Rows past the top ten clear too: the ranking is per window, and a row that never makes the top must not keep
+    // accumulating and re-enter it later with an inflated total. (The in-loop reset marks the logged rows as
+    // picked; this pass is idempotent for them.)
+    for (unsigned i = 0; i < kDrawCostEntries; i++) {
+        s_drawCost[i].count = 0;
+        s_drawCost[i].totalMs = 0.0;
+        s_drawCost[i].maxMs = 0.0;
+        s_drawCost[i].totalTris = 0;
+        s_drawCost[i].maxTris = 0;
+    }
+}
+
+// The CPU ranking at a stats window's end: the ten heaviest signatures by wall time, per-frame normalised, then
+// the total -- the submission's whole share of the window, which is what the game-logic-vs-submission split is
+// made of. Nothing logs when the flag is off (no rows ever fill).
+void LogCpuDrawCostRanking(Device* d, double frames) {
+    if (frames <= 0.0) {
+        return;
+    }
+    double totalMs = 0.0;
+    unsigned long long totalCount = 0;
+    unsigned sigs = 0;
+    for (unsigned i = 0; i < kDrawCostEntries; i++) {
+        if (s_cpuDrawCost[i].count != 0) {
+            sigs++;
+        }
+        totalMs += s_cpuDrawCost[i].totalMs;
+        totalCount += s_cpuDrawCost[i].count;
+    }
+    for (int rank = 0; rank < 10; rank++) {
+        DrawCostEntry* best = nullptr;
+        for (unsigned i = 0; i < kDrawCostEntries; i++) {
+            if (s_cpuDrawCost[i].count != 0 && (best == nullptr || s_cpuDrawCost[i].totalMs > best->totalMs)) {
+                best = &s_cpuDrawCost[i];
+            }
+        }
+        if (best == nullptr) {
+            break;
+        }
+        Log("cpu cost #%d: %.2f ms/frame (%.0f ms total, %u draws, max %.2f, %llu tris/frame, max draw %llu), "
+            "sig %016llx, %s",
+            rank + 1, best->totalMs / frames, best->totalMs, best->count, best->maxMs,
+            best->totalTris / (unsigned long long)frames, best->maxTris, (unsigned long long)best->key, best->desc);
+        best->count = 0;
+        best->totalMs = 0.0;
+        best->maxMs = 0.0;
+        best->totalTris = 0;
+        best->maxTris = 0;
+    }
+    if (totalCount != 0) {
+        Log("cpu cost total: %.2f ms/frame (%.0f ms total, %llu draws, %u sigs)", totalMs / frames, totalMs,
+            totalCount, sigs);
+    }
+    for (unsigned i = 0; i < kDrawCostEntries; i++) {
+        s_cpuDrawCost[i].count = 0;
+        s_cpuDrawCost[i].totalMs = 0.0;
+        s_cpuDrawCost[i].maxMs = 0.0;
+        s_cpuDrawCost[i].totalTris = 0;
+        s_cpuDrawCost[i].maxTris = 0;
     }
 }
 
@@ -1857,6 +1963,9 @@ void Draw(Device* d, const DrawCall& draw) {
     // and accumulates it into the signature table LogDrawCostRanking prints at each stats window; it covers
     // everything below it, the state prep and the uploads included.
     DrawCostScope drawCost(d, draw);
+    // The per-draw CPU bisect (inert unless /cpudraw): the same signature table with the draw's wall time on this
+    // thread -- the submission's share of the frame, no glFinish, so the frame itself stays meaningful.
+    CpuDrawCostScope cpuDrawCost(draw);
     // The color mask and the D3DCOLOR swizzle come from the layout's color elements.
     uint32_t colorMask = 0;
     int ccFmt = 0;
@@ -2652,8 +2761,9 @@ void Present(Device* d) {
                 b->locks = b->lockBytes = b->fullLocks = b->uploads = b->uploadBytes = 0;
             }
         }
-        // The bisect's ranking for this window (inert unless /gpudraw: no rows ever fill otherwise).
+        // The bisect's rankings for this window (inert unless /gpudraw or /cpudraw: no rows ever fill otherwise).
         LogDrawCostRanking(d, f);
+        LogCpuDrawCostRanking(d, f);
         d->statWindows++;
         d->statsFrames = 0;
         d->frameDraws = 0;
