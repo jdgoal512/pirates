@@ -114,6 +114,8 @@ struct Device {
     // for the run, logged once -- the emulator's ANGLE stack once turned every blit into an INVALID_OPERATION.
     GLuint gpuQuery = 0;
     bool gpuTimerOn = true;
+    char gpuOffReason[48] = {0};  // why the timer turned off, for the stats line: the one-shot reason line fires
+                                  // at startup and scrolls away before a late logcat capture starts
     bool statGpuPending = false;  // a query is live (begun at the last Present) and its result is due
     unsigned long long statGpuNs = 0;
     unsigned long long statGpuDone = 0;
