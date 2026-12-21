@@ -104,7 +104,18 @@ struct Device {
     unsigned long long statTexUploads = 0;
     unsigned long long statTexBytes = 0;
     unsigned long long statProgSwitches = 0;
+    unsigned long long statTris = 0;       // triangles issued (list/3, strip/fan minus two), per stats window
+    unsigned long long statMaxTris = 0;    // the largest single draw in the window
     GLuint lastProgram = 0;  // the last program bound by Draw (reset at Present: switches are counted within a frame)
+    // GPU time (GL_TIME_ELAPSED): one query per frame, begun at a Present and ended at the next one's start, so it
+    // spans the frame's draws and nothing of the present blit. The result is read after the swap (the GPU has run
+    // past the query's end by then, so the read does not wait). A stack that errors on the queries disables them
+    // for the run, logged once -- the emulator's ANGLE stack once turned every blit into an INVALID_OPERATION.
+    GLuint gpuQuery = 0;
+    bool gpuTimerOn = true;
+    bool statGpuPending = false;  // a query is live (begun at the last Present) and its result is due
+    unsigned long long statGpuNs = 0;
+    unsigned long long statGpuDone = 0;
 
     Texture* backBuffer = nullptr;  // owned; Resize replaces it (the handle changes)
 

@@ -22,6 +22,7 @@
 #include <GLES3/gl3.h>
 #include <SDL3/SDL.h>
 
+#include <dlfcn.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -61,6 +62,12 @@
 #ifndef GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
 #define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
 #endif
+// GL_TIME_ELAPSED (GLES 3.0 core) is missing from the NDK's GLES3 headers, like the enums above; the 64-bit query
+// result read is missing from the headers AND the NDK's stub libGLESv3.so, so its entry point is resolved from the
+// device's libGLESv3 at runtime (GetQueryObjectui64v below). A stack without it turns the GPU timer off.
+#ifndef GL_TIME_ELAPSED
+#define GL_TIME_ELAPSED 0x88F9
+#endif
 
 namespace d3d9gles::gl {
 
@@ -75,6 +82,21 @@ bool HasError(const char* what) {
     }
     Log("%s: GL error 0x%x", what, (unsigned)err);
     return true;
+}
+
+// glGetQueryObjectui64v's type and runtime resolver: the NDK's GLES3 stub lib carries neither the declaration nor
+// the symbol, but the device's libGLESv3.so does (GLES 3.0 core). Null when the stack has no such entry point;
+// the GPU timer turns itself off rather than guessing.
+typedef void (*PFN_glGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64* params);
+PFN_glGetQueryObjectui64v GetQueryObjectui64v() {
+    static PFN_glGetQueryObjectui64v fn = [] {
+        void* lib = dlopen("libGLESv3.so", RTLD_NOW);
+        if (lib == nullptr) {
+            lib = dlopen("libGLESv2.so", RTLD_NOW);
+        }
+        return lib != nullptr ? (PFN_glGetQueryObjectui64v)dlsym(lib, "glGetQueryObjectui64v") : nullptr;
+    }();
+    return fn;
 }
 
 // g_glThread is the device-creating (render) thread: GL object names only come out of glGen* on a thread with
@@ -1508,6 +1530,19 @@ void Draw(Device* d, const DrawCall& draw) {
         return;
     }
     d->drawsThisFrame++;
+    // The triangle census: a scene with few draws but huge meshes is vertex-bound, one with many tiny draws is
+    // per-draw bound; the two look alike in the draw count alone.
+    unsigned long long tris = 0;
+    switch (draw.primitive) {
+        case PrimTriangleList: tris = draw.vertexCount / 3; break;
+        case PrimTriangleStrip:
+        case PrimTriangleFan: tris = draw.vertexCount >= 3 ? draw.vertexCount - 2 : 0; break;
+        default: break;
+    }
+    d->statTris += tris;
+    if (tris > d->statMaxTris) {
+        d->statMaxTris = tris;
+    }
     if (TraceDraws()) {
         static unsigned dumpIndex = 0;
         if (dumpIndex < kDumpWindow) {
@@ -2061,6 +2096,11 @@ void Present(Device* d) {
     }
     // The present split's clock: time inside this call (render, blit, swap) against the game's work between calls.
     const uint64_t enterCounter = SDL_GetPerformanceCounter();
+    // The GPU-time query's frame ends here: everything between this and the next Present's restart is the frame's
+    // draw work; the present blit and the swap that follows are outside it.
+    if (d->gpuTimerOn && d->gpuQuery != 0) {
+        glEndQuery(GL_TIME_ELAPSED);
+    }
     Texture* back = d->backBuffer;
     // One-shot diagnostic: dump the back buffer and (after the blit) the default framebuffer, so a wrong picture is
     // told apart between "the draws filled the back buffer with this", "the blit changes it" and "the window keeps
@@ -2129,6 +2169,44 @@ void Present(Device* d) {
     const uint64_t freq = SDL_GetPerformanceFrequency();
     d->statsInPresentNs += (int64_t)((SDL_GetPerformanceCounter() - enterCounter) * 1000000000LL / (freq ? freq : 1));
     d->lastProgram = 0;  // program switches are counted within a frame; the blit's program does not count as one
+    // The GPU-time query: read the frame that just ended (the swap has run the GPU past its end, so this does not
+    // wait), then start the next frame's on the same object. Any GL error here turns the timer off for the run.
+    if (d->gpuTimerOn) {
+        if (d->gpuQuery == 0) {
+            glGenQueries(1, &d->gpuQuery);
+        }
+        if (d->gpuQuery == 0) {
+            d->gpuTimerOn = false;
+            Log("gpu timer off: query generation failed");
+        } else {
+            if (d->statGpuPending) {
+                PFN_glGetQueryObjectui64v read64 = GetQueryObjectui64v();
+                if (read64 == nullptr) {
+                    d->gpuTimerOn = false;
+                    Log("gpu timer off: no glGetQueryObjectui64v on this stack");
+                } else {
+                    GLuint64 ns = 0;
+                    read64(d->gpuQuery, GL_QUERY_RESULT, &ns);
+                    if (HasError("gpu query result")) {
+                        d->gpuTimerOn = false;
+                        Log("gpu timer off: the result read errors on this stack");
+                    } else {
+                        d->statGpuNs += ns;
+                        d->statGpuDone++;
+                    }
+                }
+            }
+            if (d->gpuTimerOn) {
+                glBeginQuery(GL_TIME_ELAPSED, d->gpuQuery);
+                if (HasError("gpu query begin")) {
+                    d->gpuTimerOn = false;
+                    Log("gpu timer off: the queries error on this stack");
+                } else {
+                    d->statGpuPending = true;
+                }
+            }
+        }
+    }
     // The frame-stats log: every 60 frames, one line -- wall time per frame and draws per frame. CPU-bound shows a
     // high draw count with the wall time tracking it; a low draw count with a long wall time points at the GPU or
     // a stall, and the present split says which: a high "present" share is the blit/swap (GPU or a vsync wait),
@@ -2148,16 +2226,20 @@ void Present(Device* d) {
         double fps = spanMs > 0 ? (double)d->statsFrames * 1000.0 / (double)spanMs : 0.0;
         double drawsPerFrame = (double)d->frameDraws / (double)d->statsFrames;
         double msInPresent = (double)d->statsInPresentNs / 1e6 / (double)d->statsFrames;
+        double msGpu = d->statGpuDone > 0 ? (double)d->statGpuNs / 1e6 / (double)d->statGpuDone : 0.0;
         double f = (double)d->statsFrames;
-        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame, %.1f ms present / %.1f ms game | "
+        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame (%.0f tris, max %.0f), %.1f ms present / %.1f ms game, gpu %.1f | "
             "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f",
-            msPerFrame, fps, drawsPerFrame, msInPresent, msPerFrame - msInPresent,
+            msPerFrame, fps, drawsPerFrame, (double)d->statTris / f, (double)d->statMaxTris, msInPresent,
+            msPerFrame - msInPresent, msGpu,
             (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
             (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statTexUploads / f,
             (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f);
         d->statsFrames = 0;
         d->frameDraws = 0;
         d->statsInPresentNs = 0;
+        d->statGpuNs = 0;
+        d->statGpuDone = 0;
         d->statFboSwitches = 0;
         d->statResolves = 0;
         d->statShadows = 0;
@@ -2166,6 +2248,8 @@ void Present(Device* d) {
         d->statTexUploads = 0;
         d->statTexBytes = 0;
         d->statProgSwitches = 0;
+        d->statTris = 0;
+        d->statMaxTris = 0;
         d->statsLastMs = nowMs;
     }
     // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
