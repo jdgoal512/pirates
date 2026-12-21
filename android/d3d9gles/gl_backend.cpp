@@ -88,21 +88,40 @@ bool HasError(const char* what) {
 }
 
 // glGetQueryObjectui64v's type and runtime resolver: the NDK's GLES3 stub lib carries neither the declaration nor
-// the symbol, but the device's GLES3 driver does (GLES 3.0 core). Null when the stack has no such entry point;
-// the GPU timer turns itself off rather than guessing. SDL owns the context and the driver behind it, so it is
-// asked first: dlopen-by-name missed on the tablet ("gpu off(no ui64v)") because the system's libGLESv3.so there
-// is not where the real driver's symbols live.
+// the symbol, but the device's GLES3 driver should (GLES 3.0 core). Null when no route finds it; the GPU timer
+// turns itself off rather than guessing. Every route logs what it found or why it failed -- the tablet answered
+// the dlopen-by-name route with "gpu off(no ui64v)" and the SDL route with the same, and which of the two failed
+// (and why) is exactly what the log has to say before the next guess.
 typedef void (*PFN_glGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64* params);
 PFN_glGetQueryObjectui64v GetQueryObjectui64v() {
     static PFN_glGetQueryObjectui64v fn = [] {
-        if (SDL_FunctionPointer sym = SDL_GL_GetProcAddress("glGetQueryObjectui64v")) {
+        const char* name = "glGetQueryObjectui64v";
+        // 1) The process's global symbol table: libpirates64.so links the system's GLESv3 (CMakeLists), so if the
+        //    runtime driver exports the entry point it is already reachable without opening anything.
+        if (void* sym = dlsym(RTLD_DEFAULT, name)) {
+            Log("gpu timer resolver: found via the process symbol table");
             return (PFN_glGetQueryObjectui64v)sym;
         }
-        void* lib = dlopen("libGLESv3.so", RTLD_NOW);
-        if (lib == nullptr) {
-            lib = dlopen("libGLESv2.so", RTLD_NOW);
+        // 2) SDL: it owns the context and the driver behind it (eglGetProcAddress, dlsym as fallback).
+        if (SDL_FunctionPointer sym = SDL_GL_GetProcAddress(name)) {
+            Log("gpu timer resolver: found via SDL");
+            return (PFN_glGetQueryObjectui64v)sym;
         }
-        return lib != nullptr ? (PFN_glGetQueryObjectui64v)dlsym(lib, "glGetQueryObjectui64v") : nullptr;
+        Log("gpu timer resolver: SDL has no %s (%s)", name, SDL_GetError());
+        // 3) Last resort: open the GLES libs by name, logging each failure's reason.
+        for (const char* libName : {"libGLESv3.so", "libGLESv2.so"}) {
+            void* lib = dlopen(libName, RTLD_NOW);
+            if (lib == nullptr) {
+                Log("gpu timer resolver: dlopen(%s) failed: %s", libName, dlerror());
+                continue;
+            }
+            if (void* sym = dlsym(lib, name)) {
+                Log("gpu timer resolver: found via dlopen(%s)", libName);
+                return (PFN_glGetQueryObjectui64v)sym;
+            }
+            Log("gpu timer resolver: dlsym(%s, %s) is null", libName, name);
+        }
+        return (PFN_glGetQueryObjectui64v)nullptr;
     }();
     return fn;
 }
