@@ -88,11 +88,16 @@ bool HasError(const char* what) {
 }
 
 // glGetQueryObjectui64v's type and runtime resolver: the NDK's GLES3 stub lib carries neither the declaration nor
-// the symbol, but the device's libGLESv3.so does (GLES 3.0 core). Null when the stack has no such entry point;
-// the GPU timer turns itself off rather than guessing.
+// the symbol, but the device's GLES3 driver does (GLES 3.0 core). Null when the stack has no such entry point;
+// the GPU timer turns itself off rather than guessing. SDL owns the context and the driver behind it, so it is
+// asked first: dlopen-by-name missed on the tablet ("gpu off(no ui64v)") because the system's libGLESv3.so there
+// is not where the real driver's symbols live.
 typedef void (*PFN_glGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64* params);
 PFN_glGetQueryObjectui64v GetQueryObjectui64v() {
     static PFN_glGetQueryObjectui64v fn = [] {
+        if (SDL_FunctionPointer sym = SDL_GL_GetProcAddress("glGetQueryObjectui64v")) {
+            return (PFN_glGetQueryObjectui64v)sym;
+        }
         void* lib = dlopen("libGLESv3.so", RTLD_NOW);
         if (lib == nullptr) {
             lib = dlopen("libGLESv2.so", RTLD_NOW);
@@ -1559,7 +1564,9 @@ struct DrawCostEntry {
     unsigned long long maxTris = 0;
     char desc[144] = {0};  // the signature, built on first hit: rt, ps, tex sizes, blend, depth
 };
-constexpr unsigned kDrawCostEntries = 64;
+// 256: a fight scene measured more than 64 distinct signatures and the top row logged as "?" (the desc buffer
+// only fills for rows that survive the table); 256 covers the census of both scenes with room to spare.
+constexpr unsigned kDrawCostEntries = 256;
 DrawCostEntry s_drawCost[kDrawCostEntries];
 
 struct DrawCostScope {
