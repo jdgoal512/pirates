@@ -324,7 +324,14 @@ int BuildModeList(DisplayMode** table)
         candidate.height = macHeights[i];
 #else
         const NiDX9AdapterDesc::ModeDesc* mode = adapter->GetMode(i);
-        if (mode == NULL || mode->m_eD3DFormat != D3DFMT_X8R8G8B8 || mode->m_uiWidth < 640 || mode->m_uiHeight < 480) {
+#ifdef PIRATES_ANDROID
+        // Android's floor is the fill bisect's low end (d3d9gles' DisplayModes adds 480x360; the present blit
+        // stretches any back buffer to the window, and input maps through it).
+        const unsigned minW = 480, minH = 360;
+#else
+        const unsigned minW = 640, minH = 480;
+#endif
+        if (mode == NULL || mode->m_eD3DFormat != D3DFMT_X8R8G8B8 || mode->m_uiWidth < minW || mode->m_uiHeight < minH) {
             continue;
         }
         DisplayMode candidate;
