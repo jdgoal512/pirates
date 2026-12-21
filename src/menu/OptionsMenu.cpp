@@ -722,7 +722,13 @@ bool IsOptionDisabled(int row)
 void DrawOptionValue(int row, NiPointer<FxWidget>* widgets, int x, int y)
 {
     if (row == OPT_Resolution) {
-        const DisplayMode& mode = s_displayModes[NiDynamicCast(FxDragWidget, widgets[OPT_Resolution])->GetStepX()];
+        // A one-mode list's slider is bumped to two steps (AddOptionSlider), so it can rest on the table's end
+        // marker: show the last real mode rather than -1 x -1.
+        int step = NiDynamicCast(FxDragWidget, widgets[OPT_Resolution])->GetStepX();
+        if (step >= s_displayModeCount) {
+            step = s_displayModeCount - 1;
+        }
+        const DisplayMode& mode = s_displayModes[step];
         String text;
         text.Format("%d x %d", mode.width, mode.height);
         DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
@@ -1104,6 +1110,12 @@ void ApplyOptionRows(int first, int last, NiPointer<FxWidget>* widgets)
             // Once the slider is let go: try the mode, and go back to the old one unless it is confirmed in time.
             if (!slider->m_pressed) {
                 s_chosenDisplayMode = slider->GetStepX();
+                if (s_chosenDisplayMode >= s_displayModeCount) {
+                    // Stepped onto the list's end marker: no such mode; back to the one in use, never SetResolution.
+                    s_chosenDisplayMode = s_appliedDisplayMode;
+                    slider->SetStepX(s_appliedDisplayMode);
+                    break;
+                }
                 if (s_chosenDisplayMode != s_appliedDisplayMode) {
                     PlayMenuSound(MNS_MouseOver);
                     g_textFormatter.SetText("The game will now attempt to switch resolution. You will have 10 seconds to "
