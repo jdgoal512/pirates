@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 namespace d3d9gles::gl {
 
@@ -411,13 +412,15 @@ out vec4 sm1o_color;
 // vertex colour / lighting. Each returns before the stage machine runs.
 uniform int dbgMode;
 //
-// @@VARIANTS@@ This source is the 8-stage template: FFPixelGlslFor(n) below replaces the //@@FF_STAGE_BLOCKS@@
-// marker with n unrolled RUN_STAGE blocks, one program per active-stage count (the device's ffPrograms pool).
-// ESSL 3.00 has no
-// specialization constants, and the uber's 8 unrolled stages -- every sampler statically live, the 27-case stageOp
-// switch expanded eight times -- cost the fight's fragment stage ~4x a constant-color pixel on Adreno (gpu 184 vs
-// 44 ms, the 2026-12-21 battery); a draw's chain ends at its first disabled stage (ff_state's active count), so a
-// draw with N active stages never runs stage N and beyond and an N-stage unroll is exact.
+// @@VARIANTS@@ This source is the 8-stage template: FFPixelGlslFor(n) below replaces the line-anchored stage-blocks
+// marker in main() (the one on its own line, indented) with n unrolled RUN_STAGE blocks -- one program per
+// active-stage count, the device's ffPrograms pool. The marker token is spelled out nowhere else in this file: the
+// first cut of the comment carried it and find() hit the comment, shipping variants with zero stage blocks (the
+// white-fight regression, 2026-12-21). ESSL 3.00 has no specialization constants, and the uber's 8 unrolled stages
+// -- every sampler statically live, the 27-case stageOp switch expanded eight times -- cost the fight's fragment
+// stage ~4x a constant-color pixel on Adreno (gpu 184 vs 44 ms, the 2026-12-21 battery); a draw's chain ends at
+// its first disabled stage (ff_state's active count), so a draw with N active stages never runs stage N and beyond
+// and an N-stage unroll is exact.
 
 #define PS_FLAGS kw[10]
 uint psOpsWord(int i) { return kw[11 + i]; }
@@ -666,15 +669,33 @@ void main() {
 // The device compiles one program per count it meets (gl_backend's ffPrograms pool) and picks by the draw's
 // build.activeStages. FFPixelGlslFor(kFFStages) is the old uber, for the mixed draws (translated vertex stage +
 // fixed-function pixel stage) whose program cache is not keyed on the stage count.
+
+// The marker as a whole line (newline + indent + token), not the bare token: the first cut searched for the bare
+// token and found it in a comment that quoted it, pasting the blocks into the comment and leaving main() with
+// none -- every variant rendered only the diffuse term (the white-fight regression, 2026-12-21).
+inline constexpr std::string_view kFFStageMarker = "\n    //@@FF_STAGE_BLOCKS@@";
+
+// The template carries the marker exactly once, checked at build time: a missing or duplicated marker would
+// generate variants with the wrong stage count (zero blocks render only the diffuse term), and that must fail
+// here rather than on a device.
+constexpr unsigned CountFFStageMarkers(std::string_view src) {
+    unsigned count = 0;
+    for (size_t at = src.find(kFFStageMarker); at != std::string_view::npos; at = src.find(kFFStageMarker, at + 1)) {
+        count++;
+    }
+    return count;
+}
+static_assert(CountFFStageMarkers(kFFPixelGlslTemplate) == 1,
+              "the pixel-stage template needs exactly one line-anchored stage-blocks marker");
+
 inline std::string FFPixelGlslFor(unsigned stages) {
     if (stages > kFFStages) {
         stages = kFFStages;
     }
     std::string src(kFFPixelGlslTemplate);
-    static const char marker[] = "//@@FF_STAGE_BLOCKS@@";
-    size_t at = src.find(marker);
+    size_t at = src.find(kFFStageMarker);
     if (at == std::string::npos) {
-        return src;  // the marker is gone: the template still compiles (the marker is a comment), stages all run
+        return src;  // unreachable: the static_assert above guarantees the marker
     }
     char block[48];
     std::string blocks;
@@ -682,7 +703,8 @@ inline std::string FFPixelGlslFor(unsigned stages) {
         snprintf(block, sizeof(block), "    RUN_STAGE(%u, sm1o_t%u)\n", i, i);
         blocks += block;
     }
-    src.replace(at, sizeof(marker) - 1, blocks);
+    // Replace the leading newline too: the blocks carry their own indent and end in one, so main() keeps its shape.
+    src.replace(at, kFFStageMarker.size(), blocks);
     return src;
 }
 
