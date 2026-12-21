@@ -2119,8 +2119,9 @@ void Present(Device* d) {
     if (d->statsLastMs == 0) {
         d->statsLastMs = nowMs;
     }
-    if (d->statsFrames >= 60) {
-        int64_t spanMs = nowMs - d->statsLastMs;
+    int64_t spanMs = nowMs - d->statsLastMs;
+    // Every 60 frames, or every 4 s once a few frames are in (a crawling scene would otherwise log nothing).
+    if (d->statsFrames >= 60 || (spanMs >= 4000 && d->statsFrames >= 5)) {
         double msPerFrame = spanMs > 0 ? (double)spanMs / (double)d->statsFrames : 0.0;
         double fps = spanMs > 0 ? (double)d->statsFrames * 1000.0 / (double)spanMs : 0.0;
         double drawsPerFrame = (double)d->frameDraws / (double)d->statsFrames;
