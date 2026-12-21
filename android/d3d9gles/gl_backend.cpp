@@ -66,7 +66,9 @@
 // result read is missing from the headers AND the NDK's stub libGLESv3.so, so its entry point is resolved from the
 // device's libGLESv3 at runtime (GetQueryObjectui64v below). A stack without it turns the GPU timer off.
 #ifndef GL_TIME_ELAPSED
-#define GL_TIME_ELAPSED 0x88F9
+// 0x88F3 per the GLES 3.0 spec; an earlier build had 0x88F9 here, and every stack answered the glBeginQuery with
+// INVALID_ENUM (the tablet's "gpu off(begin)" and the emulator's 0x500) -- the timer was never broken on either.
+#define GL_TIME_ELAPSED 0x88F3
 #endif
 
 namespace d3d9gles::gl {
@@ -1528,6 +1530,25 @@ void DumpDraw(Device* d, const DrawCall& draw, unsigned index) {
 // meaningless (every draw waits), the ranking is the point. The signature is the pixel shader, every colour
 // stage's texture size and the blend/depth state: draws that differ only in triangle count group together.
 // The render thread only; no lock.
+// The signature key: ps, every colour stage's texture size, blend enable/factors and depth test/write. Triangle
+// count is not part of it -- draws that differ only in size group into one row.
+uint64_t DrawCostKey(const DrawCall& draw) {
+    uint64_t key = 1469598103934665603ULL;
+    auto mix = [&key](uint64_t value) {
+        key ^= value;
+        key *= 1099511628211ULL;
+    };
+    mix(draw.psId);
+    for (unsigned i = 0; i < kFFStages; i++) {
+        const Texture* t = draw.textures[i];
+        mix(t != nullptr ? ((uint64_t)t->width << 20) ^ t->height : 0);
+    }
+    mix(draw.blend.enable);
+    mix(((uint64_t)draw.blend.srcColor << 8) | draw.blend.dstColor);
+    mix(((uint64_t)draw.depthStencil.depthEnable << 1) | draw.depthStencil.depthWrite);
+    return key;
+}
+
 struct DrawCostEntry {
     uint64_t key = 0;
     unsigned count = 0;
@@ -1569,19 +1590,7 @@ struct DrawCostScope {
             case PrimTriangleFan: tris = draw.vertexCount >= 3 ? draw.vertexCount - 2 : 0; break;
             default: break;
         }
-        uint64_t key = 1469598103934665603ULL;
-        auto mix = [&key](uint64_t value) {
-            key ^= value;
-            key *= 1099511628211ULL;
-        };
-        mix(draw.psId);
-        for (unsigned i = 0; i < kFFStages; i++) {
-            const Texture* t = draw.textures[i];
-            mix(t != nullptr ? ((uint64_t)t->width << 20) ^ t->height : 0);
-        }
-        mix(draw.blend.enable);
-        mix(((uint64_t)draw.blend.srcColor << 8) | draw.blend.dstColor);
-        mix(((uint64_t)draw.depthStencil.depthEnable << 1) | draw.depthStencil.depthWrite);
+        uint64_t key = DrawCostKey(draw);
         DrawCostEntry* entry = nullptr;
         for (unsigned i = 0; i < kDrawCostEntries; i++) {
             if (s_drawCost[i].key == key) {
@@ -1650,9 +1659,10 @@ void LogDrawCostRanking(Device* d, double frames) {
         if (best == nullptr) {
             return;
         }
-        Log("gpu cost #%d: %.2f ms/frame (%.0f ms total, %u draws, max %.2f, %llu tris/frame, max draw %llu), %s",
+        Log("gpu cost #%d: %.2f ms/frame (%.0f ms total, %u draws, max %.2f, %llu tris/frame, max draw %llu), "
+            "sig %016llx, %s",
             rank + 1, best->totalMs / frames, best->totalMs, best->count, best->maxMs,
-            best->totalTris / (unsigned long long)frames, best->maxTris, best->desc);
+            best->totalTris / (unsigned long long)frames, best->maxTris, (unsigned long long)best->key, best->desc);
         best->count = 0;
         best->totalMs = 0.0;
         best->maxMs = 0.0;
@@ -1667,6 +1677,21 @@ void LogDrawCostRanking(Device* d, double frames) {
 
 void Draw(Device* d, const DrawCall& draw) {
     if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
+        return;
+    }
+    // The bisect's A/B half (PIRATES_D3D9GLES_SKIPSIG, the /skipsig=<16-hex> cmdline line): draws whose signature
+    // key matches the ranking's are not issued at all -- a scene's cost dropping with a family skipped says that
+    // family was the cost. The skipped draw stays out of the census too, so the frame line reflects the scene
+    // without it.
+    static const uint64_t skipSig = [] {
+        const char* value = getenv("PIRATES_D3D9GLES_SKIPSIG");
+        return value != nullptr ? strtoull(value, nullptr, 16) : 0ULL;
+    }();
+    if (skipSig != 0 && DrawCostKey(draw) == skipSig) {
+        static unsigned long long skipped = 0;
+        if (++skipped == 1 || skipped % 600 == 0) {
+            Log("skipping sig %016llx: %llu draws skipped so far", (unsigned long long)skipSig, skipped);
+        }
         return;
     }
     d->drawsThisFrame++;

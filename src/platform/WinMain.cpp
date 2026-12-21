@@ -1904,6 +1904,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (strstr(lpCmdLine, "/gpudraw") != NULL) {
         setenv("PIRATES_D3D9GLES_GPUDRAW", "1", 1);
     }
+    const char* skipSig = strstr(lpCmdLine, "/skipsig=");
+    if (skipSig != NULL) {
+        setenv("PIRATES_D3D9GLES_SKIPSIG", skipSig + strlen("/skipsig="), 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;
