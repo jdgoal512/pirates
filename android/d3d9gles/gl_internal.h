@@ -60,6 +60,9 @@ struct Buffer {
     std::vector<uint8_t> shadow;  // the contents, the single source of truth; locks hand these out
     GLuint gl = 0;                // 0 until the first upload
     bool dirty = false;           // the shadow changed since the last upload
+    size_t dirtyLo = 0, dirtyHi = 0;  // the byte range written since the last upload (locks merge into it); the
+                                      // upload moves just this -- the census showed locks moving 583 KB/window while
+                                      // whole-shadow uploads moved 10 MB (a 42 KB buffer locked ~1 KB at a time)
     uint8_t lastMode = 0;         // LockMode of the last write lock: Discard orphanes the upload, the rest subdata
     size_t length = 0;
     // The buffer census (PIRATES_D3D9GLES_BUFTRACE): per stats-window lock and upload counts, so the fight's

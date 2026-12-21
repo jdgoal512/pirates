@@ -1138,18 +1138,31 @@ void* BufferLock(Device* d, Buffer* b, size_t offset, size_t size, LockMode mode
     if (mode == LockMode::ReadOnly) {
         return b->shadow.data() + offset;
     }
+    // The D3D9 contract: the game writes only [offset, offset + size) (size 0 = to the end) between Lock and Unlock,
+    // so the dirty range is that span, merged with whatever is already dirty. The upload moves just the range --
+    // whole-shadow uploads moved 17x what the locks wrote (the 2026-12-21 census). A Discard lock replaces the whole
+    // contents, so it dirties the whole buffer whatever its span: a later narrower lock must not narrow it back
+    // (the GPU copy holds pre-Discard data outside the span, and lastMode alone would have been overwritten).
+    size_t locked = size != 0 ? std::min(size, b->length - offset) : b->length - offset;
+    if (mode == LockMode::Discard) {
+        b->dirtyLo = 0;
+        b->dirtyHi = b->length;
+    } else if (!b->dirty) {
+        b->dirtyLo = offset;
+        b->dirtyHi = offset + locked;
+    } else {
+        b->dirtyLo = std::min(b->dirtyLo, offset);
+        b->dirtyHi = std::max(b->dirtyHi, offset + locked);
+    }
+    b->dirty = true;
+    b->lastMode = (uint8_t)mode;
     if (BufTrace()) {
-        // The D3D9 contract: size 0 locks to the end of the buffer; the game may write only this range. The census
-        // counts it against the whole-buffer upload to see whether partial locks (a dirty-range upload's fuel) exist.
-        size_t locked = size != 0 ? std::min(size, b->length - offset) : b->length - offset;
         b->locks++;
         b->lockBytes += locked;
         if (offset == 0 && locked == b->length) {
             b->fullLocks++;
         }
     }
-    b->dirty = true;
-    b->lastMode = (uint8_t)mode;
     return b->shadow.data() + offset;
 }
 
@@ -1459,27 +1472,34 @@ void ApplySamplerState(Device* d, Texture* t, const SamplerDesc& s) {
 // ---- Buffer and transient uploads ------------------------------------------------------------------
 
 // Uploads a dirty buffer's shadow and returns the bytes moved (0 when nothing was dirty): the callers add it to the
-// window's statBufBytes, the census line's KB beside the vbuf count.
+// window's statBufBytes, the census line's KB beside the vbuf count. The range written since the last upload is all
+// that moves (glBufferSubData into the dirty span), except for the first upload (the allocation does not exist yet)
+// and a Discard lock (the game replaces the contents; the upload orphanes a fresh allocation of the whole buffer).
 size_t UploadBuffer(Buffer* b) {
     if (b == nullptr || !b->dirty) {
         return 0;
     }
+    size_t moved;
     if (b->gl == 0 || b->lastMode == (uint8_t)LockMode::Discard) {
         if (b->gl == 0) {
             glGenBuffers(1, &b->gl);
         }
         glBindBuffer(GL_ARRAY_BUFFER, b->gl);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)b->shadow.size(), b->shadow.data(), GL_DYNAMIC_DRAW);
+        moved = b->shadow.size();
     } else {
+        size_t lo = std::min(b->dirtyLo, b->shadow.size());
+        size_t hi = std::min(std::max(b->dirtyHi, lo), b->shadow.size());
         glBindBuffer(GL_ARRAY_BUFFER, b->gl);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)b->shadow.size(), b->shadow.data());
+        glBufferSubData(GL_ARRAY_BUFFER, (GLsizeiptr)lo, (GLsizeiptr)(hi - lo), b->shadow.data() + lo);
+        moved = hi - lo;
     }
     if (BufTrace()) {
         b->uploads++;
-        b->uploadBytes += b->shadow.size();
+        b->uploadBytes += moved;
     }
     b->dirty = false;
-    return b->shadow.size();
+    return moved;
 }
 
 // A transient buffer (a UP stream or the fan expansion): grown to `size` and filled with `data`.
