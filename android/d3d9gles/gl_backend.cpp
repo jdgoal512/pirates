@@ -87,41 +87,81 @@ bool HasError(const char* what) {
     return true;
 }
 
-// glGetQueryObjectui64v's type and runtime resolver: the NDK's GLES3 stub lib carries neither the declaration nor
-// the symbol, but the device's GLES3 driver should (GLES 3.0 core). Null when no route finds it; the GPU timer
-// turns itself off rather than guessing. Every route logs what it found or why it failed -- the tablet answered
-// the dlopen-by-name route with "gpu off(no ui64v)" and the SDL route with the same, and which of the two failed
-// (and why) is exactly what the log has to say before the next guess.
+// The GPU timer's query-result reads, resolved at runtime. The NDK's GLES3 headers declare neither and its stub
+// libGLESv3.so carries only the 32-bit one; the tablet's diagnostics (2026-12-21) showed the 64-bit entry point
+// missing from every conventional route -- SDL answered "undefined symbol: _glGetQueryObjectui64v" (it tries the
+// underscore-prefixed vendor spelling too), and dlsym on both libGLESv3.so and libGLESv2.so was null, while
+// glGenQueries/glBeginQuery/glEndQuery (linked directly) all work. So: a generic multi-route search (the process
+// symbol table, SDL, dlopen of each GLES lib under both spellings, then eglGetProcAddress itself), and a 32-bit
+// read as the fallback -- a frame is never 4.3 s long, so its low 32 ns fit any window we measure. glGetQuery-
+// Objectuiv is declared weak here: where the system lib lacks it the reference is simply null, not a load failure.
 typedef void (*PFN_glGetQueryObjectui64v)(GLuint id, GLenum pname, GLuint64* params);
+typedef void (*PFN_glGetQueryObjectuiv)(GLuint id, GLenum pname, GLuint* params);
+extern "C" {
+__attribute__((weak)) void glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* params);
+}
+
+// Every route a GL entry point can hide behind on Android, in cost order; each verdict logs, because on this
+// tablet the interesting fact has been "which route, and why not the others" all along.
+void* ResolveGLProc(const char* name) {
+    char underscored[64];
+    snprintf(underscored, sizeof(underscored), "_%s", name);
+    if (void* sym = dlsym(RTLD_DEFAULT, name)) {
+        Log("gl proc %s: found in the process symbol table", name);
+        return sym;
+    }
+    if (SDL_FunctionPointer sym = SDL_GL_GetProcAddress(name)) {
+        Log("gl proc %s: found via SDL", name);
+        return (void*)sym;
+    }
+    Log("gl proc %s: SDL has none (%s)", name, SDL_GetError());
+    for (const char* libName : {"libGLESv3.so", "libGLESv2.so"}) {
+        void* lib = dlopen(libName, RTLD_NOW);
+        if (lib == nullptr) {
+            Log("gl proc %s: dlopen(%s) failed: %s", name, libName, dlerror());
+            continue;
+        }
+        for (const char* candidate : {name, (const char*)underscored}) {
+            if (void* sym = dlsym(lib, candidate)) {
+                Log("gl proc %s: found via dlopen(%s) as %s", name, libName, candidate);
+                return sym;
+            }
+        }
+    }
+    // eglGetProcAddress itself: the loader every GL extension goes through, asked directly rather than via SDL.
+    void* egl = dlopen("libEGL.so", RTLD_NOW);
+    if (egl != nullptr) {
+        void* (*eglGetProcAddress)(const char*) =
+            (void* (*)(const char*))dlsym(egl, "eglGetProcAddress");
+        if (eglGetProcAddress != nullptr) {
+            for (const char* candidate : {name, (const char*)underscored}) {
+                if (void* sym = eglGetProcAddress(candidate)) {
+                    Log("gl proc %s: found via eglGetProcAddress as %s", name, candidate);
+                    return sym;
+                }
+            }
+            Log("gl proc %s: eglGetProcAddress has none", name);
+        }
+    }
+    Log("gl proc %s: no route has it", name);
+    return nullptr;
+}
+
 PFN_glGetQueryObjectui64v GetQueryObjectui64v() {
-    static PFN_glGetQueryObjectui64v fn = [] {
-        const char* name = "glGetQueryObjectui64v";
-        // 1) The process's global symbol table: libpirates64.so links the system's GLESv3 (CMakeLists), so if the
-        //    runtime driver exports the entry point it is already reachable without opening anything.
-        if (void* sym = dlsym(RTLD_DEFAULT, name)) {
-            Log("gpu timer resolver: found via the process symbol table");
-            return (PFN_glGetQueryObjectui64v)sym;
+    static PFN_glGetQueryObjectui64v fn =
+        (PFN_glGetQueryObjectui64v)ResolveGLProc("glGetQueryObjectui64v");
+    return fn;
+}
+
+// The 32-bit read: the weak direct reference first (the app links the system GLESv3, so where the runtime lib
+// exports it the linker has already bound it), then the generic search.
+PFN_glGetQueryObjectuiv GetQueryObjectuiv() {
+    static PFN_glGetQueryObjectuiv fn = [] {
+        if (&glGetQueryObjectuiv != nullptr) {
+            Log("gl proc glGetQueryObjectuiv: bound directly by the linker");
+            return &glGetQueryObjectuiv;
         }
-        // 2) SDL: it owns the context and the driver behind it (eglGetProcAddress, dlsym as fallback).
-        if (SDL_FunctionPointer sym = SDL_GL_GetProcAddress(name)) {
-            Log("gpu timer resolver: found via SDL");
-            return (PFN_glGetQueryObjectui64v)sym;
-        }
-        Log("gpu timer resolver: SDL has no %s (%s)", name, SDL_GetError());
-        // 3) Last resort: open the GLES libs by name, logging each failure's reason.
-        for (const char* libName : {"libGLESv3.so", "libGLESv2.so"}) {
-            void* lib = dlopen(libName, RTLD_NOW);
-            if (lib == nullptr) {
-                Log("gpu timer resolver: dlopen(%s) failed: %s", libName, dlerror());
-                continue;
-            }
-            if (void* sym = dlsym(lib, name)) {
-                Log("gpu timer resolver: found via dlopen(%s)", libName);
-                return (PFN_glGetQueryObjectui64v)sym;
-            }
-            Log("gpu timer resolver: dlsym(%s, %s) is null", libName, name);
-        }
-        return (PFN_glGetQueryObjectui64v)nullptr;
+        return (PFN_glGetQueryObjectuiv)ResolveGLProc("glGetQueryObjectuiv");
     }();
     return fn;
 }
@@ -2378,13 +2418,27 @@ void Present(Device* d) {
         } else {
             if (d->statGpuPending) {
                 PFN_glGetQueryObjectui64v read64 = GetQueryObjectui64v();
-                if (read64 == nullptr) {
+                PFN_glGetQueryObjectuiv read32 = read64 != nullptr ? nullptr : GetQueryObjectuiv();
+                if (read64 == nullptr && read32 == nullptr) {
                     d->gpuTimerOn = false;
-                    snprintf(d->gpuOffReason, sizeof(d->gpuOffReason), "no ui64v");
-                    Log("gpu timer off: no glGetQueryObjectui64v on this stack");
-                } else {
+                    snprintf(d->gpuOffReason, sizeof(d->gpuOffReason), "no read");
+                    Log("gpu timer off: neither query-result read exists on this stack");
+                } else if (read64 != nullptr) {
                     GLuint64 ns = 0;
                     read64(d->gpuQuery, GL_QUERY_RESULT, &ns);
+                    if (HasError("gpu query result")) {
+                        d->gpuTimerOn = false;
+                        snprintf(d->gpuOffReason, sizeof(d->gpuOffReason), "read");
+                        Log("gpu timer off: the result read errors on this stack");
+                    } else {
+                        d->statGpuNs += ns;
+                        d->statGpuDone++;
+                    }
+                } else {
+                    // The 32-bit read: the low 32 ns of the elapsed time. A frame would have to run 4.3 s for the
+                    // high bits to matter; the stats would show an implausibly small gpu N if they ever did.
+                    GLuint ns = 0;
+                    read32(d->gpuQuery, GL_QUERY_RESULT, &ns);
                     if (HasError("gpu query result")) {
                         d->gpuTimerOn = false;
                         snprintf(d->gpuOffReason, sizeof(d->gpuOffReason), "read");
