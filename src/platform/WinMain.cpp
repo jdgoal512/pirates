@@ -1549,10 +1549,11 @@ static void FitWindowToResolution(int width, int height) {
 // during a drag: Windows' modal sizing loop holds the thread.
 static void OnWindowResized(HWND hWnd) {
     if (g_windowMode != WMODE_Windowed || s_bFittingWindow || s_bInSizeMove || g_spRenderer == NULL ||
-#if defined(PIRATES_MACOS)
-        g_bHeadlessTest ||
-#endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
+        // A scripted run's window is hidden, and on Android its client rect is the screen's whatever size the config
+        // asked for: taking it as the resolution clobbers the config on every headless run (measured: a 640x480
+        // config came out 2000x1092, the window's size mid-resize).
+        g_bHeadlessTest ||
         SdlIsMinimized()) {
 #else
         IsIconic(hWnd)) {
