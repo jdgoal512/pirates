@@ -111,6 +111,8 @@ struct Device {
     unsigned long long statUpUploads = 0;
     unsigned long long statBufUploads = 0;
     unsigned long long statBufBytes = 0;  // the bytes the game-buffer uploads moved (the KB beside the vbuf count)
+    unsigned long long statBufCreated = 0;  // buffer churn, for the census line: a buffer destroyed mid-window takes
+    unsigned long long statBufDestroyed = 0;  // its counters with it, so the census can undercount the vbuf column
     // The live buffers, for the census line (PIRATES_D3D9GLES_BUFTRACE): created and destroyed on the render
     // thread only (the same thread the GL work runs on), so no locking; the erase is O(n) over a few hundred.
     std::vector<Buffer*> buffers;

@@ -1108,6 +1108,7 @@ Buffer* BufferCreate(Device* d, size_t length) {
     // No GL allocation yet: the first draw uploads the shadow (a fresh glBufferData for the first Discard lock,
     // glBufferSubData into the live allocation otherwise).
     d->buffers.push_back(b);
+    d->statBufCreated++;
     return b;
 }
 
@@ -1121,6 +1122,7 @@ void BufferDestroy(Device* d, Buffer* b) {
             d->buffers.erase(it);
         }
     }
+    d->statBufDestroyed++;
     if (b->gl != 0) {
         glDeleteBuffers(1, &b->gl);
         b->gl = 0;
@@ -2628,9 +2630,10 @@ void Present(Device* d) {
             }
             char line[1024];
             int n = snprintf(line, sizeof(line),
-                             "bufs: live %zu, %llu locks (%llu full, %.0f KB) -> %llu uploads (%.0f KB) | top:",
-                             d->buffers.size(), totLocks, totFull, (double)totLockBytes / 1024.0, totUp,
-                             (double)totUpBytes / 1024.0);
+                             "bufs: live %zu, %llu frames, +%llu/-%llu, %llu locks (%llu full, %.0f KB) -> "
+                             "%llu uploads (%.0f KB) | top:",
+                             d->buffers.size(), d->statsFrames, d->statBufCreated, d->statBufDestroyed, totLocks,
+                             totFull, (double)totLockBytes / 1024.0, totUp, (double)totUpBytes / 1024.0);
             unsigned shown = 0;
             for (Buffer* b : active) {
                 if (shown >= 8 || (size_t)n >= sizeof(line) - 96) {
@@ -2663,6 +2666,8 @@ void Present(Device* d) {
         d->statUpUploads = 0;
         d->statBufUploads = 0;
         d->statBufBytes = 0;
+        d->statBufCreated = 0;
+        d->statBufDestroyed = 0;
         d->statTexUploads = 0;
         d->statTexBytes = 0;
         d->statProgSwitches = 0;
