@@ -6,9 +6,10 @@
 #include <NiTPointerList.h>
 #include <NiTextureAccumulator.h>
 
-// /noglow (debug, the cmdline file on device): skips both glow passes -- the cotton-sail bloom
-// (AdvancedLighting::RenderReflectiveGlow) and the advanced lighting's world glow -- so a sail-trail artifact can be
-// told apart from the rest of the frame.
+// Skips both glow passes -- the cotton-sail bloom (AdvancedLighting::RenderReflectiveGlow) and the advanced
+// lighting's world glow. On by default on Android (the bloom's render-to-texture path is broken in the d3d9gles
+// backend: a bright top-left region and a sail trail in sea battles); the /noglow cmdline flag forces it off on the
+// other platforms for an A/B.
 extern bool g_bNoSailGlow;
 
 // The frame: RenderFrame runs one (input clocks, scene updates, DrawScene, present, the screen flash), DrawScene draws

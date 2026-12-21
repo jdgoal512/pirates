@@ -1899,8 +1899,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_bClipCursor = false;
     }
 #endif
-    // The glow passes off (the cotton-sail bloom's trail artifact A/B): game-side, so a plain global, not an env.
+    // The glow passes off. On Android the cotton-sail bloom is off by default: on the d3d9gles backend it leaves a
+    // bright hard-edged region over the top-left of the screen and a glow trailing the player ship's sails in sea
+    // battles (2026-12-21, SM-P613/Adreno 618), and the pass costs two render-texture create/destroy plus a
+    // full-screen additive composite every frame. /noglow forces it off on the other platforms for an A/B; desktop
+    // keeps the bloom.
     g_bNoSailGlow = strstr(lpCmdLine, "/noglow") != NULL;
+#ifdef PIRATES_ANDROID
+    g_bNoSailGlow = true;
+#endif
     // The Android d3d9gles backends' per-draw bisects (gl_backend.cpp reads the variables at the first draw; the
     // cmdline file is the device-side switch, adb shell is not available to the tester). /gpudraw measures each
     // draw's GPU time (glFinish-bounded; the frame's wall time under it is meaningless); /cpudraw measures each
