@@ -1502,6 +1502,7 @@ void Draw(Device* d, const DrawCall& draw) {
     if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
         return;
     }
+    d->drawsThisFrame++;
     if (TraceDraws()) {
         static unsigned dumpIndex = 0;
         if (dumpIndex < kDumpWindow) {
@@ -2107,6 +2108,27 @@ void Present(Device* d) {
     }
     SDL_GL_SwapWindow(d->window);
     d->presented++;
+    // The frame-stats log: every 60 frames, one line -- wall time per frame and draws per frame. CPU-bound shows a
+    // high draw count with the wall time tracking it; a low draw count with a long wall time points at the GPU or
+    // a stall. (A GL_TIME_ELAPSED GPU timer was tried here and removed: it upset the emulator's ANGLE stack --
+    // INVALID_OPERATION on every blit after the first campaign draw.)
+    d->statsFrames++;
+    d->frameDraws += d->drawsThisFrame;
+    d->drawsThisFrame = 0;
+    int64_t nowMs = (int64_t)SDL_GetTicks();  // SDL3's SDL_GetTicks is already 64-bit
+    if (d->statsLastMs == 0) {
+        d->statsLastMs = nowMs;
+    }
+    if (d->statsFrames >= 60) {
+        int64_t spanMs = nowMs - d->statsLastMs;
+        double msPerFrame = spanMs > 0 ? (double)spanMs / (double)d->statsFrames : 0.0;
+        double fps = spanMs > 0 ? (double)d->statsFrames * 1000.0 / (double)spanMs : 0.0;
+        double drawsPerFrame = (double)d->frameDraws / (double)d->statsFrames;
+        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame", msPerFrame, fps, drawsPerFrame);
+        d->statsFrames = 0;
+        d->frameDraws = 0;
+        d->statsLastMs = nowMs;
+    }
     // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
     // in the log even when the draw trace itself has gone quiet.
     if (TraceDraws() && (d->presented == 1 || d->presented % 300 == 0)) {

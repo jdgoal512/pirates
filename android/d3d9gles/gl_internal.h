@@ -84,6 +84,12 @@ struct Device {
     unsigned samples = 1;
     unsigned presentInterval = 0;
 
+    // Frame statistics, logged every 60 frames (the lag triage): draws since the last log and wall time per frame.
+    unsigned long long statsFrames = 0;
+    unsigned long long frameDraws = 0;
+    unsigned long long drawsThisFrame = 0;
+    int64_t statsLastMs = 0;
+
     Texture* backBuffer = nullptr;  // owned; Resize replaces it (the handle changes)
 
     // The framebuffer the draws, clears and copies go through: re-attached when the targets change. `fboColor` is

@@ -29,20 +29,33 @@ struct Mode {
 
 std::vector<Mode> DisplayModes() {
     std::vector<Mode> modes;
+    auto add = [&modes](Mode mode) {
+        for (const Mode& other : modes) {
+            if (other.width == mode.width && other.height == mode.height && other.refresh == mode.refresh) {
+                return;
+            }
+        }
+        modes.push_back(mode);
+    };
     SDL_DisplayID display = SDL_GetPrimaryDisplay();
     int count = 0;
     SDL_DisplayMode** list = SDL_GetFullscreenDisplayModes(display, &count);
     for (int i = 0; list != nullptr && i < count; i++) {
-        Mode mode = {(UINT)list[i]->w, (UINT)list[i]->h, (UINT)(list[i]->refresh_rate + 0.5f)};
-        bool known = false;
-        for (const Mode& other : modes) {
-            known = known || (other.width == mode.width && other.height == mode.height && other.refresh == mode.refresh);
-        }
-        if (!known) {
-            modes.push_back(mode);
-        }
+        add({(UINT)list[i]->w, (UINT)list[i]->h, (UINT)(list[i]->refresh_rate + 0.5f)});
     }
     SDL_free(list);
+#ifdef __ANDROID__
+    // Android: SDL enumerates the panel's own mode only, so the game's resolution slider would have exactly one
+    // step and the back buffer could never be smaller than the panel. The present blit stretches the back buffer
+    // to the window and ScaleMouseToBackBuffer maps input, so common sizes below the panel's are a real
+    // fill-rate lever; the desktop's own size still sorts first (the game's BuildModeList).
+    static const Mode kSmallerModes[] = {
+        {1920, 1080, 60}, {1600, 900, 60}, {1366, 768, 60}, {1280, 720, 60}, {1024, 768, 60}, {800, 600, 60},
+    };
+    for (const Mode& mode : kSmallerModes) {
+        add(mode);
+    }
+#endif
     return modes;
 }
 

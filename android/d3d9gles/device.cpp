@@ -228,6 +228,8 @@ HRESULT D3D9Device::Init(D3DPRESENT_PARAMETERS* parameters) {
     m_link->gles = m_gles;
     m_parameters = *parameters;
     ResetState(&m_state, parameters->BackBufferWidth, parameters->BackBufferHeight);
+    Log("device: backbuffer %ux%u, %u samples, interval %u", (unsigned)parameters->BackBufferWidth,
+        (unsigned)parameters->BackBufferHeight, m_samples, (unsigned)parameters->PresentationInterval);
     return BuildBackBuffer(parameters);
 }
 
@@ -330,6 +332,8 @@ HRESULT D3D9Device::Reset(D3DPRESENT_PARAMETERS* parameters) {
     ReleaseStateObjects(&m_state);
     ResetState(&m_state, parameters->BackBufferWidth, parameters->BackBufferHeight);
     m_inScene = false;
+    Log("device reset: backbuffer %ux%u, %u samples, interval %u", (unsigned)parameters->BackBufferWidth,
+        (unsigned)parameters->BackBufferHeight, m_samples, (unsigned)parameters->PresentationInterval);
     return BuildBackBuffer(parameters);
 }
 
