@@ -145,12 +145,26 @@ struct Device {
     // Shader ids: unique and non-zero per device (0 is the fixed-function stage's id in a program key).
     uint64_t nextShaderId = 0;
 
-    // The fixed-function uber-shader: one program, compiled at the first FF draw, its state read from fc/kw/ccFmt.
-    GLuint ffProgram = 0;
-    bool ffTried = false;
-    GLint ffFc = -1, ffKw = -1, ffCcFmt = -1, ffDbg = -1, ffTex[8] = {};
-    FFKey lastKey = {};
-    bool keyValid = false;
+    // The fixed-function pixel-stage variants: one program per active-stage count (0..kFFStages), each compiled
+    // lazily at the first FF draw that needs it, its state read from fc/kw/ccFmt. ESSL 3.00 has no specialization
+    // constants, so ff_glsl.h's FFPixelGlslFor generates one source per count -- the uber's 8 unrolled stages cost
+    // the fight's fragment stage ~4x a constant-color pixel on Adreno (gpu 184 vs 44 ms, the 2026-12-21 battery),
+    // and a draw never runs a stage past its chain's end, so an N-stage unroll is exact. The per-stage bodies are
+    // the uber's character for character; only their count differs.
+    struct FfProgram {
+        GLuint program = 0;
+        bool tried = false;   // compile attempted; a failure stays failed and its draws are skipped (logged once)
+        GLint fc = -1, kw = -1, ccFmt = -1, dbg = -1;
+        GLint tex[8] = {};    // the sampler uniform locations tex0..tex7 (-1 where not declared)
+        FFKey lastKey = {};   // kw uploads on key change
+        bool keyValid = false;
+    };
+    FfProgram ffPrograms[kFFStages + 1];
+    // The stage census (per stats window): how many draws the fixed-function pixel stage serves per active-stage
+    // count, and of those how many carry a translated vertex stage (the mixed draws the variant pool does not yet
+    // reach -- they take FFPixelGlslFor(kFFStages), the uber). Says what the specialization pays for.
+    unsigned long long statFfStages[kFFStages + 1] = {};
+    unsigned long long statFfMixed = 0;
 
     // The blit program (present, StretchRect, CopyTexture, and the alpha-one shadow blit through its flag).
     GLuint blitProgram = 0;

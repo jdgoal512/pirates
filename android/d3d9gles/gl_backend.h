@@ -228,6 +228,9 @@ struct DrawCall {
     StreamBinding streams[kMaxStreams];
 
     FFKey key;               // the fixed-function pipeline (when vs or ps is null)
+    uint8_t ffStages;        // the fixed-function pixel stage's active-stage count (0..kFFStages): the draw's chain
+                             // ends at its first disabled stage, so this picks the uber-shader variant (ffPrograms).
+                             // Meaningless when ps is a translated shader; 0 by the memset in BuildDraw.
     FFConstants constants;
     Shader* vs;              // translated shaders: null means the fixed-function stage
     Shader* ps;

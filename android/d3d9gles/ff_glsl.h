@@ -27,6 +27,10 @@
 //   sampling fixedfunc.metal's bias(0) variant performs.
 #pragma once
 
+#include <cstdio>
+#include <cstring>
+#include <string>
+
 namespace d3d9gles::gl {
 
 // ---- The fixed-function vertex stage --------------------------------------------------------------------------------
@@ -365,7 +369,7 @@ void main() {
 
 // ---- The fixed-function pixel stage --------------------------------------------------------------------------------
 
-inline constexpr const char* kFFPixelGlsl = R"ESSL(#version 300 es
+inline constexpr const char* kFFPixelGlslTemplate = R"ESSL(#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
@@ -406,6 +410,14 @@ out vec4 sm1o_color;
 // 2 a constant (is any geometry landing here at all, ignoring shading), 3 the raw stage-0 texture sample, 4 the raw
 // vertex colour / lighting. Each returns before the stage machine runs.
 uniform int dbgMode;
+//
+// @@VARIANTS@@ This source is the 8-stage template: FFPixelGlslFor(n) below replaces the //@@FF_STAGE_BLOCKS@@
+// marker with n unrolled RUN_STAGE blocks, one program per active-stage count (the device's ffPrograms pool).
+// ESSL 3.00 has no
+// specialization constants, and the uber's 8 unrolled stages -- every sampler statically live, the 27-case stageOp
+// switch expanded eight times -- cost the fight's fragment stage ~4x a constant-color pixel on Adreno (gpu 184 vs
+// 44 ms, the 2026-12-21 battery); a draw's chain ends at its first disabled stage (ff_state's active count), so a
+// draw with N active stages never runs stage N and beyond and an N-stage unroll is exact.
 
 #define PS_FLAGS kw[10]
 uint psOpsWord(int i) { return kw[11 + i]; }
@@ -610,14 +622,7 @@ void main() {
     state.premodulateColor = false;
     state.premodulateAlpha = false;
     bool stopped = false;
-    RUN_STAGE(0, sm1o_t0)
-    RUN_STAGE(1, sm1o_t1)
-    RUN_STAGE(2, sm1o_t2)
-    RUN_STAGE(3, sm1o_t3)
-    RUN_STAGE(4, sm1o_t4)
-    RUN_STAGE(5, sm1o_t5)
-    RUN_STAGE(6, sm1o_t6)
-    RUN_STAGE(7, sm1o_t7)
+    //@@FF_STAGE_BLOCKS@@
 
     if (bits(PS_FLAGS, 0, 1) != 0u) {
         state.current.rgb += sm1o_d1.rgb;
@@ -653,6 +658,33 @@ void main() {
     sm1o_color = state.current;
 }
 )ESSL";
+
+// The fixed-function pixel stage specialized to `stages` active stages (0..8): the template above with exactly that
+// many unrolled RUN_STAGE blocks in place of the marker. A draw's chain ends at its first disabled stage (or at a
+// stage whose combiner reads an unbound texture), so a draw with N active stages never executes stage N and beyond
+// and the unroll is exact -- the per-stage bodies are the uber's, character for character; only their count differs.
+// The device compiles one program per count it meets (gl_backend's ffPrograms pool) and picks by the draw's
+// build.activeStages. FFPixelGlslFor(kFFStages) is the old uber, for the mixed draws (translated vertex stage +
+// fixed-function pixel stage) whose program cache is not keyed on the stage count.
+inline std::string FFPixelGlslFor(unsigned stages) {
+    if (stages > kFFStages) {
+        stages = kFFStages;
+    }
+    std::string src(kFFPixelGlslTemplate);
+    static const char marker[] = "//@@FF_STAGE_BLOCKS@@";
+    size_t at = src.find(marker);
+    if (at == std::string::npos) {
+        return src;  // the marker is gone: the template still compiles (the marker is a comment), stages all run
+    }
+    char block[48];
+    std::string blocks;
+    for (unsigned i = 0; i < stages; i++) {
+        snprintf(block, sizeof(block), "    RUN_STAGE(%u, sm1o_t%u)\n", i, i);
+        blocks += block;
+    }
+    src.replace(at, sizeof(marker) - 1, blocks);
+    return src;
+}
 
 // ---- The blit program ----------------------------------------------------------------------------------------------
 // One program for every texel-rectangle copy: Present (back buffer to window, alpha forced to 1), StretchRect,

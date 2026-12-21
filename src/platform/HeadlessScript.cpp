@@ -27,7 +27,7 @@ const int CMD_QUEUE_CAPACITY = 32;
 struct HeadlessAction {
     DWORD timeMs;
     char verb[8];
-    char arg[32];
+    char arg[MAX_PATH];  // a `shot`'s path rides here: the old 32 bytes silently truncated an absolute one
     int x;
     int y;
     float fx;  // `stick`'s x and y, `trigger`'s value
@@ -45,7 +45,7 @@ int s_headlessActionCount;
 volatile LONG s_headlessHeld[256];
 // A `shot` action's file, taken by the next HeadlessCaptureFrame.
 CRITICAL_SECTION s_shotLock;
-char s_shotPath[32];
+char s_shotPath[MAX_PATH];
 bool s_bShotLockReady;
 // `cmd` lines waiting for the game's thread (RunHeadlessCommands), under s_shotLock.
 char s_commandQueue[CMD_QUEUE_CAPACITY][CMD_TEXT_CAPACITY];
@@ -398,7 +398,8 @@ DWORD HeadlessScriptRun() {
 #endif
         } else if (strcmp(action.verb, "shot") == 0) {
             EnterCriticalSection(&s_shotLock);
-            strcpy(s_shotPath, action.arg);
+            strncpy(s_shotPath, action.arg, sizeof(s_shotPath) - 1);
+            s_shotPath[sizeof(s_shotPath) - 1] = '\0';
             LeaveCriticalSection(&s_shotLock);
         } else if (strcmp(action.verb, "cmd") == 0) {
             EnterCriticalSection(&s_shotLock);
@@ -509,7 +510,7 @@ void StartHeadlessScript(HWND window, const char* commandLine) {
     int capacity = 64;
     s_headlessActions = (HeadlessAction*)malloc(capacity * sizeof(HeadlessAction));
     DWORD previous = 0;
-    char line[256];
+    char line[640];  // a `shot`'s MAX_PATH arg plus the time, verb and numbers; fgets would split a longer line
     int lineNumber = 0;
     while (fgets(line, sizeof(line), file) != NULL) {
         lineNumber++;
@@ -519,17 +520,17 @@ void StartHeadlessScript(HWND window, const char* commandLine) {
         }
         char timeText[16];
         HeadlessAction action = {};
-        int fields = sscanf(line, "%15s %7s %31s %d %d", timeText, action.verb, action.arg, &action.x, &action.y);
+        int fields = sscanf(line, "%15s %7s %255s %d %d", timeText, action.verb, action.arg, &action.x, &action.y);
         if (fields < 2) {
             continue;
         }
         if (strcmp(action.verb, "click") == 0 || strcmp(action.verb, "move") == 0) {
             sscanf(line, "%15s %7s %d %d", timeText, action.verb, &action.x, &action.y);
         } else if (strcmp(action.verb, "stick") == 0) {
-            sscanf(line, "%15s %7s %31s %f %f %d", timeText, action.verb, action.arg, &action.fx, &action.fy,
+            sscanf(line, "%15s %7s %255s %f %f %d", timeText, action.verb, action.arg, &action.fx, &action.fy,
                    &action.x);
         } else if (strcmp(action.verb, "trigger") == 0) {
-            sscanf(line, "%15s %7s %31s %f %d", timeText, action.verb, action.arg, &action.fx, &action.x);
+            sscanf(line, "%15s %7s %255s %f %d", timeText, action.verb, action.arg, &action.fx, &action.x);
         } else if (strcmp(action.verb, "cmd") == 0) {
             // The rest of the line, as typed into the console.
             const char* rest = strstr(line, "cmd") + strlen("cmd");
@@ -660,7 +661,8 @@ void HeadlessCaptureFrame() {
     }
     char path[sizeof(s_shotPath)];
     EnterCriticalSection(&s_shotLock);
-    strcpy(path, s_shotPath);
+    strncpy(path, s_shotPath, sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
     s_shotPath[0] = '\0';
     LeaveCriticalSection(&s_shotLock);
     if (path[0] == '\0') {

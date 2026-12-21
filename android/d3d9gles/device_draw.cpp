@@ -287,6 +287,8 @@ bool D3D9Device::BuildDraw(gl::DrawCall* c, D3DPRIMITIVETYPE type, UINT primitiv
     FFBuild build;
     // A translated stage reads neither the fixed-function key nor its constants: only what a fixed-function stage uses is built.
     BuildFFKey(m_state, flags, bound, &c->key, &build, vertexShader == nullptr, pixelShader == nullptr);
+    // The pixel stage's variant selector: the chain's length, whether or not a translated pixel shader replaces it.
+    c->ffStages = (uint8_t)build.activeStages;
     if (vertexShader == nullptr || pixelShader == nullptr) {
         BuildFFConstants(m_state, flags, &c->constants);
     }

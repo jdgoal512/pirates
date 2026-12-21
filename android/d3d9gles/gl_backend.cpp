@@ -1212,9 +1212,10 @@ namespace {
 
 // ---- Program choice ---------------------------------------------------------------------------------
 //
-// One fixed-function uber-shader (device->ffProgram, its state read from fc/kw/ccFmt) plus a cache of
-// (vs, ps, colorMask) programs for the translated stages and the mixed draws. A program compiles lazily at the
-// first draw that needs it; one that fails is cached with failed = true and its draws are skipped.
+// A pool of fixed-function pixel-stage variants (device->ffPrograms, one per active-stage count, its state read
+// from fc/kw/ccFmt) plus a cache of (vs, ps, colorMask) programs for the translated stages and the mixed draws. A
+// program compiles lazily at the first draw that needs it; one that fails is cached with failed = true and its
+// draws are skipped.
 
 // The vertex attribute pointer for a VtxFmt. Metal's mapping (pipelines.mm): Color is UBYTE4 normalized and the
 // shader swizzles it (.bgra, picked by ccFmt); UByte4 is raw; the N forms normalize; halves are GL_HALF_FLOAT.
@@ -1238,17 +1239,23 @@ void AttributePointer(GLuint location, VtxFmt format, GLsizei stride, const void
     }
 }
 
-bool EnsureFfProgram(Device* d) {
-    if (d->ffProgram != 0) {
+// The fixed-function program for a draw with `stages` active texture stages: the uber vertex stage against the
+// `stages`-unrolled pixel variant (FFPixelGlslFor), compiled lazily at the first draw that needs that count. The
+// vertex stage is the same source for every variant (recompiled per variant -- the counts a scene meets are few,
+// and a shared shader object across programs would outlive the links the same way).
+bool EnsureFfProgram(Device* d, unsigned stages) {
+    Device::FfProgram& ff = d->ffPrograms[stages];
+    if (ff.program != 0) {
         return true;
     }
-    if (d->ffTried) {
+    if (ff.tried) {
         return false;
     }
-    d->ffTried = true;
+    ff.tried = true;
+    std::string psSrc = FFPixelGlslFor(stages);
     auto t0 = std::chrono::steady_clock::now();
     GLuint vs = CompileStage(GL_VERTEX_SHADER, kFFVertexGlsl, "fixed-function vertex stage");
-    GLuint ps = CompileStage(GL_FRAGMENT_SHADER, kFFPixelGlsl, "fixed-function pixel stage");
+    GLuint ps = CompileStage(GL_FRAGMENT_SHADER, psSrc.c_str(), "fixed-function pixel stage");
     GLuint program = 0;
     if (vs != 0 && ps != 0) {
         program = LinkProgram(vs, ps, "fixed-function program");
@@ -1260,13 +1267,13 @@ bool EnsureFfProgram(Device* d) {
     if (program == 0) {
         return false;
     }
-    d->ffProgram = program;
-    d->ffFc = glGetUniformLocation(program, "fc");
-    d->ffKw = glGetUniformLocation(program, "kw");
-    d->ffCcFmt = glGetUniformLocation(program, "ccFmt");
-    d->ffDbg = glGetUniformLocation(program, "dbgMode");
+    ff.program = program;
+    ff.fc = glGetUniformLocation(program, "fc");
+    ff.kw = glGetUniformLocation(program, "kw");
+    ff.ccFmt = glGetUniformLocation(program, "ccFmt");
+    ff.dbg = glGetUniformLocation(program, "dbgMode");
     for (int i = 0; i < 8; i++) {
-        d->ffTex[i] = glGetUniformLocation(program, ("tex" + std::to_string(i)).c_str());
+        ff.tex[i] = glGetUniformLocation(program, ("tex" + std::to_string(i)).c_str());
     }
     d->stats.psoCreated++;
     d->stats.vertexFunctions++;
@@ -1307,7 +1314,10 @@ bool EnsureProgram(Device* d, const DrawCall& draw, uint32_t colorMask, GLuint* 
         psSrc = ps->source;
         p.psConstCount = ps->constCount;
     } else {
-        psSrc = kFFPixelGlsl;
+        // The mixed draw's fixed-function pixel half: the uber (all eight stages), because the program cache is
+        // keyed on (vs, ps, colorMask) and not on the FF chain's length. The stage census (statFfMixed) says
+        // whether these are worth keying a variant on too.
+        psSrc = FFPixelGlslFor(kFFStages);
     }
     auto t0 = std::chrono::steady_clock::now();
     GLuint glVs = CompileStage(GL_VERTEX_SHADER, vsSrc.c_str(), "vertex stage");
@@ -1762,6 +1772,15 @@ void Draw(Device* d, const DrawCall& draw) {
         return;
     }
     d->drawsThisFrame++;
+    // The stage census: the fixed-function pixel stage's draws per active-stage count (and of those, the mixed
+    // ones with a translated vertex stage). Says what the variant pool pays for: a scene of 1-2-stage draws gets
+    // small shaders; a scene of uber-stage draws does not. Skipped draws stay out, as the rest of the census does.
+    if (draw.ps == nullptr) {
+        d->statFfStages[draw.ffStages <= kFFStages ? draw.ffStages : 0]++;
+        if (draw.vs != nullptr) {
+            d->statFfMixed++;
+        }
+    }
     // The triangle census: a scene with few draws but huge meshes is vertex-bound, one with many tiny draws is
     // per-draw bound; the two look alike in the draw count alone.
     unsigned long long tris = 0;
@@ -1898,18 +1917,22 @@ void Draw(Device* d, const DrawCall& draw) {
     GLuint program = 0;
     Device::Program* prog = nullptr;
     bool isFf = (draw.vs == nullptr && draw.ps == nullptr);
+    // The variant the draw's fixed-function pixel stage compiles to (or would): the chain's length, clamped (the
+    // key builder cannot exceed kFFStages; the clamp keeps a malformed draw inside the pool).
+    unsigned ffStages = draw.ffStages <= kFFStages ? draw.ffStages : kFFStages;
+    Device::FfProgram* ff = isFf ? &d->ffPrograms[ffStages] : nullptr;
     GLint locFc = -1, locKw = -1, locCcFmt = -1, locCVs = -1, locCPs = -1;
     GLint texLoc[8] = {};
     if (isFf) {
-        if (!EnsureFfProgram(d)) {
+        if (!EnsureFfProgram(d, ffStages)) {
             d->stats.drawsSkippedNoPso++;
             return;
         }
-        program = d->ffProgram;
-        locFc = d->ffFc;
-        locKw = d->ffKw;
-        locCcFmt = d->ffCcFmt;
-        memcpy(texLoc, d->ffTex, sizeof(texLoc));
+        program = ff->program;
+        locFc = ff->fc;
+        locKw = ff->kw;
+        locCcFmt = ff->ccFmt;
+        memcpy(texLoc, ff->tex, sizeof(texLoc));
     } else {
         if (!EnsureProgram(d, draw, colorMask, &program)) {
             d->stats.drawsSkippedNoPso++;
@@ -1932,8 +1955,8 @@ void Draw(Device* d, const DrawCall& draw) {
     if (locFc >= 0) {
         glUniform4fv(locFc, 141, (const float*)&draw.constants);
     }
-    bool& keyValid = isFf ? d->keyValid : prog->keyValid;
-    FFKey& lastKey = isFf ? d->lastKey : prog->lastKey;
+    bool& keyValid = isFf ? ff->keyValid : prog->keyValid;
+    FFKey& lastKey = isFf ? ff->lastKey : prog->lastKey;
     if (locKw >= 0 && (!keyValid || memcmp(&lastKey, &draw.key, sizeof(FFKey)) != 0)) {
         glUniform1uiv(locKw, 27, (const GLuint*)&draw.key);
         lastKey = draw.key;
@@ -1943,13 +1966,14 @@ void Draw(Device* d, const DrawCall& draw) {
         glUniform1i(locCcFmt, ccFmt);
     }
     // The diagnostic override (PIRATES_D3D9GLES_DBG): uploaded only when set, so the shipped path is untouched.
-    if (isFf && d->ffDbg >= 0) {
+    // Every variant declares it (the early returns sit in the template), so any pool entry serves.
+    if (isFf && ff->dbg >= 0) {
         static const int dbgMode = [] {
             const char* value = getenv("PIRATES_D3D9GLES_DBG");
             return value != nullptr ? atoi(value) : 0;
         }();
         if (dbgMode != 0) {
-            glUniform1i(d->ffDbg, dbgMode);
+            glUniform1i(ff->dbg, dbgMode);
         }
     }
     // The translated stages' constants and per-draw blocks, on change.
@@ -2492,15 +2516,41 @@ void Present(Device* d) {
         } else {
             snprintf(gpuText, sizeof(gpuText), "gpu %.1f n=%llu", msGpu, d->statGpuDone);
         }
+        // The stage census (the variant pool's fuel): the fixed-function pixel stage's draws per active-stage
+        // count in the window ("ffst 1:210 2:98"), and of those the mixed ones (translated vertex stage, which
+        // take the uber pixel stage). Empty buckets are left out.
+        char ffText[192] = "ffst";
+        size_t fn = 4;
+        for (unsigned i = 0; i <= kFFStages && fn + 24 < sizeof(ffText); i++) {
+            if (d->statFfStages[i] == 0) {
+                continue;
+            }
+            char part[24];
+            int pn = snprintf(part, sizeof(part), " %u:%llu", i, d->statFfStages[i]);
+            if (pn <= 0 || fn + (size_t)pn >= sizeof(ffText)) {
+                break;
+            }
+            memcpy(ffText + fn, part, (size_t)pn);
+            fn += (size_t)pn;
+        }
+        if (d->statFfMixed != 0 && fn + 24 < sizeof(ffText)) {
+            char part[24];
+            int pn = snprintf(part, sizeof(part), " mixed:%llu", d->statFfMixed);
+            if (pn > 0 && fn + (size_t)pn < sizeof(ffText)) {
+                memcpy(ffText + fn, part, (size_t)pn);
+                fn += (size_t)pn;
+            }
+        }
+        ffText[fn] = '\0';
         Log("frame stats: %.1f ms/frame (%.1f fps), res %ux%u, %.0f draws/frame (%.0f tris, max %.0f), "
             "%.1f ms present / %.1f ms game, %s | "
-            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f",
+            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f | %s",
             msPerFrame, fps, statsBack != nullptr ? statsBack->width : d->width,
             statsBack != nullptr ? statsBack->height : d->height, drawsPerFrame, (double)d->statTris / f,
             (double)d->statMaxTris, msInPresent, msPerFrame - msInPresent, gpuText,
             (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
             (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statTexUploads / f,
-            (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f);
+            (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f, ffText);
         // The bisect's ranking for this window (inert unless /gpudraw: no rows ever fill otherwise).
         LogDrawCostRanking(d, f);
         d->statWindows++;
@@ -2519,6 +2569,8 @@ void Present(Device* d) {
         d->statProgSwitches = 0;
         d->statTris = 0;
         d->statMaxTris = 0;
+        memset(d->statFfStages, 0, sizeof(d->statFfStages));
+        d->statFfMixed = 0;
         d->statsLastMs = nowMs;
     }
     // A TraceDraws heartbeat: the first frame and then every 300th, so a stalled or crawling render loop is visible
@@ -2662,8 +2714,10 @@ void Destroy(Device* d) {
         return;
     }
     DestroyBackBuffer(d);
-    if (d->ffProgram != 0) {
-        glDeleteProgram(d->ffProgram);
+    for (auto& ff : d->ffPrograms) {
+        if (ff.program != 0) {
+            glDeleteProgram(ff.program);
+        }
     }
     if (d->blitProgram != 0) {
         glDeleteProgram(d->blitProgram);
@@ -2718,7 +2772,12 @@ Stats GetStats(const Device* d) {
         return s;
     }
     s = d->stats;
-    s.pipelineCount = (d->ffProgram != 0 ? 1 : 0) + (d->blitProgram != 0 ? 1 : 0);
+    s.pipelineCount = (d->blitProgram != 0 ? 1 : 0);
+    for (const auto& ff : d->ffPrograms) {
+        if (ff.program != 0) {
+            s.pipelineCount++;
+        }
+    }
     for (const auto& kv : d->programs) {
         if (kv.second.program != 0) {
             s.pipelineCount++;
