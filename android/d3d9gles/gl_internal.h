@@ -127,12 +127,15 @@ struct Device {
     // spans the frame's draws and nothing of the present blit. The result is read after the swap -- and on a
     // GPU-bound frame that read DOES wait (the tablet's fight: game 115 ms = ~20 ms engine + the ~96 ms the read
     // blocks for), which serialises CPU and GPU: stable for A/B measurement, distorting for "how does it feel".
-    // /nogputimer (PIRATES_D3D9GLES_NOTIMER) turns the timer off for the latter. A stack that errors on the
+    // Measured 2026-12-21 (headless land battle, 1200x1892): 90 ms/frame with the timer on, 60 with it off -- the
+    // read piles the frame's GPU time onto the CPU's, every frame. So the timer is OFF by default now and
+    // /gputimer (PIRATES_D3D9GLES_GPUTIMER) turns it on for measurement runs. A stack that errors on the
     // queries disables them for the run, logged once.
     GLuint gpuQuery = 0;
-    bool gpuTimerOn = getenv("PIRATES_D3D9GLES_NOTIMER") == nullptr;
-    char gpuOffReason[48] = {0};  // why the timer turned off, for the stats line: the one-shot reason line fires
-                                  // at startup and scrolls away before a late logcat capture starts
+    bool gpuTimerOn = getenv("PIRATES_D3D9GLES_GPUTIMER") != nullptr;
+    char gpuOffReason[48] = "not requested";  // why the timer turned off, for the stats line: the one-shot reason
+                                              // line fires at startup and scrolls away before a late logcat capture
+                                              // starts; "not requested" is the default-off state
     bool statGpuPending = false;  // a query is live (begun at the last Present) and its result is due
     unsigned long long statGpuNs = 0;
     unsigned long long statGpuDone = 0;
