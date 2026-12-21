@@ -106,6 +106,7 @@ struct Device {
     unsigned long long statProgSwitches = 0;
     unsigned long long statTris = 0;       // triangles issued (list/3, strip/fan minus two), per stats window
     unsigned long long statMaxTris = 0;    // the largest single draw in the window
+    unsigned long long statWindows = 0;    // stats lines emitted (the bisect log dedupes per window)
     GLuint lastProgram = 0;  // the last program bound by Draw (reset at Present: switches are counted within a frame)
     // GPU time (GL_TIME_ELAPSED): one query per frame, begun at a Present and ended at the next one's start, so it
     // spans the frame's draws and nothing of the present blit. The result is read after the swap (the GPU has run

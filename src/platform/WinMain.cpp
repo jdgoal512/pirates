@@ -1898,6 +1898,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         g_bClipCursor = false;
     }
 #endif
+    // The Android d3d9gles backends' per-draw GPU bisect (gl_backend.cpp's DrawCostScope reads the variable at the
+    // first draw; the cmdline file is the device-side switch, adb shell is not available to the tester).
+#if !defined(_WIN32)
+    if (strstr(lpCmdLine, "/gpudraw") != NULL) {
+        setenv("PIRATES_D3D9GLES_GPUDRAW", "1", 1);
+    }
+#endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;
 #else

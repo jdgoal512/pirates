@@ -1521,6 +1521,110 @@ void DumpDraw(Device* d, const DrawCall& draw, unsigned index) {
     fclose(manifest);
 }
 
+// ---- Per-draw GPU bisect (PIRATES_D3D9GLES_GPUDRAW, the /gpudraw cmdline line) -------------------------
+// A glFinish on both sides of a draw's issue makes the delta that draw's own GPU time: the finish at the start
+// empties the queue, so no earlier work hides inside it. Draws over the threshold log once per signature per
+// stats window -- the ranking is the point, and the frame's wall time under this is meaningless (every draw
+// waits). The signature is the pixel shader, the triangle count and every colour stage's size: enough to name
+// the expensive draw(s) of a scene against the asset list. The render thread only; no lock.
+struct DrawCostEntry {
+    uint64_t key = 0;
+    unsigned window = 0;
+    unsigned count = 0;
+    double maxMs = 0.0;
+};
+constexpr unsigned kDrawCostEntries = 64;
+DrawCostEntry s_drawCost[kDrawCostEntries];
+
+struct DrawCostScope {
+    Device* device;
+    const DrawCall& draw;
+    uint64_t begin = 0;
+    bool active = false;
+
+    explicit DrawCostScope(Device* d, const DrawCall& call) : device(d), draw(call) {
+        static const bool on = getenv("PIRATES_D3D9GLES_GPUDRAW") != nullptr;
+        if (!on) {
+            return;
+        }
+        glFinish();  // the queue empty: what follows measures this draw alone
+        active = true;
+        begin = SDL_GetPerformanceCounter();
+    }
+    ~DrawCostScope() {
+        if (!active) {
+            return;
+        }
+        glFinish();
+        const uint64_t freq = SDL_GetPerformanceFrequency();
+        const double ms = (double)(SDL_GetPerformanceCounter() - begin) * 1000.0 / (freq != 0 ? freq : 1);
+        if (ms < 0.5) {
+            return;
+        }
+        unsigned long long tris = 0;
+        switch (draw.primitive) {
+            case PrimTriangleList: tris = draw.vertexCount / 3; break;
+            case PrimTriangleStrip:
+            case PrimTriangleFan: tris = draw.vertexCount >= 3 ? draw.vertexCount - 2 : 0; break;
+            default: break;
+        }
+        uint64_t key = 1469598103934665603ULL;
+        auto mix = [&key](uint64_t value) {
+            key ^= value;
+            key *= 1099511628211ULL;
+        };
+        mix(draw.psId);
+        mix(tris);
+        for (unsigned i = 0; i < kFFStages; i++) {
+            const Texture* t = draw.textures[i];
+            mix(t != nullptr ? ((uint64_t)t->width << 20) ^ t->height : 0);
+        }
+        DrawCostEntry* entry = nullptr;
+        for (unsigned i = 0; i < kDrawCostEntries; i++) {
+            if (s_drawCost[i].key == key) {
+                entry = &s_drawCost[i];
+                break;
+            }
+            if (s_drawCost[i].key == 0 && entry == nullptr) {
+                entry = &s_drawCost[i];
+                entry->key = key;
+            }
+        }
+        if (entry == nullptr) {  // the table is full: recycle the first slot rather than lose the draw
+            entry = &s_drawCost[0];
+            entry->key = key;
+            entry->count = 0;
+            entry->maxMs = 0.0;
+        }
+        entry->count++;
+        if (ms > entry->maxMs) {
+            entry->maxMs = ms;
+        }
+        if (entry->window == device->statWindows) {
+            return;  // already named this window
+        }
+        entry->window = device->statWindows;
+        char texText[192];
+        texText[0] = 0;
+        size_t used = 0;
+        for (unsigned i = 0; i < kFFStages; i++) {
+            const Texture* t = draw.textures[i];
+            int n = snprintf(texText + used, sizeof(texText) - used, "%s%ux%u", used != 0 ? "," : "",
+                             t != nullptr ? (unsigned)t->width : 0u, t != nullptr ? (unsigned)t->height : 0u);
+            if (n < 0 || (size_t)n >= sizeof(texText) - used) {
+                break;
+            }
+            used += (size_t)n;
+        }
+        Log("gpu draw: %.2f ms (x%u in window, max %.2f), %llu tris, rt %ux%u, ps %llx, tex %s, blend %u %u/%u, "
+            "depth %u wr%u",
+            ms, entry->count, entry->maxMs, tris, (unsigned)draw.color->width, (unsigned)draw.color->height,
+            (unsigned long long)draw.psId, texText, (unsigned)draw.blend.enable, (unsigned)draw.blend.srcColor,
+            (unsigned)draw.blend.dstColor, (unsigned)draw.depthStencil.depthEnable,
+            (unsigned)draw.depthStencil.depthWrite);
+    }
+};
+
 }  // namespace
 
 // ---- Drawing --------------------------------------------------------------------------------------
@@ -1549,6 +1653,9 @@ void Draw(Device* d, const DrawCall& draw) {
             DumpDraw(d, draw, dumpIndex++);
         }
     }
+    // The per-draw GPU bisect (inert unless /gpudraw): the guard's destructor measures this draw's own GPU time
+    // and names the expensive ones; it covers everything below it, the state prep and the uploads included.
+    DrawCostScope drawCost(d, draw);
     // The color mask and the D3DCOLOR swizzle come from the layout's color elements.
     uint32_t colorMask = 0;
     int ccFmt = 0;
@@ -2228,13 +2335,26 @@ void Present(Device* d) {
         double msInPresent = (double)d->statsInPresentNs / 1e6 / (double)d->statsFrames;
         double msGpu = d->statGpuDone > 0 ? (double)d->statGpuNs / 1e6 / (double)d->statGpuDone : 0.0;
         double f = (double)d->statsFrames;
-        Log("frame stats: %.1f ms/frame (%.1f fps), %.0f draws/frame (%.0f tris, max %.0f), %.1f ms present / %.1f ms game, gpu %.1f | "
+        // The back buffer's size rides along (the fill-cost questions all hinge on it) and the GPU timer states
+        // itself: "gpu off" means the queries errored on this stack at some Present (the one-shot line said why,
+        // at startup); "n=" is the reads that landed in this window (0 with the timer on = the reads return nothing).
+        Texture* statsBack = d->backBuffer;
+        char gpuText[48];
+        if (!d->gpuTimerOn) {
+            snprintf(gpuText, sizeof(gpuText), "gpu off");
+        } else {
+            snprintf(gpuText, sizeof(gpuText), "gpu %.1f n=%llu", msGpu, d->statGpuDone);
+        }
+        Log("frame stats: %.1f ms/frame (%.1f fps), res %ux%u, %.0f draws/frame (%.0f tris, max %.0f), "
+            "%.1f ms present / %.1f ms game, %s | "
             "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f",
-            msPerFrame, fps, drawsPerFrame, (double)d->statTris / f, (double)d->statMaxTris, msInPresent,
-            msPerFrame - msInPresent, msGpu,
+            msPerFrame, fps, statsBack != nullptr ? statsBack->width : d->width,
+            statsBack != nullptr ? statsBack->height : d->height, drawsPerFrame, (double)d->statTris / f,
+            (double)d->statMaxTris, msInPresent, msPerFrame - msInPresent, gpuText,
             (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
             (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statTexUploads / f,
             (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f);
+        d->statWindows++;
         d->statsFrames = 0;
         d->frameDraws = 0;
         d->statsInPresentNs = 0;
