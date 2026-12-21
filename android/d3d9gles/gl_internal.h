@@ -62,6 +62,12 @@ struct Buffer {
     bool dirty = false;           // the shadow changed since the last upload
     uint8_t lastMode = 0;         // LockMode of the last write lock: Discard orphanes the upload, the rest subdata
     size_t length = 0;
+    // The buffer census (PIRATES_D3D9GLES_BUFTRACE): per stats-window lock and upload counts, so the fight's
+    // 80-100 uploads/frame can be attributed -- which buffers, how big, how often, and whether the locks are
+    // whole-buffer rewrites (fullLocks ~= locks: the uploads are mandatory and the lever is elsewhere) or partial
+    // (a dirty-range upload then pays). Accumulated only with the trace on; reset at each window's census line.
+    unsigned long long locks = 0, lockBytes = 0, fullLocks = 0;
+    unsigned long long uploads = 0, uploadBytes = 0;
 };
 
 // A translated vs_1_x / ps_1_x stage: self-contained (a device-less ShaderDestroy only needs this), the compiled
@@ -101,6 +107,10 @@ struct Device {
     unsigned long long statShadows = 0;
     unsigned long long statUpUploads = 0;
     unsigned long long statBufUploads = 0;
+    unsigned long long statBufBytes = 0;  // the bytes the game-buffer uploads moved (the KB beside the vbuf count)
+    // The live buffers, for the census line (PIRATES_D3D9GLES_BUFTRACE): created and destroyed on the render
+    // thread only (the same thread the GL work runs on), so no locking; the erase is O(n) over a few hundred.
+    std::vector<Buffer*> buffers;
     unsigned long long statTexUploads = 0;
     unsigned long long statTexBytes = 0;
     unsigned long long statProgSwitches = 0;

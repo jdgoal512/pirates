@@ -510,7 +510,7 @@ HRESULT VertexBuffer::Lock(UINT offset, UINT size, void** data, DWORD flags) {
     if (data == nullptr || offset > m_desc.Size || m_gpu == nullptr || m_link->gles == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *data = gl::BufferLock(m_link->gles, m_gpu, offset, LockModeOf(flags));
+    *data = gl::BufferLock(m_link->gles, m_gpu, offset, size, LockModeOf(flags));
     return D3D_OK;
 }
 
@@ -536,7 +536,7 @@ HRESULT IndexBuffer::Lock(UINT offset, UINT size, void** data, DWORD flags) {
     if (data == nullptr || offset > m_desc.Size || m_gpu == nullptr || m_link->gles == nullptr) {
         return D3DERR_INVALIDCALL;
     }
-    *data = gl::BufferLock(m_link->gles, m_gpu, offset, LockModeOf(flags));
+    *data = gl::BufferLock(m_link->gles, m_gpu, offset, size, LockModeOf(flags));
     return D3D_OK;
 }
 

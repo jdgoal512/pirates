@@ -398,6 +398,12 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
             fclose(mode);
         }
     }
+    // A "buftrace" file in the game folder turns the d3d9gles buffer census on (per-window lock/upload counts per
+    // buffer, the KB the uploads move): which buffers the fight's 80-100 uploads/frame are, and whether their locks
+    // are whole-buffer rewrites or partial ones.
+    if (access((dir + "/buftrace").c_str(), F_OK) == 0) {
+        setenv("PIRATES_D3D9GLES_BUFTRACE", "1", 0);
+    }
     return main(argc, argv);
 }
 #endif

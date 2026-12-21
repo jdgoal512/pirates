@@ -135,8 +135,10 @@ void BufferDestroy(Device* device, Buffer* buffer);
 // fresh GL allocation for Discard, glBufferSubData into the live one otherwise; GL's in-order execution makes both
 // safe against frames still in flight, so there is no retire list and no frame ring here (the Metal side renames
 // because its encoders are deferred). The pointer stays valid until BufferDestroy, in every mode; ReadOnly locks need
-// no readback because nothing ever writes the GPU copy alone.
-void* BufferLock(Device* device, Buffer* buffer, size_t offset, LockMode mode);
+// no readback because nothing ever writes the GPU copy alone. `size` is the D3D9 Lock's byte count (0 = to the end of
+// the buffer): the census counts it to tell whole-buffer rewrites from partial ones -- the uploads themselves still
+// cover the whole buffer today; whether a dirty-range upload is worth it is what the census decides.
+void* BufferLock(Device* device, Buffer* buffer, size_t offset, size_t size, LockMode mode);
 // The current contents, for the debug scan of strip indices (CPU reads of a buffer the GPU only reads).
 const void* BufferData(const Buffer* buffer);
 

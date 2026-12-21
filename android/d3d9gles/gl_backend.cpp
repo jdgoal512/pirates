@@ -1091,6 +1091,13 @@ bool TextureReadback(Device* d, Texture* t, unsigned level, void* dest, unsigned
 
 // ---- Buffers ---------------------------------------------------------------------------------
 
+// The buffer census's gate (PIRATES_D3D9GLES_BUFTRACE, set by a "buftrace" file in the game folder): the per-buffer
+// lock/upload counters and the window's census line. Off by default, the shipped path pays nothing.
+bool BufTrace() {
+    static const bool on = [] { return getenv("PIRATES_D3D9GLES_BUFTRACE") != nullptr; }();
+    return on;
+}
+
 Buffer* BufferCreate(Device* d, size_t length) {
     if (d == nullptr || length == 0) {
         return nullptr;
@@ -1100,12 +1107,19 @@ Buffer* BufferCreate(Device* d, size_t length) {
     b->shadow.resize(length);
     // No GL allocation yet: the first draw uploads the shadow (a fresh glBufferData for the first Discard lock,
     // glBufferSubData into the live allocation otherwise).
+    d->buffers.push_back(b);
     return b;
 }
 
 void BufferDestroy(Device* d, Buffer* b) {
     if (b == nullptr) {
         return;
+    }
+    if (d != nullptr) {
+        auto it = std::find(d->buffers.begin(), d->buffers.end(), b);
+        if (it != d->buffers.end()) {
+            d->buffers.erase(it);
+        }
     }
     if (b->gl != 0) {
         glDeleteBuffers(1, &b->gl);
@@ -1117,12 +1131,22 @@ void BufferDestroy(Device* d, Buffer* b) {
 // Every mode hands back the CPU shadow (the single source of truth: the game only ever writes through locks, so it is
 // current). Write modes mark the shadow dirty; the next draw uploads it (a fresh allocation for the last Discard,
 // glBufferSubData otherwise). ReadOnly needs no upload bookkeeping: nothing writes the GPU copy alone.
-void* BufferLock(Device* d, Buffer* b, size_t offset, LockMode mode) {
+void* BufferLock(Device* d, Buffer* b, size_t offset, size_t size, LockMode mode) {
     if (b == nullptr || offset > b->length) {
         return nullptr;
     }
     if (mode == LockMode::ReadOnly) {
         return b->shadow.data() + offset;
+    }
+    if (BufTrace()) {
+        // The D3D9 contract: size 0 locks to the end of the buffer; the game may write only this range. The census
+        // counts it against the whole-buffer upload to see whether partial locks (a dirty-range upload's fuel) exist.
+        size_t locked = size != 0 ? std::min(size, b->length - offset) : b->length - offset;
+        b->locks++;
+        b->lockBytes += locked;
+        if (offset == 0 && locked == b->length) {
+            b->fullLocks++;
+        }
     }
     b->dirty = true;
     b->lastMode = (uint8_t)mode;
@@ -1434,9 +1458,11 @@ void ApplySamplerState(Device* d, Texture* t, const SamplerDesc& s) {
 
 // ---- Buffer and transient uploads ------------------------------------------------------------------
 
-void UploadBuffer(Buffer* b) {
+// Uploads a dirty buffer's shadow and returns the bytes moved (0 when nothing was dirty): the callers add it to the
+// window's statBufBytes, the census line's KB beside the vbuf count.
+size_t UploadBuffer(Buffer* b) {
     if (b == nullptr || !b->dirty) {
-        return;
+        return 0;
     }
     if (b->gl == 0 || b->lastMode == (uint8_t)LockMode::Discard) {
         if (b->gl == 0) {
@@ -1448,7 +1474,12 @@ void UploadBuffer(Buffer* b) {
         glBindBuffer(GL_ARRAY_BUFFER, b->gl);
         glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)b->shadow.size(), b->shadow.data());
     }
+    if (BufTrace()) {
+        b->uploads++;
+        b->uploadBytes += b->shadow.size();
+    }
     b->dirty = false;
+    return b->shadow.size();
 }
 
 // A transient buffer (a UP stream or the fan expansion): grown to `size` and filled with `data`.
@@ -1858,7 +1889,7 @@ void Draw(Device* d, const DrawCall& draw) {
             if (stream.buffer->dirty) {
                 d->statBufUploads++;
             }
-            UploadBuffer(stream.buffer);
+            d->statBufBytes += UploadBuffer(stream.buffer);
             streamGl[s] = stream.buffer->gl;
         }
     }
@@ -1908,7 +1939,7 @@ void Draw(Device* d, const DrawCall& draw) {
             if (draw.indexBuffer->dirty) {
                 d->statBufUploads++;
             }
-            UploadBuffer(draw.indexBuffer);
+            d->statBufBytes += UploadBuffer(draw.indexBuffer);
             indexGl = draw.indexBuffer->gl;
             indexOffset = (GLsizeiptr)draw.indexStart * (draw.index32 ? 4u : 2u);
         }
@@ -2544,13 +2575,60 @@ void Present(Device* d) {
         ffText[fn] = '\0';
         Log("frame stats: %.1f ms/frame (%.1f fps), res %ux%u, %.0f draws/frame (%.0f tris, max %.0f), "
             "%.1f ms present / %.1f ms game, %s | "
-            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f tex %.1f (%.0f KB/frame) prog %.1f | %s",
+            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f (%.0f KB/frame) tex %.1f (%.0f KB/frame) "
+            "prog %.1f | %s",
             msPerFrame, fps, statsBack != nullptr ? statsBack->width : d->width,
             statsBack != nullptr ? statsBack->height : d->height, drawsPerFrame, (double)d->statTris / f,
             (double)d->statMaxTris, msInPresent, msPerFrame - msInPresent, gpuText,
             (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
-            (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statTexUploads / f,
-            (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f, ffText);
+            (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statBufBytes / f / 1024.0,
+            (double)d->statTexUploads / f, (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f,
+            ffText);
+        // The buffer census (PIRATES_D3D9GLES_BUFTRACE): the window's top buffers by uploaded bytes, with their lock
+        // counts -- whole-buffer rewrites (full ~= locks) say the uploads are mandatory; partial locks say a
+        // dirty-range upload pays. Then the per-buffer counters reset for the next window.
+        if (BufTrace()) {
+            std::vector<Buffer*> active;
+            for (Buffer* b : d->buffers) {
+                if (b->uploads != 0 || b->locks != 0) {
+                    active.push_back(b);
+                }
+            }
+            std::sort(active.begin(), active.end(), [](Buffer* a, Buffer* b) {
+                return a->uploadBytes != b->uploadBytes ? a->uploadBytes > b->uploadBytes
+                                                        : a->uploads > b->uploads;
+            });
+            unsigned long long totLocks = 0, totLockBytes = 0, totFull = 0, totUp = 0, totUpBytes = 0;
+            for (Buffer* b : d->buffers) {
+                totLocks += b->locks;
+                totLockBytes += b->lockBytes;
+                totFull += b->fullLocks;
+                totUp += b->uploads;
+                totUpBytes += b->uploadBytes;
+            }
+            char line[1024];
+            int n = snprintf(line, sizeof(line),
+                             "bufs: live %zu, %llu locks (%llu full, %.0f KB) -> %llu uploads (%.0f KB) | top:",
+                             d->buffers.size(), totLocks, totFull, (double)totLockBytes / 1024.0, totUp,
+                             (double)totUpBytes / 1024.0);
+            unsigned shown = 0;
+            for (Buffer* b : active) {
+                if (shown >= 8 || (size_t)n >= sizeof(line) - 96) {
+                    break;
+                }
+                int pn = snprintf(line + n, sizeof(line) - (size_t)n, " %p sz=%zu up=%llu/%.0fKB lk=%llu/%.0fKB f=%llu",
+                                  (void*)b, b->length, b->uploads, (double)b->uploadBytes / 1024.0, b->locks,
+                                  (double)b->lockBytes / 1024.0, b->fullLocks);
+                if (pn > 0) {
+                    n += pn;
+                    shown++;
+                }
+            }
+            Log("%s", line);
+            for (Buffer* b : d->buffers) {
+                b->locks = b->lockBytes = b->fullLocks = b->uploads = b->uploadBytes = 0;
+            }
+        }
         // The bisect's ranking for this window (inert unless /gpudraw: no rows ever fill otherwise).
         LogDrawCostRanking(d, f);
         d->statWindows++;
@@ -2564,6 +2642,7 @@ void Present(Device* d) {
         d->statShadows = 0;
         d->statUpUploads = 0;
         d->statBufUploads = 0;
+        d->statBufBytes = 0;
         d->statTexUploads = 0;
         d->statTexBytes = 0;
         d->statProgSwitches = 0;
