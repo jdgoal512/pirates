@@ -66,9 +66,10 @@
 // result read is missing from the headers AND the NDK's stub libGLESv3.so, so its entry point is resolved from the
 // device's libGLESv3 at runtime (GetQueryObjectui64v below). A stack without it turns the GPU timer off.
 #ifndef GL_TIME_ELAPSED
-// 0x88F3 per the GLES 3.0 spec; an earlier build had 0x88F9 here, and every stack answered the glBeginQuery with
-// INVALID_ENUM (the tablet's "gpu off(begin)" and the emulator's 0x500) -- the timer was never broken on either.
-#define GL_TIME_ELAPSED 0x88F3
+// 0x88BF per the GL spec (the ARB_timer_query value, core in GL 3.3 / GLES 3.0); earlier builds had 0x88F9 here,
+// and every stack answered the glBeginQuery with INVALID_ENUM (the tablet's "gpu off(begin)" and the emulator's
+// 0x500) -- the timer was never broken on either device, our define was.
+#define GL_TIME_ELAPSED 0x88BF
 #endif
 
 namespace d3d9gles::gl {
