@@ -41,9 +41,11 @@ javac --release 11 -classpath "$PLATFORM" -d "$OUT/classes" \
 
 # 3. The resources (the launcher icon: res/mipmap-*'s adaptive icon + foregrounds) and the manifest:
 #    aapt2 compiles res/ to a zip, links it with the binary AndroidManifest.xml into the APK.
+#    --auto-add-overlay: aapt2's overlay check rejects the color the adaptive icon references on a
+#    fresh APK (nothing to override); the flag adds it, which is what a from-scratch link wants.
 "$BT/aapt2" compile --dir "$HERE/res" -o "$OUT/res.zip"
 "$BT/aapt2" link -I "$PLATFORM" --manifest "$HERE/AndroidManifest.xml" -R "$OUT/res.zip" \
-  --min-sdk-version 30 --target-sdk-version 34 -o "$OUT/app.unsigned.apk"
+  --auto-add-overlay --min-sdk-version 30 --target-sdk-version 34 -o "$OUT/app.unsigned.apk"
 
 # 4. classes.dex and the library into the APK (lib/<abi>/ is where the system extracts native libraries to;
 #    the manifest's extractNativeLibs makes SDLActivity's nativeLibraryDir lookup find the extracted copy).
