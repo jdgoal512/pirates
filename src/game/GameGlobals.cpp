@@ -343,7 +343,7 @@ bool g_bDuelPirateMusic;
 bool g_bDuelMusicPending;
 int g_duelMusicVariant;
 Sound2D* g_duelMusic;
-char g_featureMap[MAP_CELL_COUNT];
+signed char g_featureMap[MAP_CELL_COUNT];
 short g_heightMap[MAP_CELL_COUNT];
 Ship g_ships[SHIP_COUNT];
 int g_cityLastShipTicks[CITY_COUNT];

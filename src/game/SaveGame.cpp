@@ -15,6 +15,7 @@
 #include "game/ShipSpawn.h"
 #include "platform/MovieAndGamepad.h"
 #include "quest/Missions.h"
+#include "sailing/WorldLocations.h"
 #include "ui/MapScreen.h"
 #include "ui/MessageBox.h"
 #include "ui/StatusScreen.h"
@@ -519,6 +520,11 @@ bool LoadSavedGame(int* pXPosLo, char* saveName, int bHeaderOnly, bool bShowFeed
             mode = SV_LoadOld;
         }
         ok &= LoadOrSaveGameCore(mode);
+#ifdef PIRATES_BUGFIX
+        // A world from a build whose feature pass never ran has no named landmarks, and the map quests can never
+        // be sited in it; put them back before anything reads the world.
+        RepairMissingLandmarks();
+#endif
 #ifdef PIRATES_DC
         DcRefreshVillains();  // the loaded game's evil foreigners
 #endif

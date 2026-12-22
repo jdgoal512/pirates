@@ -125,7 +125,7 @@ extern bool g_bDuelPirateMusic;
 extern bool g_bDuelMusicPending;
 extern int g_duelMusicVariant;    // the music's variant argument (PrepareMusic's and PlayMusicIfIdle's variant)
 extern Sound2D* g_duelMusic;
-extern char g_featureMap[MAP_CELL_COUNT];
+extern signed char g_featureMap[MAP_CELL_COUNT];  // the map's features (eMapFeature); MFE_Uncharted is -1, read as signed (char is unsigned on arm)
 extern short g_heightMap[MAP_CELL_COUNT];  // by map cell; read with MOVSX (signed)
 extern Ship g_ships[SHIP_COUNT];
 extern int g_cityLastShipTicks[CITY_COUNT];

@@ -753,7 +753,7 @@ void LandscapeManager::UseLPTextures()
     for (int column = 0; column < MAP_WIDTH; column++) {
         for (int row = 0; row < MAP_HEIGHT; row++) {
             int cell = column * MAP_HEIGHT + row;
-            char feature = g_featureMap[cell];
+            signed char feature = g_featureMap[cell];
             if (feature > MFE_NamedLandmark && feature != MFE_TreasureTemple) {
                 int radius;
                 switch (feature) {
@@ -930,7 +930,7 @@ void LandscapeManager::PrepareTerrains(bool atFlagship)
     for (int column = 0; column < MAP_WIDTH; column++) {
         for (int row = 0; row < MAP_HEIGHT; row++) {
             int cell = column * MAP_HEIGHT + row;
-            char feature = g_featureMap[cell];
+            signed char feature = g_featureMap[cell];
             // Only the temples: the radii of the other features are never used here.
             if (feature == MFE_TreasureTemple) {
                 int radius;

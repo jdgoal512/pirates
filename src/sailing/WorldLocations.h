@@ -38,6 +38,13 @@ void LoadLocationModels();
 // settlements) around them, marks a random settlement and mission, and scatters the map's features. Then the flag
 // models' clones and the ship models' crew, gunport and cannon nodes (all hidden).
 void InitializeWorld(bool loaded);
+#ifdef PIRATES_BUGFIX
+// Puts the named landmarks back in a world that has none and no temples (a world whose feature pass never ran):
+// ChooseMapQuestSite can never site a buried-treasure map in one and retries forever. The generation pass's
+// landmark test, on the world's own maps; the temples are not restored (they level the ground where they stand,
+// and the original's worlds had none). Does nothing when the world has a landmark or a temple already.
+void RepairMissingLandmarks();
+#endif
 
 // Flags one random settlement (CF_SpecialStranger) / Jesuit mission (CF_SpecialAbbot) of the shuffled cities: one of
 // a random European nation if there is one, else any, else the first city with a port.

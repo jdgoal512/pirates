@@ -129,7 +129,7 @@ void HideSceneryNearLandmark(int row, int column)
     for (unsigned int i = 0; i < 4; i++) {
         int x = cellX + i % 2;
         int y = i / 2 + cellY;
-        char feature = g_featureMap[x * MAP_HEIGHT + y];
+        signed char feature = g_featureMap[x * MAP_HEIGHT + y];
         if (feature != MFE_Uncharted && feature != MFE_None) {
             int distance = GetRoundedDistance((g_landSceneryOriginX + scenery.x) * 0.001f - x * MED_PER_LO,
                                               (g_landSceneryOriginY + scenery.y) * 0.001f - y * MED_PER_LO);
@@ -177,7 +177,7 @@ bool IsNearLandmark(int xPosHi, int yPosHi, int* headingFromLandmark)
     for (unsigned int i = 0; i < 4; i++) {
         int y = i / 2 + cellY;
         int x = i % 2 + cellX;
-        char feature = g_featureMap[x * MAP_HEIGHT + y];
+        signed char feature = g_featureMap[x * MAP_HEIGHT + y];
         if (feature != MFE_Uncharted && feature != MFE_None) {
             int distance = GetRoundedDistance(xPosHi / HI_PER_MED - x * MED_PER_LO,
                                               yPosHi / HI_PER_MED - y * MED_PER_LO);

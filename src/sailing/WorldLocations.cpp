@@ -721,3 +721,44 @@ void InitializeWorld(bool loaded)
         ShowNumberedNodes(model->GetRoot(), "cannon_s_", s_cannonNodes, -1, -1);
     }
 }
+
+#ifdef PIRATES_BUGFIX
+// Puts the named landmarks back in a world that has none and no temples: ChooseMapQuestSite can never site a
+// buried-treasure map in one (it looks for a landmark within s_mapQuestLandmarkRange of the X, and retries
+// forever when there is none to find — the tavern's Mysterious Traveler hangs the game on it). The generation
+// pass's landmark test, on the world's own maps, with the same seeds; the temples are not restored: they level
+// the ground where they stand (AddFeature above), and the original's worlds had none. Does nothing when the
+// world has a landmark or a temple already.
+void RepairMissingLandmarks()
+{
+    for (int cell = 0; cell < MAP_WIDTH * MAP_HEIGHT; cell++) {
+        if (g_featureMap[cell] == MFE_NamedLandmark || g_featureMap[cell] == MFE_TreasureTemple) {
+            return;
+        }
+    }
+    char landmarkKinds[s_landmarkKinds] = {
+        0, 2, 8, 0x20, 6, 9, 0x12, 0x21, 0x18, 0x24, 0x16, 0x19, 0x25,
+    };
+    int phase = rand() % 100;
+    for (int x = 1; x < MAP_WIDTH - 1; x++) {
+        for (int y = 1; y < MAP_HEIGHT - 1; y++) {
+            bool open = true;
+            if (y > s_generatedMaxY || y < s_generatedMinY || x * 2 + y * 3 <= s_generatedCornerCut) {
+                open = false;
+            }
+            for (int d = 0; d < DIR_COUNT; d++) {
+                if (g_featureMap[(g_dirToXOffset[d] + x) * MAP_HEIGHT + g_dirToYOffset[d] + y] > 0) {
+                    open = false;
+                }
+            }
+            int cell = x * MAP_HEIGHT + y;
+            if (!open || g_landCountMap[cell] == 0 || g_landCountMap[cell] > s_landmarkMaxLandCount
+                || g_heightMap[cell] != 0 || (x + y * 5 + phase) % s_landmarkSpacing != 0) {
+                continue;
+            }
+            g_featureMap[cell] = MFE_NamedLandmark;
+            AddOrUpdateOldEventLog(0, y * MAP_WIDTH + x, landmarkKinds[rand() % s_landmarkKinds]);
+        }
+    }
+}
+#endif

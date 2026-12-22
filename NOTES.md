@@ -5114,3 +5114,49 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   compiles). It covers the header rules only; the scope gating, `UpgradeEffectStages`' early return and mask merge, `SetWorldAnisotropy(0)`'s restore and the
   state manager's call order are covered by the headless checks (TextureFiltering 1, HUD, menus byte-identical). port.py `diff` now writes files the patch adds (it skipped them) and orders the patch by path, so it is the same on every file system.
 - The sea scenes' scripts are for 1280x720: at 2560x1440 `quickstart` ran the governor's mansion before the sea (extra Enters, +20 s needed).
+
+## 2026-12-22: the tablet's tavern freeze — g_featureMap is `char`, and arm's char is unsigned
+
+- The freeze: on the SM-P613 (com.pirates.ultimate, [DirectorsCut] on), entering a tavern and clicking the
+  Mysterious Traveler hangs the game; the last frame logged is the tavern's load frame (688 ms, 61 draws) and
+  nothing renders after. The click runs `GiveMapPiece(MQ_BuriedTreasure, ..., MAP_PIECE_START, false)`
+  (Tavern.cpp:1269) before any draw, so the hang produces no frames. simpleperf on the frozen process (game
+  thread R, wchan 0): ChooseMapQuestSite 53.4 %, tlsdesc 29.6 %, PiratesRand 12.1 % — a rand-driven spin in
+  ChooseMapQuestSite (MapFeatures.cpp:91), the tlsdesc and rand shares fitting the X-placement loop's two
+  rand() calls per try.
+- The world: /proc/<pid>/mem reads via run-as (same uid, no root) show g_featureMap = 135,241 ×
+  MFE_Uncharted + 125 × MFE_City, no MFE_NamedLandmark and no MFE_TreasureTemple; g_landCountMap and
+  g_heightMap are healthy. All three saves (arrival/slot1/battle, 1,028,291 bytes each) carry the same
+  landmark-less featureMap (found by fingerprint: the 125 city cells). The world was saved without landmarks;
+  nothing wiped them afterwards.
+- The cause is `char` signedness, not worldgen. g_featureMap was declared `char` (GameGlobals.h); on aarch64
+  `char` is unsigned, so MFE_Uncharted (-1) reads as 255. InitializeWorld's "open" test (WorldLocations.cpp:653,
+  `g_featureMap[neighbour] > 0`) then sees a feature on every uncharted cell, every cell is closed, and the
+  landmark and temple passes place nothing — cities are placed by land count and height, not by the feature
+  test, which is why the world has 125 cities and no landmarks. The same unsignedness breaks every ordered or
+  -1 comparison of a feature value on arm: ChooseMapQuestSite's X placement (MapFeatures.cpp:131 — on arm this
+  is the loop that spins: every cell reads > 0, no X is ever placed, and the landmark scan below it is never
+  reached), its landmark scan (:166), the scenery rules (:227-240), DescribeMapFeature (:313), the landing
+  party's texture pass (LandscapeConfig.cpp:756-757, :933), the landing party's anchor choice (LandingParty.cpp:
+  132-133, :180-181, where `feature != MFE_Uncharted` never matches), the two switches on the cell's feature
+  (LandingParty.cpp:144, :215), the Uncharted-to-None transition (FleetAndLandmarks.cpp:661) and the temple
+  fix's own-cell guard (WorldLocations.cpp:689). x86 — every platform the dumps and the headless worldgen runs
+  ("landmark log 64-77 of 256", the original's 20 worldgen dumps) were taken on — has signed char, so none of
+  this showed until Android. The sibling arrays were already explicit about it: g_landCountMap and g_landDirsMap
+  are `signed char` ("read as signed"), g_mapFlags `unsigned char` (bitwise only).
+- The fix, two parts. (1) g_featureMap is `signed char` (declaration and definition), with the nine bare-`char`
+  locals and references that copy its values (MapFeatures.cpp ×5, LandscapeConfig.cpp ×2, LandingParty.cpp ×2):
+  a no-op on x86, where char was signed, so the matching build and every dump above are untouched, and arm gets
+  x86's semantics. Simulating the generation pass on the frozen world's own maps (signed, as x86 runs it):
+  1,012 open coast cells qualify, 48-73 landmarks per phase (seed % 17, phase = rand() % 100) — the pass is
+  sound; only the platform's char was not. (2) RepairMissingLandmarks (WorldLocations.cpp, PIRATES_BUGFIX) for
+  worlds already saved without landmarks: the generation pass's landmark test on the world's maps (region, open,
+  land count 1-4, height 0, seed % 17; the same landmarkKinds log), no temples (they level the ground via
+  AddFeature, and the original's worlds had none); a no-op when the world has any landmark or temple. Called
+  from LoadSavedGame after LoadOrSaveGameCore — every full load goes through it (LoadSaveMenu.cpp:640,
+  SailingLoop.cpp:467, :859) — and from the top of ChooseMapQuestSite, before the savedFeatures snapshot, so
+  the repaired landmarks are in it and the restore keeps them. The tablet career's saves are repaired on load
+  and the landmarks persist at the next save; a new career generates them as x86 always did.
+- Not verified against the original binary on this machine: the Ghidra project is at a Windows path (D:\vault),
+  so the house-rule decomp.py comparison of ChooseMapQuestSite / InitializeWorld is pending. Both are unchanged
+  since "Transcription complete" (git), and the fix restores the x86 semantics every dump above was taken under.

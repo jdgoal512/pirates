@@ -8,6 +8,7 @@
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
 #include "game/ShipSpawn.h"
+#include "sailing/WorldLocations.h"
 
 static const int s_mapFeatureCells = sizeof(g_featureMap);
 static const int s_mapQuestCount = sizeof(g_mapQuests) / sizeof(g_mapQuests[0]);
@@ -55,7 +56,7 @@ void RefreshMapQuestFeatures()
         if (site.xPosLo == 0) {
             continue;
         }
-        char& x = g_featureMap[site.xPosLo * MAP_HEIGHT + site.yPosLo];
+        signed char& x = g_featureMap[site.xPosLo * MAP_HEIGHT + site.yPosLo];
         if (x != MFE_TreasureX) {
             x = MFE_TreasureX;
         }
@@ -90,6 +91,12 @@ void RefreshMapQuestFeatures()
 
 void ChooseMapQuestSite(int quest, int nearXPosLo, int nearYPosLo)
 {
+#ifdef PIRATES_BUGFIX
+    // A world with no landmarks at all can never pass the search below, and the retry never ends; put the named
+    // landmarks back first (does nothing on a world that has any). Before the snapshot below, so the repaired
+    // landmarks are in it and the restore at the end keeps them.
+    RepairMissingLandmarks();
+#endif
     int attempts = 0;
     char* savedFeatures = (char*)malloc(s_mapFeatureCells);
     memcpy(savedFeatures, g_featureMap, s_mapFeatureCells);
@@ -155,7 +162,7 @@ retry:
             int bestDistance = s_mapQuestNoDistance;
             for (int lx = 0; lx < MAP_WIDTH; ++lx) {
                 for (int ly = 0; ly < MAP_HEIGHT; ++ly) {
-                    char feature = g_featureMap[lx * MAP_HEIGHT + ly];
+                    signed char feature = g_featureMap[lx * MAP_HEIGHT + ly];
                     if (feature > 0 && feature != MFE_TreasureX && feature != MFE_City
                         && !(g_mapFlags[lx * MAP_HEIGHT + ly] & MF_HasCity)
                         && (feature == MFE_NamedLandmark || feature == MFE_TreasureTemple
@@ -213,7 +220,7 @@ retry:
             sy = rand() % (2 * s_mapQuestSceneryRange + 1) - s_mapQuestSceneryRange
                  + (site.landmarkYPosLo[0] + site.yPosLo) / 2;
             int cell = sx * MAP_HEIGHT + sy;
-            char feature = g_featureMap[cell];
+            signed char feature = g_featureMap[cell];
             if (feature == MFE_NamedLandmark || feature == MFE_TreasureTemple) {
                 break;
             }
@@ -237,7 +244,7 @@ retry:
         if (tries > s_mapQuestSceneryTries) {
             break;
         }
-        char& scenery = g_featureMap[sx * MAP_HEIGHT + sy];
+        signed char& scenery = g_featureMap[sx * MAP_HEIGHT + sy];
         if (scenery != MFE_NamedLandmark && scenery != MFE_TreasureTemple) {
             int draw = n;
             for (;;) {
@@ -301,7 +308,7 @@ int DescribeMapFeature(eMapFeature defaultFeature, int xPosLo, int yPosLo, eMapQ
     // Which treasure and which rock a cell's name uses.
     int variant = (xPosLo * 33 + yPosLo * 47) % 1000;
     g_strBuffer[0] = '\0';
-    char cell = g_featureMap[xPosLo * MAP_HEIGHT + yPosLo];
+    signed char cell = g_featureMap[xPosLo * MAP_HEIGHT + yPosLo];
     int feature = defaultFeature;
     if (cell > 0) {
         feature = cell;
