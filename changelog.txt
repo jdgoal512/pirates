@@ -1,5 +1,11 @@
 Sid Meier's Pirates! rebuild: everything that differs from the original game (newest first).
 
+== 2026-12-22 ==
+
+Features
+- Director's Cut: ported the Sid Meier's Pirates: Director's Cut mod (github.com/Tamamo-no-Bae/Pirates-DirectorsCut) onto the rebuild: Venice as an eighth nation, Bermuda, Pirates/Indians/Jesuits as full powers, and restored cut content (land-battle artillery, the Boarding Platform, waterfalls, world events). All mod code is under `#ifdef PIRATES_DC` (`src/dc/`); each feature switches in `Config.ini`'s `[DirectorsCut]` group. The build needs the mod's asset files (Pak9.FPK, town music, governor voice) in `Assets\`. (game, feature)
+- Android: a fourth platform, after Windows x64, Linux and macOS. The same source builds through the NDK for arm64-v8a and x86_64 on a Direct3D 9 -> OpenGL ES 3 backend (`android/d3d9gles`); it plays from an installed copy's game data like the other platforms. Design, milestones and the build recipe: `android/README.md`. (android, feature)
+
 == 2026-12-17 ==
 
 Features

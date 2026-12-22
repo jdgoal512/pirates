@@ -1,12 +1,18 @@
 # Sid Meier's Pirates! (2004), rebuilt
 
-> **This fork: Director's Cut.** The `directors-cut` branch ports the
-> [Sid Meier's Pirates: Director's Cut](https://github.com/Tamamo-no-Bae/Pirates-DirectorsCut) mod onto Pirates64:
-> Venice as an eighth nation, Bermuda, Pirates/Indians/Jesuits as full powers, restored cut content (land-battle
-> artillery, the Boarding Platform, waterfalls, world events) and more. All mod code is under `#ifdef PIRATES_DC`
-> (new code in `src/dc/`), each feature switchable in Config.ini `[DirectorsCut]`. Base: upstream `3f723c5`.
-> It needs the mod's new asset files (Pak9.FPK, town music, governor voice) in `Assets\`; the
-> [releases](https://github.com/Tamamo-no-Bae/pirates/releases) carry a ready build with them.
+> **This fork** (the `ultimate` branch) adds two things on top of
+> [upstream](https://github.com/Pannoniae/pirates):
+>
+> - **Director's Cut** — ports the [Sid Meier's Pirates: Director's Cut](https://github.com/Tamamo-no-Bae/Pirates-DirectorsCut)
+>   mod onto Pirates64: Venice as an eighth nation, Bermuda, Pirates/Indians/Jesuits as full powers, restored cut
+>   content (land-battle artillery, the Boarding Platform, waterfalls, world events). All mod code is under
+>   `#ifdef PIRATES_DC` (new code in `src/dc/`), each feature switchable in Config.ini `[DirectorsCut]`. It needs
+>   the mod's asset files (Pak9.FPK, town music, governor voice) in `Assets\`; the
+>   [releases](https://github.com/Tamamo-no-Bae/pirates/releases) carry a ready build with them.
+> - **Android** — a fourth platform (after Windows x64, Linux and macOS): the same source on a Direct3D 9 →
+>   OpenGL ES 3 backend (`android/d3d9gles`), built with the NDK. Design, milestones and build recipe:
+>   [`android/README.md`](android/README.md) and `docs/features/android_port.md`.
+>
 > Everything below is the upstream README.
 
 > Note from Pan: apologies for the deluge of slop here, this was a "hands-off" (or in other words, quite vibecoded)
