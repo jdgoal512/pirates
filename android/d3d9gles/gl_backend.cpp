@@ -802,6 +802,11 @@ void EnsureSampleShadow(Device* d, Texture* t) {
     }
     t->dirtyShadow = false;
     d->statShadows++;
+    // The fill needs the shadow's own size as the viewport, but a caller may have one set for its own draw already
+    // (the stretch quad path sets the destination rect's before sampling the source): the caller's comes back, or
+    // the draw that follows it rasterizes into the shadow's rectangle -- the movie's 640x480 box in the corner.
+    GLint vp[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_VIEWPORT, vp);
     glBindFramebuffer(GL_FRAMEBUFFER, d->texFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->shadowTex, 0);
     glViewport(0, 0, (GLsizei)t->width, (GLsizei)t->height);
@@ -812,6 +817,7 @@ void EnsureSampleShadow(Device* d, Texture* t) {
     BlitFullscreen(d, t, false, true, full, true);  // sample the target itself, alpha forced to 1
     // The blit disturbed the draw framebuffer's binding: the next draw re-attaches it (AttachDrawFbo binds drawFbo).
     glBindFramebuffer(GL_FRAMEBUFFER, d->drawFbo);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
 }
 
 }  // namespace
