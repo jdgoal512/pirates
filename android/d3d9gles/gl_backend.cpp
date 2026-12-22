@@ -2492,6 +2492,35 @@ bool StretchRect(Device* d, Texture* source, const int32_t* sourceRect, Texture*
                    (float)s[1] / source->height};
     bool throughShadow = (source->swizzle == Swizzle::AlphaOne && source->shadowTex != 0);
     BlitFullscreen(d, source, throughShadow, linear, uv, false);
+    if (TraceDraws()) {
+        // One-shot, straight after the draw: the destination's own pixels read back through copyFbo. The centre says
+        // whether the draw landed at all; a point past the source's 1:1 box (x past 640 of the 800-wide back buffer,
+        // at any y -- the box's x extent does not depend on the y flip) says whether the quad filled the destination
+        // or was clipped. The viewport and scissor as GL holds them say whether the calls above took.
+        static unsigned probeLogs = 0;
+        if (probeLogs < 2) {
+            probeLogs++;
+            GLint vp[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_VIEWPORT, vp);
+            GLint sc[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_SCISSOR_BOX, sc);
+            glBindFramebuffer(GL_FRAMEBUFFER, d->copyFbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destination->tex, 0);
+            const int probeX[3] = {(int)(destination->width / 2), (int)destination->width - (int)(destination->width / 8),
+                                   (int)destination->width - (int)(destination->width / 8)};
+            const int probeY[3] = {(int)(destination->height / 2), (int)(destination->height / 2),
+                                   (int)destination->height - (int)(destination->height / 8)};
+            uint8_t rgb[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+            for (int i = 0; i < 3; i++) {
+                glReadPixels(probeX[i], probeY[i], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgb[i]);
+            }
+            Log("stretch probe %u: fboColor %u dst tex %u, vp %d,%d %dx%d, scissor %d,%d %dx%d, "
+                "px(%d,%d)=%u,%u,%u px(%d,%d)=%u,%u,%u px(%d,%d)=%u,%u,%u",
+                probeLogs, d->fboColor, destination->tex, vp[0], vp[1], vp[2], vp[3], sc[0], sc[1], sc[2], sc[3],
+                probeX[0], probeY[0], rgb[0][0], rgb[0][1], rgb[0][2], probeX[1], probeY[1], rgb[1][0], rgb[1][1],
+                rgb[1][2], probeX[2], probeY[2], rgb[2][0], rgb[2][1], rgb[2][2]);
+        }
+    }
     glDisable(GL_SCISSOR_TEST);
     if (destination->msaa != 0) {
         destination->needsResolve = true;

@@ -532,6 +532,20 @@ HRESULT D3D9Device::Clear(DWORD rectCount, const D3DRECT* rects, DWORD flags, D3
         m_clearColorsLogged++ < 8) {
         Log("Clear target colour %08x (%u rects)", (unsigned)color, rects != nullptr ? (unsigned)rectCount : 0u);
     }
+    if (m_renderTarget == m_backBuffer && (flags & D3DCLEAR_TARGET)) {
+        // One-shot: the first clears of the back buffer with the rects and state they are bounded by -- a clear that
+        // does not cover the whole target (a stale viewport or scissor) is told apart from the draws themselves.
+        static unsigned clearLogs = 0;
+        if (clearLogs < 6) {
+            clearLogs++;
+            Log("clear backbuffer %u: bounds %d,%d-%d,%d target %ux%u vp %u,%u %ux%u scissor %s %d,%d-%d,%d rects %u",
+                clearLogs, bounds[0], bounds[1], bounds[2], bounds[3], target.Width, target.Height,
+                (unsigned)m_state.viewport.X, (unsigned)m_state.viewport.Y, (unsigned)m_state.viewport.Width,
+                (unsigned)m_state.viewport.Height, m_state.renderStates[D3DRS_SCISSORTESTENABLE] ? "on" : "off",
+                (int)m_state.scissor.left, (int)m_state.scissor.top, (int)m_state.scissor.right,
+                (int)m_state.scissor.bottom, rects != nullptr ? (unsigned)rectCount : 0u);
+        }
+    }
     m_lastClearColor = color;
     gl::Clear(m_gles, GpuOf(m_renderTarget), GpuOf(m_depthTarget), mtlFlags, color, z, stencil,
                full ? nullptr : list.data(), full ? 0 : (unsigned)(list.size() / 4));
