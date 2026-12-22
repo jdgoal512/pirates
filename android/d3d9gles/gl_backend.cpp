@@ -510,13 +510,18 @@ void BlitFullscreen(Device* d, Texture* source, bool throughShadow, bool linear,
     }
     glUseProgram(d->blitProgram);
     glBindVertexArray(d->emptyVao);
-    // A copy is never occluded, culled, stencil-rejected or channel-masked, and it does not set any of that itself
-    // -- the last draw's state is still in effect. The draw path runs with glFrontFace(GL_CW) (the Y flip mirrors
-    // the picture) and may leave culling on, which turns this triangle's CCW winding into a back face and culls the
-    // whole blit; a back-buffer draw also leaves the alpha colour write masked. Set the state a texel copy needs.
+    // A copy is never occluded, culled, stencil-rejected, blended or channel-masked, and it does not set any of that
+    // itself -- the last draw's state is still in effect. The draw path runs with glFrontFace(GL_CW) (the Y flip
+    // mirrors the picture) and may leave culling on, which turns this triangle's CCW winding into a back face and
+    // culls the whole blit; a back-buffer draw also leaves the alpha colour write masked. And the spyglass's stencil
+    // mask leaves blending on with src ZERO / dst ONE (Sky.cpp:295-298): the lens's X8R8G8B8 sample-shadow fill runs
+    // from the lens draw's sampler prep, before that draw sets its own state, so with the mask's factors still in
+    // effect the fill contributes nothing and the lens reads black (2026-12-22 device diagnosis: RT storage fully
+    // drawn, sample shadow all zero). Set the state a texel copy needs.
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
     glStencilMask(0xFF);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

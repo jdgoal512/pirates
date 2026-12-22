@@ -5207,3 +5207,23 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   complete logs once; and with /d3ddump set the probed frame's back buffer is written for offline analysis. The
   three outcomes: storage black + good shadow = the draws never filled the RT; good storage + black shadow = the
   blit; both black = the attachment or the draws.
+- Probe run (device, 15:10): the lens RT storage is fully drawn (mean rgb ~95/156/194, 100% non-black; the dump
+  shows sky, sea, a landmass) but its sample shadow is all zero -- not one nonzero byte in 4 MB. Good storage +
+  black shadow: the fill blit is the broken leg, as predicted.
+- Root cause (gl_backend.cpp): Draw runs sampler prep -- EnsureSampleShadow, which for a dirty X8R8G8B8 target runs
+  the fill via BlitFullscreen -- before it sets the draw's own blend state (gl_backend.cpp:2067-2080 vs
+  2372-2382). BlitFullscreen forces cull, depth, stencil and the colour masks but not blending. The spyglass
+  stencil mask quad (Sky.cpp:295-298, blend src ZERO / dst ONE) is drawn right before the lens quad and leaves
+  GL_BLEND on with factors that make every fragment's result dst: the fill rasterizes (no GL error, statShadows
+  ticks) but contributes nothing, so shadowTex stays zero and the lens samples black. Both spyglasses -- the
+  message box's ship picture and the sea telescope -- share the lens path, so both go black; the barmaid's
+  lighting hypothesis (bug 1 above) is superseded. Fix: glDisable(GL_BLEND) in BlitFullscreen -- a texel copy never
+  blends -- covering the shadow fill, StretchRect/CopyTexture and Present; the MSAA resolve is unaffected
+  (glBlitFramebuffer bypasses fragment state). Alpha test needs no state fix: it lives in the FFP shader key, not
+  GL state (gl_backend.h:260).
+- The gray square did not reproduce. The probe's six back-buffer dumps (two spyglass-ups) show the clean black disc
+  on ordinary sky/sea with no square region around it, and a per-pixel pass over the 13:01 screenshot finds no
+  square either: the disc bbox corners are sea, and the dark ring hugging the disc (to ~1.35x its radius, fading)
+  is circular -- the lens frame's rim, plus JPEG halos. The 13:01 "translucent gray square" note was most likely a
+  misread of that rim. If the square is still seen after the blend fix, re-capture with the probe build and re-run
+  the dump analysis (/tmp/opencode/dump_square.py, gray_scan.py, fine_grid.py).
