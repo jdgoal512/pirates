@@ -149,6 +149,11 @@ struct Device {
     GLuint fboColor = 0;
     GLuint fboDepth = 0;
     bool fboStencil = false;     // the depth renderbuffer is attached as DEPTH_STENCIL (D24S8) rather than DEPTH
+    // The lens probe (PIRATES_LENSDBG, the /lensdbg cmdline line): draws into a target that is not the back buffer
+    // (the spyglass lens pass among them), per stats window; and the flag a probed frame sets so Present dumps its
+    // back buffer beside the probe's readbacks.
+    unsigned long long statOffTargets = 0;
+    bool lensProbePending = false;
     // A single-attachment framebuffer for reads: readbacks, resolves into `tex`, and the alpha-one shadow blits.
     GLuint texFbo = 0;
     // Two more single-attachment utility framebuffers: resolveFbo is the READ side (a multisampled renderbuffer,

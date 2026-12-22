@@ -5160,3 +5160,50 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
 - Not verified against the original binary on this machine: the Ghidra project is at a Windows path (D:\vault),
   so the house-rule decomp.py comparison of ChooseMapQuestSite / InitializeWorld is pending. Both are unchanged
   since "Transcription complete" (git), and the fix restores the x86 semantics every dump above was taken under.
+
+## 2026-12-22 (device): the fix verified on the SM-P613; two new barmaid-report bugs
+
+- Verification of the signed-char + repair fix (commit cbbdf360), all on the tablet: the tavern no longer
+  freezes (the traveler sells, the buried-treasure map is handed over and works at another port); landmarks
+  are visible at sea; the /FXSLOAD="slot1" load (the cmdline hook, PiratesActivity.getArguments) dumps
+  g_featureMap at 59 MFE_NamedLandmark + 125 MFE_City + 0 temples (was 0 landmarks) -- 59 inside the
+  predicted 48-73/phase, and the count itself proves the signedness fix is in the shipped binary (under
+  unsigned char every uncharted cell reads 255 > 0, every cell closed, the repair could place 0). The save
+  is not yet persisted: the landmarks live in the loaded world until the career is saved once.
+- Bug 1 (user-reported, twice): the barmaid's rich-ship rumour (BARMAID_RUMOUR_RICH_SHIP, Tavern.cpp:1111)
+  shows the ship's picture as a black circle; the ship was a Dutch merchantman. The picture is
+  SetMessagePicture(DcShipKind(type) + PIC_SHIP_CLASS) (Tavern.cpp:1147) -> the ship-type model cloned into
+  the message box, drawn through the spyglass (MessageBox.cpp:374-377, RenderViewedModel, Sky.cpp:379).
+  Candidate: the SpyGlass lighting deviation listed "risky, kept" above (the original piles a white point
+  light on the model every frame it is drawn, flat and bright; our one kept light is darker than shipped --
+  its test, a render-oracle capture of a message box with a picture, was never run). The user's second
+  screenshot (11:03) is inconclusive from pixels (a dark frame with an orange/tan mass and text rows); the
+  scene it shows is unconfirmed. To confirm: reproduce the rumour and capture the message box, or check the
+  model/texture state in the spyglass draw.
+- Bug 2 (user-reported, three taverns): the ship-route map (ShowShipRouteOnMap, MapScreen.cpp:391, drawn by
+  DrawMapImage) shows white splotches -- a different pattern each time, and a third tavern rendered clean.
+  Intermittent and position/pattern-varying is not a missing asset (those are consistent). The map is a PAL8
+  NiSourceTexture rebuilt in place: on every zoom/pan change the rows are re-read from CaribbeanMap{2,4,6}.bmp
+  (in the FPKs; no loose copies on the device or in the install) into the pixel buffer, the palette is
+  swapped (s_mapBitmaps[level].palette), MarkAsChanged re-uploads (MapScreen.cpp:648-717). Ruled out: the
+  data (the map loads; the FPKs are the pushed ones) and uninitialized VRAM (the d3d9gles zero-fill,
+  gl_backend.cpp:706-731, is in this build, and unwritten texels would read transparent black, not white).
+  Notable: android/ has no PAL8/P8/SetPalette handling at all (gl_backend.cpp and d3dx_min), so the PAL8 ->
+  GPU conversion is entirely engine-side; the splotch mechanism (short/first-fill read leaving stale or
+  uninitialised rows vs a re-upload/palette race on the render thread) needs the engine's source-texture
+  upload path traced before a fix is chosen. The landscape shadow map (FLandscape.cpp:810) is the other PAL8
+  user -- worth checking whether it splotches too.
+- Update (13:01 repro): the sea telescope is black too (screenshot, /tmp/opencode/spyglass_1301.jpg) -- and a
+  translucent gray square sits around the black circle. The sea path never clones a model (it renders the world
+  with the lens camera, Sky.cpp:242-258), so the model/lighting hypothesis is dead for it: the bug is in the
+  shared lens render-target path. The lens RT is NiRenderedTexture default prefs -> TEX_RGB888 -> D3DFMT_X8R8G8B8
+  (NiDX9RenderedTextureData.cpp:180-197), which on d3d9gles is Swizzle::AlphaOne: sampled through an alpha-one
+  sample shadow (the frame stats' "shadow 1.0" per spyglass frame is that fill). The gray square says the lens
+  quad's region outside the stencil circle is not transparent, or the stencil mask quad (Sky.cpp:287-315, blend
+  src ZERO / dst ONE, alpha test GEQUAL 128) is leaking colour -- neither happens on the original.
+- Probe added (not yet run on device): /lensdbg (PIRATES_LENSDBG) -- at each 60th sample of a 1024x1024 render
+  target the backend reads its storage and its sample shadow back and logs mean RGB / non-black share; the frame
+  stats gained "off N" (draws per frame into a non-back-buffer target); a re-attached draw FBO that is not
+  complete logs once; and with /d3ddump set the probed frame's back buffer is written for offline analysis. The
+  three outcomes: storage black + good shadow = the draws never filled the RT; good storage + black shadow = the
+  blit; both black = the attachment or the draws.

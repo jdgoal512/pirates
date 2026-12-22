@@ -1941,6 +1941,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (dumpDirFlag != NULL) {
         setenv("PIRATES_D3D9GLES_DUMP", dumpDirFlag + strlen("/d3ddump="), 1);
     }
+    // The d3d9gles lens probe (the spyglass lens renders black with a gray square around it, 2026-12-22): with
+    // /lensdbg the backend reads the lens render target and its sample shadow back at the sample and logs their
+    // statistics; with /d3ddump set it also writes the probed frame's back buffer for offline analysis.
+    if (strstr(lpCmdLine, "/lensdbg") != NULL) {
+        setenv("PIRATES_LENSDBG", "1", 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;

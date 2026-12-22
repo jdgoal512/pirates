@@ -359,6 +359,17 @@ bool OnGlThread() {
 
 namespace {
 
+// The lens probe switch (PIRATES_LENSDBG, the /lensdbg cmdline line). The spyglass lens is the game's only large
+// render target that is also sampled (X8R8G8B8, so sampled through its alpha-one shadow), and on the tablet the
+// lens renders black with a gray square around it (2026-12-22, sea and message box alike). With the probe on, the
+// sample of a 1024x1024 render target reads its storage and its shadow back and logs their statistics: the
+// storage black with a good shadow says the draws never filled it, a black shadow with a good storage says the
+// blit, both black says the attachment or the draws. Inert otherwise.
+bool LensDbg() {
+    static const bool on = getenv("PIRATES_LENSDBG") != nullptr;
+    return on;
+}
+
 // ---- Framebuffers ---------------------------------------------------------------------------------
 //
 // drawFbo is the framebuffer the draws, clears and copies go through; it is re-attached when the targets change.
@@ -406,6 +417,19 @@ void AttachDrawFbo(Device* d, Texture* color, Texture* depth) {
     d->fboColor = colorAtt;
     d->fboDepth = depthAtt;
     d->fboStencil = stencil;
+    if (LensDbg()) {
+        // The probe's framebuffer check: an incomplete attachment makes every draw into it drop silently (the
+        // lens's black could be this), so a re-attach that is not complete logs once per status.
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            static GLenum lastStatus = 0;
+            if (lastStatus != status) {
+                lastStatus = status;
+                Log("draw FBO incomplete 0x%x: color %u depth %u stencil %u", (unsigned)status, colorAtt, depthAtt,
+                    (unsigned)stencil);
+            }
+        }
+    }
 }
 
 // Binds the utility FBO pair for a resolve or a copy: resolveFbo reads `msaa`, copyFbo writes `tex`. Re-attached
@@ -788,6 +812,52 @@ void TextureDestroy(Device* d, Texture* t) {
 
 namespace {
 
+// The lens probe's readback: one GL texture as RGBA8, its statistics logged, and -- with PIRATES_D3D9GLES_DUMP set
+// -- the pixels written to <dir>/lens_<what>.raw under a width/height/pitch header, as the draw dump's files. The
+// statistics tell the black lens apart: the storage black with a good shadow says the draws never filled it; a
+// black shadow with a good storage says the blit; both black says the attachment or the draws.
+void LensProbeRead(Device* d, const char* what, GLuint tex, unsigned w, unsigned h, unsigned fmt) {
+    std::vector<uint8_t> rgba((size_t)w * h * 4, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, d->texFbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    bool ok = glGetError() == GL_NO_ERROR;
+    unsigned long long sum[3] = {0, 0, 0};
+    unsigned long long sumA = 0;
+    unsigned long long nonBlack = 0;
+    unsigned maxChannel = 0;
+    size_t n = (size_t)w * h;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t* p = &rgba[i * 4];
+        for (int c = 0; c < 3; c++) {
+            sum[c] += p[c];
+            if (p[c] > maxChannel) {
+                maxChannel = p[c];
+            }
+        }
+        sumA += p[3];
+        if ((unsigned)(p[0] + p[1] + p[2]) > 12) {
+            nonBlack++;
+        }
+    }
+    Log("lens probe %s: %ux%u fmt %u obj %u readback %u mean rgb %.1f %.1f %.1f alpha %.1f max %u, non-black %.1f%%",
+        what, w, h, fmt, tex, (unsigned)ok, (double)sum[0] / (double)n, (double)sum[1] / (double)n,
+        (double)sum[2] / (double)n, (double)sumA / (double)n, maxChannel, 100.0 * (double)nonBlack / (double)n);
+    const char* dir = getenv("PIRATES_D3D9GLES_DUMP");
+    if (ok && dir != nullptr && *dir != 0) {
+        std::string make = std::string("mkdir -p '") + dir + "'";
+        if (system(make.c_str()) == 0) {
+            std::string path = std::string(dir) + "/lens_" + what + ".raw";
+            if (FILE* file = fopen(path.c_str(), "wb")) {
+                uint32_t head[3] = {w, h, w * 4};
+                fwrite(head, 1, sizeof(head), file);
+                fwrite(rgba.data(), 1, rgba.size(), file);
+                fclose(file);
+            }
+        }
+    }
+}
+
 // The X8R8G8B8 sample shadow: a render target whose stored alpha is whatever the draws left there must sample as
 // alpha 1 (Direct3D's X8R8G8B8), which GLES cannot swizzle, so such a target keeps a copy blitted with the alpha
 // forced to 1 and the shadow is what a shader samples. Filled on the first sample after a draw or clear.
@@ -818,6 +888,17 @@ void EnsureSampleShadow(Device* d, Texture* t) {
     // The blit disturbed the draw framebuffer's binding: the next draw re-attaches it (AttachDrawFbo binds drawFbo).
     glBindFramebuffer(GL_FRAMEBUFFER, d->drawFbo);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
+    // The lens probe: the spyglass lens is the game's only 1024x1024 render target that is sampled (the sea
+    // telescope and the message box's ship picture share it). One probe per 60 samples; it flags the frame so
+    // Present dumps the back buffer beside the probe's readbacks.
+    if (LensDbg() && t->renderTarget && t->width == 1024 && t->height == 1024) {
+        static unsigned probeSamples = 0;
+        if ((probeSamples++ % 60) == 0) {
+            d->lensProbePending = true;
+            LensProbeRead(d, "rt", t->tex, t->width, t->height, (unsigned)t->format);
+            LensProbeRead(d, "shadow", t->shadowTex, t->width, t->height, (unsigned)t->format);
+        }
+    }
 }
 
 }  // namespace
@@ -1997,6 +2078,12 @@ void Draw(Device* d, const DrawCall& draw) {
             ResolveIfPending(d, t);
         }
     }
+    // The lens probe's census: draws into a target that is not the back buffer (the spyglass lens pass among them),
+    // per stats window. Near zero while the lens is up says the render target never took the draws; the world's
+    // own count (~300 at sea) says they landed and the picture is the sample or the blit.
+    if (draw.color != d->backBuffer) {
+        d->statOffTargets++;
+    }
     AttachDrawFbo(d, draw.color, draw.depth);
     // Scissor: inside the target and not empty (the game never enables it; this is the safety net). An empty rect
     // skips the draw. Rects are Direct3D's as they are (framebuffer y from the bottom is the row from the top).
@@ -2642,6 +2729,30 @@ void Present(Device* d) {
                          (unsigned)pixelWidth * 4);
             }
         }
+        // The lens probe's frame (PIRATES_LENSDBG): the back buffer as the probed frame drew it, so the black lens
+        // and any square around it are told apart offline between the draws and the blit (the same raw format as
+        // the startup dumps). The flag is consumed either way.
+        if (d->lensProbePending) {
+            d->lensProbePending = false;
+            const char* lensDir = getenv("PIRATES_D3D9GLES_DUMP");
+            if (lensDir != nullptr && *lensDir != 0) {
+                std::vector<uint8_t> rgba;
+                unsigned pitch = 0;
+                if (ReadLevelAsRgba8(d, back, 0, &rgba, &pitch)) {
+                    std::string make = std::string("mkdir -p '") + lensDir + "'";
+                    if (system(make.c_str()) == 0) {
+                        std::string path =
+                            std::string(lensDir) + "/lens_back_" + std::to_string(d->presented) + ".raw";
+                        if (FILE* file = fopen(path.c_str(), "wb")) {
+                            uint32_t head[3] = {back->width, back->height, pitch};
+                            fwrite(head, 1, sizeof(head), file);
+                            fwrite(rgba.data(), 1, (size_t)back->height * pitch, file);
+                            fclose(file);
+                        }
+                    }
+                }
+            }
+        }
     }
     SDL_GL_SwapWindow(d->window);
     d->presented++;
@@ -2763,12 +2874,13 @@ void Present(Device* d) {
         ffText[fn] = '\0';
         Log("frame stats: %.1f ms/frame (%.1f fps), res %ux%u, %.0f draws/frame (%.0f tris, max %.0f), "
             "%.1f ms present / %.1f ms game, %s | "
-            "fbo %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f (%.0f KB/frame) tex %.1f (%.0f KB/frame) "
+            "fbo %.1f off %.1f resolve %.1f shadow %.1f up %.1f vbuf %.1f (%.0f KB/frame) tex %.1f (%.0f KB/frame) "
             "prog %.1f | %s",
             msPerFrame, fps, statsBack != nullptr ? statsBack->width : d->width,
             statsBack != nullptr ? statsBack->height : d->height, drawsPerFrame, (double)d->statTris / f,
             (double)d->statMaxTris, msInPresent, msPerFrame - msInPresent, gpuText,
-            (double)d->statFboSwitches / f, (double)d->statResolves / f, (double)d->statShadows / f,
+            (double)d->statFboSwitches / f, (double)d->statOffTargets / f, (double)d->statResolves / f,
+            (double)d->statShadows / f,
             (double)d->statUpUploads / f, (double)d->statBufUploads / f, (double)d->statBufBytes / f / 1024.0,
             (double)d->statTexUploads / f, (double)d->statTexBytes / f / 1024.0, (double)d->statProgSwitches / f,
             ffText);
@@ -2828,6 +2940,7 @@ void Present(Device* d) {
         d->statGpuNs = 0;
         d->statGpuDone = 0;
         d->statFboSwitches = 0;
+        d->statOffTargets = 0;
         d->statResolves = 0;
         d->statShadows = 0;
         d->statUpUploads = 0;
