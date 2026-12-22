@@ -39,8 +39,10 @@ javac --release 11 -classpath "$PLATFORM" -d "$OUT/classes" \
 "$BT/d8" --release --min-api 30 --lib "$PLATFORM" --output "$OUT" \
   $(find "$OUT/classes" -name '*.class')
 
-# 3. The manifest: aapt2 writes the binary AndroidManifest.xml into the APK (no resources to compile).
-"$BT/aapt2" link -I "$PLATFORM" --manifest "$HERE/AndroidManifest.xml" \
+# 3. The resources (the launcher icon: res/mipmap-*'s adaptive icon + foregrounds) and the manifest:
+#    aapt2 compiles res/ to a zip, links it with the binary AndroidManifest.xml into the APK.
+"$BT/aapt2" compile --dir "$HERE/res" -o "$OUT/res.zip"
+"$BT/aapt2" link -I "$PLATFORM" --manifest "$HERE/AndroidManifest.xml" -R "$OUT/res.zip" \
   --min-sdk-version 30 --target-sdk-version 34 -o "$OUT/app.unsigned.apk"
 
 # 4. classes.dex and the library into the APK (lib/<abi>/ is where the system extracts native libraries to;

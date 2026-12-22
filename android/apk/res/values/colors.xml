@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The adaptive icon's field: the same dark teal the foreground's skull cut-outs use, so the
+         mask's bleed shows no seam. -->
+    <color name="ic_launcher_background">#0E3D47</color>
+</resources>

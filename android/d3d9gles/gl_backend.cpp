@@ -2561,6 +2561,13 @@ void Present(Device* d) {
             pixelWidth = d->width;
             pixelHeight = d->height;
         }
+        // One-shot, on the first presented frame (a movie frame: the movies present themselves): the back buffer's
+        // real texture size against the window's. The movie's StretchRect scales between these two, so a mismatch
+        // here is a movie drawn in a corner box instead of across the screen.
+        if (d->presented == 0) {
+            Log("present 0: backbuffer GL %ux%u %u samples, window %dx%d, device %dx%d", back->width, back->height,
+                back->samples, pixelWidth, pixelHeight, d->width, d->height);
+        }
         glViewport(0, 0, pixelWidth, pixelHeight);
         glDisable(GL_SCISSOR_TEST);
         // fb0 as it stands before the present blit: if this already shows the wrong picture and the post-blit read

@@ -1928,6 +1928,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (strstr(lpCmdLine, "/gputimer") != NULL) {
         setenv("PIRATES_D3D9GLES_GPUTIMER", "1", 1);
     }
+    // The d3d9gles draw trace: every StretchRect's source/destination sizes and rects (the movie's scaling path is
+    // what it is for), the first 40 draws' dumps, and a present heartbeat. One-shot diagnostics only.
+    if (strstr(lpCmdLine, "/d3dtrace") != NULL) {
+        setenv("PIRATES_D3D9GLES_TRACE", "draws", 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;

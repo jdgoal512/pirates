@@ -19,6 +19,7 @@
 
     <application
             android:label="Pirates Ultimate"
+            android:icon="@mipmap/ic_launcher"
             android:allowBackup="false"
             android:debuggable="true"
             android:extractNativeLibs="true"
@@ -29,6 +30,7 @@
                 android:configChanges="orientation|keyboard|keyboardHidden|navigation|mcc|mnc|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|layoutDirection|locale"
                 android:exported="true"
                 android:launchMode="singleTask"
+                android:screenOrientation="landscape"
                 android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
