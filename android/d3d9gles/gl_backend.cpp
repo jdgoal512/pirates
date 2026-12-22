@@ -2454,12 +2454,27 @@ bool StretchRect(Device* d, Texture* source, const int32_t* sourceRect, Texture*
         return true;
     }
     if (!destination->renderTarget) {
+        if (TraceDraws()) {
+            Log("stretch refused: destination renderTarget false (%ux%u)", destination->width, destination->height);
+        }
         return false;
     }
     // The quad path: the destination rect as the viewport, the scissor clamped inside it (empty returns true), and
     // the source rectangle sampled through the blit program (its v endpoints swapped for a texture destination).
     AttachDrawFbo(d, destination, nullptr);
     glViewport(t[0], t[1], t[2] - t[0], t[3] - t[1]);
+    if (TraceDraws()) {
+        // The movie's scaling path, from the GL side: the destination texture's real size against the rect it is
+        // scaled into. A 640x480 movie into an 800x600 back buffer with a full-back-buffer viewport must fill it; a
+        // picture in a corner box means these numbers disagree with that somewhere.
+        static unsigned quadLogs = 0;
+        if (quadLogs < 6) {
+            quadLogs++;
+            Log("stretch quad: dst tex %ux%u msaa %u, src tex %ux%u, viewport %d,%d %dx%d", destination->width,
+                destination->height, destination->msaa, source->width, source->height, t[0], t[1], t[2] - t[0],
+                t[3] - t[1]);
+        }
+    }
     int x1 = std::max(0, t[0]), y1 = std::max(0, t[1]);
     int x2 = std::min((int32_t)destination->width, t[2]), y2 = std::min((int32_t)destination->height, t[3]);
     if (x2 <= x1 || y2 <= y1) {

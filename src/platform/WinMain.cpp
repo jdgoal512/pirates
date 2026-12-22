@@ -1933,6 +1933,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (strstr(lpCmdLine, "/d3dtrace") != NULL) {
         setenv("PIRATES_D3D9GLES_TRACE", "draws", 1);
     }
+    // The d3d9gles frame dump (with the draw trace on): Present writes the back buffer and the window's pixels at a
+    // few presented frames -- the movies' own presents among them -- so a wrong picture is told apart between "the
+    // draws filled the back buffer with this", "the blit changes it" and "the window keeps something else".
+    // /d3ddump=<dir>, the directory inside the app's files folder on the device.
+    const char* dumpDirFlag = strstr(lpCmdLine, "/d3ddump=");
+    if (dumpDirFlag != NULL) {
+        setenv("PIRATES_D3D9GLES_DUMP", dumpDirFlag + strlen("/d3ddump="), 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;
