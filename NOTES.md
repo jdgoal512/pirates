@@ -5227,3 +5227,21 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   is circular -- the lens frame's rim, plus JPEG halos. The 13:01 "translucent gray square" note was most likely a
   misread of that rim. If the square is still seen after the blend fix, re-capture with the probe build and re-run
   the dump analysis (/tmp/opencode/dump_square.py, gray_scan.py, fine_grid.py).
+- Gray square, NIF ground truth (2026-12-23). Parsed retail `spyglass.nif` (Pak3 off 18398720, len 2430,
+  version 10.1.0.0) with a full sequential object-body walker (/tmp/opencode/nifparse2.py; validates by landing
+  exactly on the final byte). The model has THREE parts, not the two NOTES above documents: `Stencil` (circle mask,
+  SpyGlassStencil.dds), `Rendered` (lens, texture set at runtime by CreateTexture), and `Plane01`/"Editable Mesh"
+  (compass, spyglass_01.dds) which CreateModel (Sky.cpp:266-317) never touches. All three are the same 256x256
+  quad (verts +-128, bound radius 181), so the compass is NOT geometrically wider than the lens. Per-part state
+  from the NIF: Stencil alpha blend SRCALPHA/INVSRCALPHA + test GREATER ref 0; Rendered identical; **compass alpha
+  blend SRCALPHA/INVSRCALPHA but alpha-test OFF (flags 0xed vs 0x32ed, only TEST_ENABLE 0x200 cleared) and its
+  NiStencilProperty enable=0** -- so at runtime the compass draws with stencil disabled and no alpha test, relying
+  purely on its texture alpha. spyglass_01.dds is DXT3: 60.75% alpha-0, but **24.34% at alpha=85 (33% opaque) whose
+  RGB is 84% pure black** -- a large translucent-black region. NiD3DRenderState::ApplyStencil (NiD3DRenderState.cpp:
+  364) confirms enable=0 -> D3DRS_STENCILENABLE FALSE. So the compass SHOULD draw a ~33%-darkening (gray-blue over
+  sea) square region around the lens, unclipped to the lens circle -- matching the user's "gray/blue square ~10%
+  wider than the lens, follows the lens, only at sea." BUT: 13 back-buffer dumps (sea_lens_back_*, hold_*) show NO
+  such darkening (ring just outside the lens is 1.0-1.14x the far background, never ~0.67x). The compass hypothesis
+  fits the user's description yet contradicts every dump -- so either the dumps miss the compass draw, the compass
+  draw is state/frame dependent, or the square is something else. Next: runtime probe logging whether Plane01 draws
+  and its blend/stencil state, rather than more offline pixel mining (already exhausted).

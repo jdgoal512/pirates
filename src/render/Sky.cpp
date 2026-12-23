@@ -313,6 +313,17 @@ void SpyGlass::CreateModel() {
     spMask->AttachProperty(spStencil);
     spMask->AttachProperty(spAlpha);
     spMask->AttachProperty(spZBuffer);
+
+    // DIAGNOSTIC (gray square): the model's third part, Plane01/"Editable Mesh" (the compass ring,
+    // spyglass_01.dds), is never configured here. Its NIF state is stencil-disabled and alpha-test off with
+    // SRCALPHA/INVSRCALPHA blending, and the texture is 24% black at alpha 85 (33% opaque) on a 256x256 quad the
+    // size of the lens -- so it darkens everything behind it to 67% in a square around the circular lens, unclipped.
+    // Detach it to confirm it is the gray/blue square the user sees over sea. Revert once confirmed.
+    NiAVObjectPtr spCompass = m_pModel->GetRoot()->GetObjectByName("Plane01");
+    if (spCompass != NULL) {
+        m_pModel->GetRoot()->DetachChild(spCompass);
+    }
+
     m_pModel->GetRoot()->UpdateProperties();
 }
 
