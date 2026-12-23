@@ -2477,6 +2477,30 @@ void Clear(Device* d, Texture* color, Texture* depth, unsigned flags, uint32_t c
     if ((flags & kClearStencil) != 0 && depth != nullptr && depth->hasStencil) {
         bits |= GL_STENCIL_BUFFER_BIT;
     }
+    // The Z-clear probe (PIRATES_ZCLEARDBG, the /zcleardbg cmdline line): what a Z clear reached -- a null depth
+    // target drops the depth bit here without a word, and the scissor test and the viewport scope whatever is
+    // left. The attachments are the ones drawFbo has after the re-attach above. Inert otherwise.
+    static const bool zClearProbe = getenv("PIRATES_ZCLEARDBG") != nullptr;
+    if (zClearProbe && (flags & kClearZ) != 0) {
+        static unsigned remaining = 20;
+        static unsigned calls = 0;
+        calls++;
+        if (remaining > 0 || calls % 128 == 0) {
+            if (remaining > 0) {
+                remaining--;
+            }
+            GLint viewport[4] = {0, 0, 0, 0};
+            glGetIntegerv(GL_VIEWPORT, viewport);
+            Log("zclear gl #%u: flags %x bits %x | color %s %ux%u | depth %s %ux%u stencil %u | fboColor %u "
+                "fboDepth %u | scissor-test %s | vp %d,%d %dx%d",
+                calls, (unsigned)flags, bits, color != nullptr ? "yes" : "null",
+                color != nullptr ? (unsigned)color->width : 0u, color != nullptr ? (unsigned)color->height : 0u,
+                depth != nullptr ? "yes" : "null", depth != nullptr ? (unsigned)depth->width : 0u,
+                depth != nullptr ? (unsigned)depth->height : 0u,
+                depth != nullptr && depth->hasStencil ? 1u : 0u, d->fboColor, d->fboDepth,
+                glIsEnabled(GL_SCISSOR_TEST) ? "on" : "off", viewport[0], viewport[1], viewport[2], viewport[3]);
+        }
+    }
     if (bits == 0) {
         return;
     }

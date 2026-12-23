@@ -546,6 +546,42 @@ HRESULT D3D9Device::Clear(DWORD rectCount, const D3DRECT* rects, DWORD flags, D3
                 (int)m_state.scissor.bottom, rects != nullptr ? (unsigned)rectCount : 0u);
         }
     }
+    // The Z-clear probe (PIRATES_ZCLEARDBG, the /zcleardbg cmdline line): at the shipwright the dock's wood draws
+    // over the interface panel (2026-12-23) -- near world depth surviving into the interface pass means the
+    // interface camera's Z clear after EndPaint never lands. Every Clear says what it is, which depth target it
+    // would clear (none, the auto one, or something else left behind by a render-target switch) and what bounds
+    // it; the first few in full, then one every so often so a long menu session stays readable. Inert otherwise.
+    static const bool zClearProbe = getenv("PIRATES_ZCLEARDBG") != nullptr;
+    if (zClearProbe) {
+        static unsigned remaining = 20;
+        static unsigned calls = 0;
+        calls++;
+        if (remaining > 0 || calls % 128 == 0) {
+            if (remaining > 0) {
+                remaining--;
+            }
+            char depth[48];
+            if (m_depthTarget == nullptr) {
+                snprintf(depth, sizeof(depth), "none");
+            } else if (m_depthTarget == (IDirect3DSurface9*)m_depthStencil) {
+                snprintf(depth, sizeof(depth), "auto");
+            } else {
+                const D3DSURFACE_DESC& dd = AsSurface(m_depthTarget)->Desc();
+                snprintf(depth, sizeof(depth), "other %ux%u fmt %u", (unsigned)dd.Width, (unsigned)dd.Height,
+                         (unsigned)dd.Format);
+            }
+            Log("zclear #%u: flags %04x z %.2f stencil %u | rt %s %ux%u | depth %s | vp %u,%u %ux%u | scissor %s "
+                "%ld,%ld-%ld,%ld | bounds %d,%d-%d,%d | Z %u func %u write %u",
+                calls, (unsigned)flags, z, (unsigned)stencil, m_renderTarget == m_backBuffer ? "back" : "rt",
+                (unsigned)target.Width, (unsigned)target.Height, depth, (unsigned)m_state.viewport.X,
+                (unsigned)m_state.viewport.Y, (unsigned)m_state.viewport.Width, (unsigned)m_state.viewport.Height,
+                m_state.renderStates[D3DRS_SCISSORTESTENABLE] ? "on" : "off", (long)m_state.scissor.left,
+                (long)m_state.scissor.top, (long)m_state.scissor.right, (long)m_state.scissor.bottom, bounds[0],
+                bounds[1], bounds[2], bounds[3], (unsigned)m_state.renderStates[D3DRS_ZENABLE],
+                (unsigned)m_state.renderStates[D3DRS_ZFUNC], (unsigned)m_state.renderStates[D3DRS_ZWRITEENABLE]);
+        }
+    }
+
     m_lastClearColor = color;
     gl::Clear(m_gles, GpuOf(m_renderTarget), GpuOf(m_depthTarget), mtlFlags, color, z, stencil,
                full ? nullptr : list.data(), full ? 0 : (unsigned)(list.size() / 4));

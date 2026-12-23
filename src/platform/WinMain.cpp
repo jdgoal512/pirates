@@ -1947,6 +1947,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (strstr(lpCmdLine, "/lensdbg") != NULL) {
         setenv("PIRATES_LENSDBG", "1", 1);
     }
+    // The d3d9gles Z-clear probe: at the shipwright the dock's wood draws over the interface panel (2026-12-23),
+    // which says near world depth survives into the interface pass -- the interface camera's Z clear after
+    // EndPaint never lands. With /zcleardbg every Clear logs its flags, depth target and bounds, and the GL side
+    // logs what its clear reached; the interface's clear is told apart by its flags (stencil+z, no target).
+    if (strstr(lpCmdLine, "/zcleardbg") != NULL) {
+        setenv("PIRATES_ZCLEARDBG", "1", 1);
+    }
 #endif
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
     HICON icon = NULL;
