@@ -5245,3 +5245,53 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   fits the user's description yet contradicts every dump -- so either the dumps miss the compass draw, the compass
   draw is state/frame dependent, or the square is something else. Next: runtime probe logging whether Plane01 draws
   and its blend/stencil state, rather than more offline pixel mining (already exhausted).
+
+## 2026-12-24: the wind does not move on Apprentice — the formula's difficulty multiplier, not a bug
+
+- Report: sailing on the tablet, the HUD's `Wind: @NUM` and the compass wind-arrow never moved. User then recalled
+  the career was Apprentice difficulty; resolved as faithful behaviour, no fix.
+- The wind easing (`SailingRender.cpp:516-529`, mirrored in the battle loop `ShipBattleCore.cpp:2328-2340`) aims
+  `g_windFromHeading` at `(g_windOffset * g_difficulty + 0x15555540) * 3`. `0x15555540 * 3 = 0x3FFFFFC0`, the
+  quarter-turn minus 64 units; `g_windFromHeading` starts at exactly `0x40000000` (`GameGlobals.cpp:290`). The
+  offset wanders (spring-damped random walk, every 16 ticks) and resets to 0 on every port entry
+  (`FleetAndLandmarks.cpp:763-764`), so each sail-away drifts from 90 degrees.
+- `g_difficulty` (`GameTypes.h:635-642`: Apprentice 0 .. Swashbuckler 4) multiplies the offset, so **Apprentice
+  zeroes the wander**: the wind settles at `0x3FFFFFC0` within seconds and holds `Wind: 90` forever. Simulating the
+  exact integer math (C truncating division, 32-bit wrap) for one game-hour at 30 fps: Apprentice spread 0;
+  Journeyman 64-115 degrees (first 5-degree deviation ~12 s in); Adventurer 48-139; Rogue 17-162; Swashbuckler
+  2-359. (`/tmp/opencode/wind_sim.py`.)
+- Fidelity: the formula is a static reconstruction from `612b0` (SailingRender) and `7a040` (DoShipBattleCore),
+  both tied in `checks/claims/`. The 300-frame `sailing_town` differential match (2026-11-13 night, above) compared
+  wind every frame against the original with `g_difficulty = 1` (`tools/oracle/regions.py:169,230` pin it), so the
+  expression is runtime-validated at Journeyman; the Apprentice pinning is the same expression at 0. If the
+  disassembly multiplies by `g_difficulty` as reconstructed, the original pins Apprentice's wind identically --
+  easy-mode design, not drift. The corroborating Windows decompiles (`tools/ghidra/decomp.py 612b0`, `7a040`) are
+  optional now.
+
+## 2026-12-24: the 4:3 back buffer stretched over the 5:3 window (the shipwright's panel-over-wood, shelved)
+
+- The tablet renders at the back buffer's 4:3 while the window shows 5:3. The device's Config.ini is
+  `WindowWidth=800`, `WindowHeight=600`, `FullScreen=1` -> an 800x600 back buffer; the SDL window is the screen's
+  full 2000x1200 (5:3). The installed APK is the bounds-probe build (md5 `5702c51f6c03cfbc7ae072bc846dca82`;
+  `files/cmdline` carries `/zcleardbg`).
+- `g_windowWidth` / `g_windowHeight` are the back buffer's, not the window's: they come from Config.ini's
+  WindowWidth / WindowHeight (WinMain.cpp:457-458; the comment at WinMain.cpp:102-104 says the same for the
+  macOS borderless window).
+- `IsStandardAspectScreen()` (Widescreen.cpp:21-23) tests `g_windowWidth * 3 == g_windowHeight * 4`, so 800x600
+  reads as exactly 4:3 and `GetInterfaceFrustum` (Widescreen.cpp:54-65) takes the exact-4:3 branch (half-width
+  0.5, half-height 0.375). The widescreen fit -- the pillarbox branch described at WinMain.cpp:1396-1401, "on a
+  wider screen the plane is fitted to the height and centred" -- never fires: the game never sees the window's
+  5:3 shape. The HUD is laid out over the whole back buffer too (GetInterfacePixelWidth / Height return the
+  window's dimensions at 4:3, Widescreen.cpp:32-44; ScreenFractionToHud maps 1:1, :79-82).
+- `Present` (gl_backend.cpp:2854-2928) blits the whole back buffer over the whole window: `glViewport(0, 0,
+  pixelWidth, pixelHeight)` (:2910) plus `BlitFullscreen` with the full rectangle (:2922-2923) -- 800x600 onto
+  2000x1200, x2.5 across and x2.0 down, anisotropic, no letterbox. Everything drawn at 4:3 arrives stretched.
+- The shipwright's panel-over-wood symptom (the panel's bottom edge shows wood; e49465b3's message names it) was
+  investigated alongside this mismatch and shelved by the user. The layering attempt `ce5d58f0` ("shipwright:
+  draw the frame and selection bar over the ship preview") was reverted by `861e9104` and stays reverted: the
+  user's decision stands, do not reintroduce it.
+- Unresolved probe-vs-screenshot contradiction: the bounds probe (7c29d7a6) measured the panel's blue body at RT
+  y 72->562; a clean x2.0 blit puts that at device y 144->1124, but the screenshot shows the blue ending at
+  ~932-952. Neither the blit math nor the window size explains the gap.
+- `/d3ddump` (gl_backend.cpp:2869-2873) only dumps frames <=3/10/30/100/300 -- the shipwright screen is never
+  captured, so the back buffer at that moment cannot be inspected with this tool.
