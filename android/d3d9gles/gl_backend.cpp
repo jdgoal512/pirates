@@ -2456,8 +2456,12 @@ void Draw(Device* d, const DrawCall& draw) {
         if (modelDraw && s_probeDraw < cap) {
             s_probeDraw++;
             const Texture* t0 = draw.textures[0];
+            // The camera fingerprint: the world-view translation (the model's origin in view space) and the projection's
+            // z and w rows -- each camera's near/far encode differently there, so a draw's issuing camera (the world's,
+            // the interface's or the widgets') reads off the pair. The dock scene turns up in the interface pass over
+            // the shipwright's panel; this says which camera put it there.
             Log("zdraw p%d #%u: prim %u verts %u indexed %u | z %u func %u wr %u | sc %u[%d,%d,%d,%d] | rt %s %ux%u "
-                "dt %s %ux%u | tex0 %s %ux%u %p",
+                "dt %s %ux%u | tex0 %s %ux%u %p | wv %.0f,%.0f,%.0f | pj %.4f,%.4f,%.4f,%.4f",
                 s_pass, s_probeDraw, (unsigned)draw.primitive, draw.vertexCount, draw.indexed ? 1u : 0u,
                 (unsigned)draw.depthStencil.depthEnable, (unsigned)draw.depthStencil.depthFunc,
                 (unsigned)draw.depthStencil.depthWrite, (unsigned)draw.scissorEnable, draw.scissor[0], draw.scissor[1],
@@ -2466,7 +2470,9 @@ void Draw(Device* d, const DrawCall& draw) {
                 draw.depth != nullptr ? (unsigned)draw.depth->width : 0u,
                 draw.depth != nullptr ? (unsigned)draw.depth->height : 0u, t0 != nullptr ? "y" : "n",
                 t0 != nullptr ? (unsigned)t0->width : 0u, t0 != nullptr ? (unsigned)t0->height : 0u,
-                (const void*)t0);
+                (const void*)t0, draw.constants.worldView.m[12], draw.constants.worldView.m[13],
+                draw.constants.worldView.m[14], draw.constants.projection.m[10], draw.constants.projection.m[11],
+                draw.constants.projection.m[14], draw.constants.projection.m[15]);
         }
     }
     // The draw.
