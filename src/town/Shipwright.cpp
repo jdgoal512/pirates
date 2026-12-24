@@ -463,7 +463,7 @@ void Shipwright::Run()
         g_bHudDepthReversed = true;
         DrawDialogFrame((int)(g_hudWidth / 2 + 240.96f), 54 - (int)(g_hudHeight * 3 / 4 * -1.5f),
                         g_hudWidth / 3 - g_hudWidth / 18 + 32,
-                        g_hudHeight / 24 - g_hudHeight / 5 - 8);
+                        g_hudHeight / 24 - g_hudHeight / 5 - 8, HQF_NO_DEPTH_TEST);
         g_hudModelCount -= s_shipwrightFrameDepth;
         g_bHudDepthReversed = false;
 
@@ -568,7 +568,7 @@ void Shipwright::Run()
                 g_hudModelCount += s_shipwrightBarDepth;
                 g_bHudDepthReversed = true;
                 DrawHudQuad(NULL, 0, 0, 0, 0, ShipwrightLeft(), ShipwrightTop() + 28, width + 96, 64,
-                            s_shipwrightSelectedColour, 0xa0);
+                            s_shipwrightSelectedColour, 0xa0 | HQF_NO_DEPTH_TEST);
                 g_hudModelCount -= s_shipwrightBarDepth;
                 g_bHudDepthReversed = false;
             }
@@ -592,7 +592,7 @@ void Shipwright::Run()
                 g_hudModelCount += s_shipwrightBarDepth;
                 g_bHudDepthReversed = true;
                 DrawHudQuad(NULL, 0, 0, 0, 0, ShipwrightLeft(), ShipwrightTop() + 98, width + 96, 56,
-                            s_shipwrightSelectedColour, 0xa0);
+                            s_shipwrightSelectedColour, 0xa0 | HQF_NO_DEPTH_TEST);
                 g_hudModelCount -= s_shipwrightBarDepth;
                 g_bHudDepthReversed = false;
             }
@@ -615,7 +615,7 @@ void Shipwright::Run()
                 g_hudModelCount += s_shipwrightBarDepth;
                 g_bHudDepthReversed = true;
                 DrawHudQuad(NULL, 0, 0, 0, 0, ShipwrightLeft(), ShipwrightTop() + 168, width + 96, 56,
-                            s_shipwrightSelectedColour, 0xa0);
+                            s_shipwrightSelectedColour, 0xa0 | HQF_NO_DEPTH_TEST);
                 g_hudModelCount -= s_shipwrightBarDepth;
                 g_bHudDepthReversed = false;
             }

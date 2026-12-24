@@ -11,7 +11,7 @@ enum {
 };
 static const unsigned int s_opaque = 0xffffffff;
 
-void DrawDialogFrame(int width, int height, int x, int y) {
+void DrawDialogFrame(int width, int height, int x, int y, int flags) {
     if (width < 2 * FRAME_PIECE) {
         width = 2 * FRAME_PIECE;
     }
@@ -23,20 +23,20 @@ void DrawDialogFrame(int width, int height, int x, int y) {
     int innerWidth = ((width + FRAME_PIECE - 1) & ~(FRAME_PIECE - 1)) - 2 * FRAME_PIECE;
     int innerHeight = ((height + FRAME_PIECE - 1) & ~(FRAME_PIECE - 1)) - 2 * FRAME_PIECE;
     const char* atlas = g_dialogFrameTexture.m_chars;
-    DrawHudImage(atlas, 0, 0, FRAME_PIECE, FRAME_PIECE, x, y, FRAME_PIECE, FRAME_PIECE, s_opaque, 0);
-    DrawHudImage(atlas, 16, 0, FRAME_PIECE, FRAME_PIECE, innerX, y, innerWidth, FRAME_PIECE, s_opaque, 0);
+    DrawHudImage(atlas, 0, 0, FRAME_PIECE, FRAME_PIECE, x, y, FRAME_PIECE, FRAME_PIECE, s_opaque, flags);
+    DrawHudImage(atlas, 16, 0, FRAME_PIECE, FRAME_PIECE, innerX, y, innerWidth, FRAME_PIECE, s_opaque, flags);
     int right = innerX + innerWidth;
-    DrawHudImage(atlas, 32, 0, FRAME_FAR_PIECE, FRAME_PIECE, right, y, FRAME_FAR_PIECE, FRAME_PIECE, s_opaque, 0);
-    DrawHudImage(atlas, 0, 16, FRAME_PIECE, FRAME_PIECE, x, innerY, FRAME_PIECE, innerHeight, s_opaque, 0);
-    DrawHudImage(atlas, 16, 16, FRAME_PIECE, FRAME_PIECE, innerX, innerY, innerWidth, innerHeight, s_opaque, 0);
+    DrawHudImage(atlas, 32, 0, FRAME_FAR_PIECE, FRAME_PIECE, right, y, FRAME_FAR_PIECE, FRAME_PIECE, s_opaque, flags);
+    DrawHudImage(atlas, 0, 16, FRAME_PIECE, FRAME_PIECE, x, innerY, FRAME_PIECE, innerHeight, s_opaque, flags);
+    DrawHudImage(atlas, 16, 16, FRAME_PIECE, FRAME_PIECE, innerX, innerY, innerWidth, innerHeight, s_opaque, flags);
     DrawHudImage(atlas, 32, 16, FRAME_FAR_PIECE, FRAME_PIECE, right, innerY, FRAME_FAR_PIECE, innerHeight,
-                 s_opaque, 0);
+                 s_opaque, flags);
     int bottom = innerHeight + innerY;
-    DrawHudImage(atlas, 0, 32, FRAME_PIECE, FRAME_FAR_PIECE, x, bottom, FRAME_PIECE, FRAME_FAR_PIECE, s_opaque, 0);
+    DrawHudImage(atlas, 0, 32, FRAME_PIECE, FRAME_FAR_PIECE, x, bottom, FRAME_PIECE, FRAME_FAR_PIECE, s_opaque, flags);
     DrawHudImage(atlas, 16, 32, FRAME_PIECE, FRAME_FAR_PIECE, innerX, bottom, innerWidth, FRAME_FAR_PIECE,
-                 s_opaque, 0);
+                 s_opaque, flags);
     DrawHudImage(atlas, 32, 32, FRAME_FAR_PIECE, FRAME_FAR_PIECE, right, bottom, FRAME_FAR_PIECE, FRAME_FAR_PIECE,
-                 s_opaque, 0);
+                 s_opaque, flags);
 }
 
 void DrawHudPanel(int x, int y, int width, int height, int divisor) {
