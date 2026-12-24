@@ -2003,6 +2003,25 @@ void LogCpuDrawCostRanking(Device* d, double frames) {
 
 // ---- Drawing --------------------------------------------------------------------------------------
 
+// The interface-pass draw probe (PIRATES_ZCLEARDBG, the /zcleardbg cmdline line). The ship-over-panel question,
+// answered where it happens: the shipwright's menu panel quads carry no NiZBufferProperty, so they rasterize in the
+// interface pass -- after the interface Z-clear -- with whatever depth state the device carries, while the wood is a
+// world model rasterized in the world pass, before that clear. This logs, on sampled frames, the world pass's
+// model-sized draws and the interface pass's draws with each one's depth state, scissor, targets and first texture:
+// the panel's own depth test, and any world geometry turning up in the interface pass (a draw-order cause), side by
+// side. Sampled -- the first few frames, then every 32nd -- so a steady screen stays readable. Inert otherwise.
+static bool ifaceProbe() {
+    static const bool on = getenv("PIRATES_ZCLEARDBG") != nullptr;
+    return on;
+}
+static int s_pass = 0;             // 1: the world pass, 2: the interface pass
+static unsigned s_frame = 0;       // world clears seen, one per frame
+static unsigned s_probeDraw = 0;   // draws logged in the current pass
+static bool s_probeFrame = false;  // log this frame's passes
+constexpr unsigned kIfaceProbeWindow = 512;
+constexpr unsigned kWorldProbeWindow = 128;
+constexpr unsigned kWorldProbeMinVerts = 64;
+
 void Draw(Device* d, const DrawCall& draw) {
     if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
         return;
@@ -2431,6 +2450,25 @@ void Draw(Device* d, const DrawCall& draw) {
     glDepthMask(ds.depthWrite != 0);
     float biasScale = (draw.depth != nullptr && draw.depth->format == PixFmt::Depth16) ? 65535.0f : 16777215.0f;
     glPolygonOffset(draw.depthBias * biasScale, draw.slopeScaleDepthBias);
+    if (s_probeFrame && s_pass != 0) {
+        bool modelDraw = s_pass == 2 || draw.vertexCount >= kWorldProbeMinVerts;
+        unsigned cap = s_pass == 2 ? kIfaceProbeWindow : kWorldProbeWindow;
+        if (modelDraw && s_probeDraw < cap) {
+            s_probeDraw++;
+            const Texture* t0 = draw.textures[0];
+            Log("zdraw p%d #%u: prim %u verts %u indexed %u | z %u func %u wr %u | sc %u[%d,%d,%d,%d] | rt %s %ux%u "
+                "dt %s %ux%u | tex0 %s %ux%u %p",
+                s_pass, s_probeDraw, (unsigned)draw.primitive, draw.vertexCount, draw.indexed ? 1u : 0u,
+                (unsigned)draw.depthStencil.depthEnable, (unsigned)draw.depthStencil.depthFunc,
+                (unsigned)draw.depthStencil.depthWrite, (unsigned)draw.scissorEnable, draw.scissor[0], draw.scissor[1],
+                draw.scissor[2], draw.scissor[3], draw.color == d->backBuffer ? "back" : "off",
+                (unsigned)draw.color->width, (unsigned)draw.color->height, draw.depth != nullptr ? "y" : "n",
+                draw.depth != nullptr ? (unsigned)draw.depth->width : 0u,
+                draw.depth != nullptr ? (unsigned)draw.depth->height : 0u, t0 != nullptr ? "y" : "n",
+                t0 != nullptr ? (unsigned)t0->width : 0u, t0 != nullptr ? (unsigned)t0->height : 0u,
+                (const void*)t0);
+        }
+    }
     // The draw.
     GLenum mode;
     switch (draw.primitive) {
@@ -2461,6 +2499,17 @@ void Clear(Device* d, Texture* color, Texture* depth, unsigned flags, uint32_t c
            const int32_t* rects, unsigned rectCount) {
     if (d == nullptr) {
         return;
+    }
+    // The draw probe's pass tracking and sampling (see its note above Draw): a world clear (colour + Z) opens the
+    // world pass and samples the frame; an interface Z-clear (Z, no colour) opens the interface pass.
+    if (ifaceProbe() && (flags & kClearZ) != 0) {
+        bool world = (flags & kClearTarget) != 0;
+        if (world) {
+            s_frame++;
+            s_probeFrame = s_frame <= 3 || s_frame % 32 == 0;
+        }
+        s_pass = world ? 1 : 2;
+        s_probeDraw = 0;
     }
     AttachDrawFbo(d, color, depth);
     glClearColor(((colorArgb >> 16) & 0xff) / 255.0f, ((colorArgb >> 8) & 0xff) / 255.0f, (colorArgb & 0xff) / 255.0f,
