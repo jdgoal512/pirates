@@ -2022,6 +2022,116 @@ constexpr unsigned kIfaceProbeWindow = 512;
 constexpr unsigned kWorldProbeWindow = 128;
 constexpr unsigned kWorldProbeMinVerts = 64;
 
+// The probe's screen-space bounds for one draw: every vertex it references through the world-view-projection (the
+// matrix as the shader reads it -- a D3D row-major matrix, so the translation lies in m[12..14] and the clip is
+// v0*m[0]+v1*m[4]+v2*m[8]+v3*m[12] per component), perspective-divided and mapped to render-target pixels. False when
+// the layout carries no position the probe can read (any format but float3/float4, or vertex or index data it cannot
+// reach), so the log line says "bb none" for those. Every read is bounds-checked against the storage -- a diagnostic
+// must not fault the renderer.
+static bool DrawScreenBounds(const DrawCall& draw, float rtW, float rtH, float* outX0, float* outY0, float* outX1,
+                             float* outY1) {
+    const VertexElement* pos = nullptr;
+    for (unsigned i = 0; i < draw.layout.count; i++) {
+        if (draw.layout.elements[i].attr == AttrPosition) {
+            pos = &draw.layout.elements[i];
+            break;
+        }
+    }
+    if (pos == nullptr || pos->stream >= kMaxStreams) {
+        return false;
+    }
+    const bool f3 = pos->format == VtxFmt::Float3;
+    const bool f4 = pos->format == VtxFmt::Float4;
+    if (!f3 && !f4) {
+        return false;
+    }
+    const unsigned elemBytes = f4 ? 16u : 12u;
+    const StreamBinding& sb = draw.streams[pos->stream];
+    const uint8_t* base = nullptr;
+    size_t baseSize = 0;
+    if (sb.data != nullptr) {
+        base = (const uint8_t*)sb.data;
+        baseSize = sb.dataSize;
+    } else if (sb.buffer != nullptr) {
+        base = sb.buffer->shadow.data();
+        baseSize = sb.buffer->shadow.size();
+    }
+    if (base == nullptr || baseSize == 0) {
+        return false;
+    }
+    const uint32_t stride = draw.layout.strides[pos->stream];
+    if (stride == 0) {
+        return false;
+    }
+    const uint32_t count = draw.vertexCount;
+    if (count == 0 || count > (1u << 20)) {
+        return false;
+    }
+    // The index storage for an indexed draw (a triangle list, strip or fan: vertexCount counts the elements drawn).
+    const uint8_t* indexBase = nullptr;
+    size_t indexSize = 0;
+    const uint32_t indexStride = draw.index32 ? 4u : 2u;
+    if (draw.indexed) {
+        if (draw.indexData != nullptr) {
+            indexBase = (const uint8_t*)draw.indexData;
+            indexSize = draw.indexDataSize;
+        } else if (draw.indexBuffer != nullptr) {
+            indexBase = draw.indexBuffer->shadow.data();
+            indexSize = draw.indexBuffer->shadow.size();
+        }
+        if (indexBase == nullptr || indexSize == 0) {
+            return false;
+        }
+    }
+    const int32_t baseBake = (draw.indexed && draw.baseVertex > 0) ? draw.baseVertex : 0;
+    const float* m = draw.constants.worldViewProj.m;
+    float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+    unsigned seen = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t index = i;
+        if (draw.indexed) {
+            const size_t ip = (size_t)(draw.indexStart + i) * indexStride;
+            if (ip + indexStride > indexSize) {
+                break;
+            }
+            index = draw.index32 ? *(const uint32_t*)(indexBase + ip) : *(const uint16_t*)(indexBase + ip);
+        }
+        const uint64_t vertex = draw.indexed ? (uint64_t)(uint32_t)baseBake + index : (uint64_t)draw.vertexStart + i;
+        const size_t vp = (size_t)sb.offset + pos->offset + vertex * stride;
+        if (vp + elemBytes > baseSize) {
+            break;
+        }
+        float vx, vy, vz, vw = 1.0f;
+        memcpy(&vx, base + vp, 4);
+        memcpy(&vy, base + vp + 4, 4);
+        memcpy(&vz, base + vp + 8, 4);
+        if (f4) {
+            memcpy(&vw, base + vp + 12, 4);
+        }
+        const float cw = vx * m[3] + vy * m[7] + vz * m[11] + vw * m[15];
+        if (cw <= 1e-6f) {
+            continue;  // behind the camera or a zero w: no screen position
+        }
+        const float cx = vx * m[0] + vy * m[4] + vz * m[8] + vw * m[12];
+        const float cy = vx * m[1] + vy * m[5] + vz * m[9] + vw * m[13];
+        const float px = (cx / cw * 0.5f + 0.5f) * rtW;
+        const float py = (cy / cw * 0.5f + 0.5f) * rtH;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+        seen++;
+    }
+    if (seen == 0) {
+        return false;
+    }
+    *outX0 = minX;
+    *outY0 = minY;
+    *outX1 = maxX;
+    *outY1 = maxY;
+    return true;
+}
+
 void Draw(Device* d, const DrawCall& draw) {
     if (d == nullptr || draw.color == nullptr || draw.vertexCount == 0) {
         return;
@@ -2459,9 +2569,17 @@ void Draw(Device* d, const DrawCall& draw) {
             // The camera fingerprint: the world-view translation (the model's origin in view space) and the projection's
             // z and w rows -- each camera's near/far encode differently there, so a draw's issuing camera (the world's,
             // the interface's or the widgets') reads off the pair. The dock scene turns up in the interface pass over
-            // the shipwright's panel; this says which camera put it there.
+            // the shipwright's panel; this says which camera put it there. The bounds say where on the 800x600 target
+            // the draw lands, so a draw over the panel's region is told from one beside it.
+            char bounds[64];
+            float bx0, by0, bx1, by1;
+            if (DrawScreenBounds(draw, (float)draw.color->width, (float)draw.color->height, &bx0, &by0, &bx1, &by1)) {
+                snprintf(bounds, sizeof(bounds), "bb %.0f,%.0f %.0f,%.0f", bx0, by0, bx1, by1);
+            } else {
+                snprintf(bounds, sizeof(bounds), "bb none");
+            }
             Log("zdraw p%d #%u: prim %u verts %u indexed %u | z %u func %u wr %u | sc %u[%d,%d,%d,%d] | rt %s %ux%u "
-                "dt %s %ux%u | tex0 %s %ux%u %p | wv %.0f,%.0f,%.0f | pj %.4f,%.4f,%.4f,%.4f",
+                "dt %s %ux%u | tex0 %s %ux%u %p | wv %.0f,%.0f,%.0f | pj %.4f,%.4f,%.4f,%.4f | %s",
                 s_pass, s_probeDraw, (unsigned)draw.primitive, draw.vertexCount, draw.indexed ? 1u : 0u,
                 (unsigned)draw.depthStencil.depthEnable, (unsigned)draw.depthStencil.depthFunc,
                 (unsigned)draw.depthStencil.depthWrite, (unsigned)draw.scissorEnable, draw.scissor[0], draw.scissor[1],
@@ -2472,7 +2590,7 @@ void Draw(Device* d, const DrawCall& draw) {
                 t0 != nullptr ? (unsigned)t0->width : 0u, t0 != nullptr ? (unsigned)t0->height : 0u,
                 (const void*)t0, draw.constants.worldView.m[12], draw.constants.worldView.m[13],
                 draw.constants.worldView.m[14], draw.constants.projection.m[10], draw.constants.projection.m[11],
-                draw.constants.projection.m[14], draw.constants.projection.m[15]);
+                draw.constants.projection.m[14], draw.constants.projection.m[15], bounds);
         }
     }
     // The draw.
