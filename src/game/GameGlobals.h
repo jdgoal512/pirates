@@ -828,12 +828,12 @@ enum eDcFeature {
                        // the war/peace gossip names the nations
     DC_VillageBombard, // the cut 'Bombard Indian village' mission, offered by settlement mayors, with interceptors;
                        // the Indians' reverse mission against settlements
-    DC_AllOwners,
+    DC_AllOwners,      // pirates, Indians, Jesuits (and Venice) invade and are invaded, get their own supply ships
     DC_Venice,         // Venice as the eighth owner: names, flags, scenes, governors, diplomacy, ranks, settlements
     DC_BoardingPlatform,  // the cut ninth shipwright upgrade: easier boarding
     DC_Waterfalls,     // the cut waterfall landmark ashore (waterfall.nif)
     DC_LandBattles,    // land battles: the town owner's own troops, the restored artillery, Indian allies
-    DC_Bermuda,        // Bermuda, a major Pirate town in slot 44 (new careers); Montalban's hideout battle moves to 46      // pirates, Indians, Jesuits (and Venice) invade and are invaded, get their own supply ships
+    DC_Bermuda,        // Bermuda, a major Pirate town in slot 44 (new careers); Montalban's hideout battle moves to 46
     DC_Carrack,        // the Carrack (ship type 27, own hull class 9): Venice's ship
     DC_VillainPools,   // Raymondo's slot is a different evil foreigner per map piece; each kidnapper a Mendoza variant
     DC_COUNT

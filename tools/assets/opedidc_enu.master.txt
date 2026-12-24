@@ -1,0 +1,67 @@
+;The Director's Cut pedia add-on, English. Built into custom\opedidc_enu.txt by
+;tools/assets/mkopedidc.py, which the game finds through the asset index beside the packs
+;(src/pedia/PediaIndex.cpp). The titles here join the pedia's index, and an article here
+;stands in place of the base file's when a title is in both. Additions only: no title below
+;repeats a title of the base pedia (opediv_enu.txt, or opedia_enu.txt without the
+;Director's Cut).
+
+%%Ships
+
+%Carrack
+#carrack.kfm,225,195, -10, 35, 0, 900,0,0,-270, 0
+                          <C:BLUE>Size:</C>   Medium
+        <C:BLUE>Turning Radius:</C>   Tight
+            <C:BLUE>Classification:</C>   Merchant
+        <C:BLUE>Maximum Crew:</C>   140
+        <C:BLUE>Maximum Guns:</C>   32
+       <C:BLUE>Maximum Cargo:</C>   125
+                        <C:BLUE>Speed:</C>   Fast
+<C:BLUE>Best Points of Sailing:</C>   <L:points of sailing>Broad Reach</L>
+                                     <L:points of sailing>Running Before the Wind</L>
+
+
+The carrack was the great merchant ship of the 15th and 16th centuries: high-sided and round-forward, square-rigged before and lateen-rigged abaft, built to carry cargo rather than to fight. Spain and Portugal filled her holds with silver, spice and wool and carried them across two oceans, and her capacity taught every navy in Europe how to build a floating warehouse.
+
+In this New World the Carrack is the merchant ship of <L:venice>Venice</L>: her hulls are launched from Venetian ports and trade under her flag. She is a fast ship for a merchantman and turns tighter than the great galleons, but her hold is a merchant's hold - 125 tons of cargo, and guns enough only for a merchant's quarrel. Take her in combat and she joins your fleet; the <L:shipwright>shipwright</L> will repair and refit her like any other hull.
+
+%%Game Terminology
+
+%Invasions
+
+An invasion is a nation's answer to a rich town with a weak garrison. Each month a town is examined for its wealth and its garrison; when one is found rich enough and weak enough, and a nation at war with it holds the nearest port with a garrison twice the town's, an invasion fleet sails from that port: a <L:war galleon>War Galleon</L> for <L:spain>Spain</L> and <L:venice>Venice</L>, a <L:fast galleon>Fast Galleon</L> for the <L:jesuits>Jesuits</L>, an <L:ocean barque>Ocean Barque</L> for the Indians when they hold few major towns, and a <L:frigate>Frigate</L> for every other nation. The taverns hear of it first, and sailors swear that the nation plans to capture the town.
+
+If the fleet reaches the town and the garrison is still the weaker of the two, the town changes flag - but a nation's last town is never taken, however rich. The towns of the pirates, the Indians and the Jesuits are invaded like any other, and they supply themselves: their nearest town of their own kind sends the ships that bring settlers, troops and governors - a <L:brigantine>Brigantine</L> from a <L:pirate haven>pirate haven</L>, a <L:war canoe>War Canoe</L> from an <L:indian village>Indian village</L>, a <L:mail runner>Mail Runner</L> from a Jesuit <L:mission>mission</L>.
+
+%Raids
+
+War is not fought only between fleets. Once a year a nation at war with another plans a raid on the nearest of its enemy's minor towns - a <L:settlement>settlement</L>, an <L:indian village>Indian village</L> or a <L:pirate haven>pirate haven</L>. The bigger the nation, the more often it plans one, and the news is not kept quiet: the log reports that raiders are gathering, and the taverns repeat it.
+
+Two or three months later the raider sails, if the war still allows it: a <L:brig>Brig</L> for the pirates, a <L:war canoe>War Canoe</L> for the Indians, a <L:fast galleon>Fast Galleon</L> for the Jesuits, and a <L:frigate>Frigate</L> for the crowns. The great pirates raid too: every few months one sets out for the richest crown town at war with him, far enough from his haven to be waylaid on the way.
+
+The raider's fortune is decided at the town's walls. If his crew outweighs the garrison, the town falls and takes his flag; if not, the garrison is thinned and he sails off to try another year. A raider that cannot reach its target gives up after eight months and returns to a <L:privateer>privateer</L>'s trade. No nation loses its last town to a raid, and a great pirate's own haven is never targeted.
+
+%World Events
+
+The world does not stand still while the flags fight. Strange fevers break out in the cities: the log reports a strange fever spreading, and the <L:natives>Indian</L> medicine men are the only ones who know the cure. Hearing of the illness, the nearest Indian village sends a medicine man by <L:war canoe>War Canoe</L>, and a chief near the sick city may even ask you to escort his canoe. If the medicine man arrives, the plague is averted and the city's people multiply; if he is lost on the way, a third of the citizens die of the fever.
+
+The <L:spain>Spanish</L> silver train travels the same roads. Once in a while it stops at <L:nombre de dios>Nombre de Dios</L>, <L:panama>Panama</L> or <L:puerto bello>Puerto Bello</L> for a few months. At Panama, which no ship can reach, the mule trains bring the silver overland and the town's wealth rises with it. A town that sacks the train while it waits gains 15,000 to 30,000 gold pieces beyond its ransom.
+
+Gold is found too. A strike at <L:campeche>Campeche</L>, <L:vera cruz>Vera Cruz</L>, <L:villa hermosa>Villa Hermosa</L>, <L:gran granada>Gran Granada</L> or <L:santa marta>Santa Marta</L> makes a town suddenly rich and crowded.
+
+And the inland towns - the ones no ship can reach - take their news by road: a troop column marches in, settlers arrive, a new governor comes overland, bandits raid the road, a trade caravan reaches the town, or the Indians attack and thin the garrison. The <L:barmaid>barmaid</L> in any tavern knows the most pressing of these, and whispers them to a listening sailor: "Have you heard - ?"
+
+%Village Bombardment
+
+The war between the crowns and the Indians is fought over villages as well as towns. The mayor of a crown town may ask you to bombard a nearby <L:indian village>Indian village</L> and settle it in the Indians' place: a <L:frigate>Frigate</L> of his nation sails to do it, and an Indian war party - an <L:ocean barque>Ocean Barque</L> or a <L:frigate>Frigate</L> where the Indians hold a major port near, a <L:war canoe>War Canoe</L> where they hold none, or sometimes a pirate <L:privateer>privateer</L> in a <L:sloop>Sloop</L> - may waylay it on the voyage. If the frigate reaches the village, it is burned and a settlement rises in its place under that nation's flag.
+
+The matter runs both ways. When the Indians hold a major port, their chief may ask you to help drive the settlers from a nearby crown <L:settlement>settlement</L>: a war party of <L:frigate>Frigate</L> or <L:ocean barque>Ocean Barque</L> sails from the nearest great city to do it. Sink the ship that means to burn a town and the town is saved, and its people remember the kindness.
+
+<L:venice>Venice</L> settles villages too, as the crowns do. But no bombardment takes a town that is all a nation has: a nation's last town is never burned or settled over.
+
+%%Land Terrains
+
+%Waterfalls
+
+Waterfalls are among the few features of the inland country that the sea never touches: where a river crosses a ledge of rock it drops in a single leap instead of many, and the Spanish explorers who found them named each one they met. None of them appears on any chart.
+
+In this New World the waterfalls lie deep inland, beyond the reach of any ship and unmarked on any map. You see one only with a <L:landing party>landing party</L>: walk far enough inland and you will come to one. No <L:buried treasure>treasure</L> and no mission lies at a waterfall - it is scenery, there to be seen.

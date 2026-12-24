@@ -18,6 +18,11 @@
 // run. Its text is opedia<language suffix>.txt: a line "%Title" starts an article and the lines up to the next
 // such line are its text; lines starting with ';' are comments. A title that ends in PEDIA_TITLE_MARK is an
 // article the alphabetical index does not list (the maps to the ports, the easter eggs).
+#ifdef PIRATES_DC
+// The Director's Cut adds an add-on file, opedidc<language suffix>.txt, found through the asset index like the
+// base file's (a custom\ copy overrides a pack's): its articles join the index, and its article of a title the
+// base file also has stands in place of it. A game without the file keeps the base file's pedia alone.
+#endif
 //
 // The pedia's units: pedia/PediaIndex (the object's life, the titles and the article text), PediaNavigation,
 // PediaText, PediaPages (the screen loop, the index page, the article page's layout), PediaScreen.
@@ -249,6 +254,9 @@ public:
     void Close();
     bool HasCursorMoved();
     void LoadTitles();
+#ifdef PIRATES_DC
+    void LoadAddonTitles();
+#endif
     String ReadArticle(String title);
     String FindArticleTitle(String title);
     String FindTitle(String title);
@@ -337,6 +345,10 @@ public:
     TextFileStream m_file;                 // the pedia's text, open from Init on
     StringKeyMap<int> m_titlePositions;    // lower-case title -> the file position after its title line
     NiTArray<String> m_titles;             // as written, in file order
+#ifdef PIRATES_DC
+    TextFileStream m_addonFile;            // the add-on's text, open while the pedia is open
+    StringKeyMap<int> m_addonPositions;    // its lower-case title -> its position after the title line
+#endif
     PediaTopic* m_topics;                  // an empty head node, then m_titles' titles in order
     NiCameraPtr m_spCamera;                // the article's model picture is seen through it
     int m_nextPage;                        // ePediaPage
@@ -380,5 +392,9 @@ public:
 extern Pedia g_pedia;
 
 void GetPediaFileName(String* path);
+#ifdef PIRATES_DC
+// The Director's Cut add-on's text: opedidc<language suffix>.txt, found through the asset index.
+void GetPediaAddonFileName(String* path);
+#endif
 
 #endif
