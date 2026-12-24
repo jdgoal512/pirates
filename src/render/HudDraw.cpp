@@ -415,15 +415,6 @@ NiTriStrips* DrawHudQuad(NiTexture* texture, int u, int v, int srcWidth, int src
     alpha->SetTestMode(NiAlphaProperty::TEST_NOTEQUAL);
     alpha->SetNoSorter(false);
     quad->AttachProperty(alpha);
-    if (flags & HQF_NO_DEPTH_TEST) {
-        // 2D UI drawn over a 3D model that writes depth (the shipwright's frame and selection bar over the turning
-        // ship preview): with the test on, the quad — pushed back — would lose the depth test to the nearer model and
-        // be covered by it. Drawn over instead, as DrawHudText does.
-        NiZBufferProperty* zbuffer = new NiZBufferProperty;
-        zbuffer->SetZBufferTest(false);
-        zbuffer->SetZBufferWrite(false);
-        quad->AttachProperty(zbuffer);
-    }
     if (flags & HQF_BACKDROP) {
         g_spBackdropRoot->AttachChild(quad, true);
     } else {

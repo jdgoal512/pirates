@@ -63,7 +63,6 @@ enum eHudQuadFlags {
     HQF_NO_ALPHA_BOTTOM_RIGHT = 0x20,
     HQF_NO_ALPHA_TOP_LEFT = 0x40,
     HQF_NO_ALPHA_TOP_RIGHT = 0x80,
-    HQF_NO_DEPTH_TEST = 0x100,  // drawn over a 3D model that writes depth (test and write off, as DrawHudText's)
     HQF_BACKDROP = 0x200,  // under g_spBackdropRoot instead of the interface root's first child
 };
 
