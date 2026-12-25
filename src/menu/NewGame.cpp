@@ -244,6 +244,10 @@ static void LoadSignupPreview() {
     s_signupPreviewRoot->AttachChild(sun, true);
     ambient->Update(0.0f, true);
     sun->Update(0.0f, true);
+    // AttachAffectedNode put the lights in the root's effect list, but the effect state only reaches the geometry when
+    // UpdateEffects walks the subtree. The preview root is standalone, so the frame loop's g_spSceneRoot->UpdateEffects
+    // never reaches it; without this the character draws unlit -- a black silhouette.
+    s_signupPreviewRoot->UpdateEffects();
     // The camera (the reflections' pattern) and the texture: 32-bit with smooth alpha, so the slot composites over
     // the sheet's art (DrawHudQuad's alpha test drops what the clear left transparent).
     s_signupPreviewCamera = new GameCamera(s_signupPreviewFov);
@@ -320,6 +324,10 @@ static void RenderSignupPreview() {
         return;
     }
     s_signupPreviewAnimMs += (float)g_elapsedScaledInputLogTimeMs;
+    // The pack's .nif bakes a ~90-degree yaw into the model root, which would show the character side-on. The scene
+    // draw and DrawHudModel reset the root to identity for the same reason; an animation that poses the root still
+    // wins, as in game. Identity leaves the mesh facing local -y, which the side-0 camera looks straight at.
+    s_signupPreviewModel->GetRoot()->SetRotate(NiMatrix3::IDENTITY);
     s_signupPreviewModel->SetAnimationTime(s_signupPreviewAnimation, s_signupPreviewAnimMs);
     s_signupPreviewRoot->Update(0.0f, true);
     if (!s_signupPreviewFramed) {
