@@ -10,6 +10,7 @@
 #include "core/TextWrap.h"
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
+#include "game/PlayerAppearance.h"
 #include "input/Input.h"
 #include "menu/IntroScene.h"
 #include "menu/PauseMenu.h"
@@ -133,6 +134,32 @@ static const int s_signupScreenId =
 static const int s_signupContinueX = 543;
 static const int s_signupContinueY = 408;
 static const int s_signupContinueZ = -10;
+
+#ifdef PIRATES_DC
+// The appearance picker (docs/features/player_model.md): top left, above the portrait. The arrows are the game's
+// arrow buttons (the quest pages' and the options' sails and flags use the same); the name between them says who the
+// player will be. Positions in the sheet's 640 x 480 units, as the rest of the sheet.
+static const int s_signupAppearanceLeftX = 36;
+static const int s_signupAppearanceRightX = 216;
+static const int s_signupAppearanceY = 17;
+static const int s_signupAppearanceNameX = 126;
+static const int s_signupAppearanceNameY = 6;
+static const int s_signupAppearanceNameSize = 40;
+// The widest the character's name is drawn before it is drawn smaller (the arrows keep clear of it).
+static const int s_signupAppearanceNameMaxWidth = 145;
+
+// Cycle the appearance pick (docs/features/player_model.md): delta is -1 or +1, wrapping at the ends.
+static void CyclePlayerAppearance(int delta) {
+    int next = ((int)g_player.appearance + delta) % PA_COUNT;
+    if (next < 0) {
+        next += PA_COUNT;
+    }
+    if (next != (int)g_player.appearance) {
+        g_player.appearance = (char)next;
+        QueuePlayOrResume2D(&g_menuHighlightSound, S2D_Generic_IFMouseOver, -1, -1, -1, -1.0f, -1);
+    }
+}
+#endif
 
 void DrawSignupHint(int item, bool enteringName)
 {
@@ -265,6 +292,27 @@ void DrawSignupSheet(bool enteringName)
     NiTexture* portrait =
         LoadInterfaceTexture(g_signupPortraits[g_difficulty][g_playerSkill], 0, 0, &portraitWidth, &portraitHeight);
     DrawHudQuad(portrait, 0, 0, portraitWidth, portraitHeight, 21, 34, 160, 320, s_signupWhite, 0);
+#ifdef PIRATES_DC
+    // The appearance pick (docs/features/player_model.md): the arrows above the portrait cycle who the player will
+    // be, the name between them says which. The arrows themselves are pause-menu buttons (BeginSignupSheet).
+    {
+        const char* cname = g_playerAppearanceInfos[PlayerAppearanceValidate(g_player.appearance)].name;
+        int size = s_signupAppearanceNameSize;
+        g_hudTextSize = size;
+        int nameWidth = (int)MeasureTextScaled(g_pSignupFont, cname);
+        while (nameWidth > s_signupAppearanceNameMaxWidth) {
+            size = size * 9 / 10;
+            g_hudTextSize = size;
+            nameWidth = (int)MeasureTextScaled(g_pSignupFont, cname);
+        }
+        DrawHudText(g_pSignupFont, cname, s_signupAppearanceNameX, s_signupAppearanceNameY, size,
+                    s_signupTextColour, HUD_ALIGN_CENTRED, -1, 0);
+    }
+    AddClickRegion(SI_AppearanceLeft, s_signupAppearanceLeftX - 13, s_signupAppearanceY - 13,
+                   s_signupAppearanceLeftX + 13, s_signupAppearanceY + 13);
+    AddClickRegion(SI_AppearanceRight, s_signupAppearanceRightX - 13, s_signupAppearanceY - 13,
+                   s_signupAppearanceRightX + 13, s_signupAppearanceY + 13);
+#endif
     g_textFormatter.SetText("Crew Signups");
     DrawHudText(g_pSignupFont, g_strBuffer, 398, 20, 100, s_signupTextColour, HUD_ALIGN_CENTRED, -1, 0);
     g_textFormatter.SetText("Name: ");
@@ -429,6 +477,13 @@ bool ChooseSignupOptions()
             lastCursorX = g_cursorX;
             lastCursorY = g_cursorY;
             int hovered = HitTestClickRegions(lastCursorX, lastCursorY);
+#ifdef PIRATES_DC
+            // The appearance arrows are not list items: the cursor stays off them (the arrow button is the
+            // feedback), and the cursor's UP / DOWN never land on them.
+            if (hovered == SI_AppearanceLeft || hovered == SI_AppearanceRight) {
+                hovered = -1;
+            }
+#endif
             if (hovered != g_signupCursor) {
                 g_signupCursor = hovered;
                 if (hovered != -1) {
@@ -438,6 +493,15 @@ bool ChooseSignupOptions()
         }
         RenderFrame(false, 0.0f, NULL);
         key = GetInput("Menu");
+#ifdef PIRATES_DC
+        // The appearance arrows (docs/features/player_model.md): a click cycles the character the player will
+        // be. The click is spent here so it does not also tick the choice under the cursor.
+        if (key == INPUT_KEY_REGION + SI_AppearanceLeft || key == INPUT_KEY_REGION + SI_AppearanceRight) {
+            CyclePlayerAppearance(key == INPUT_KEY_REGION + SI_AppearanceLeft ? -1 : 1);
+            g_clickButton = 0;
+            key = 0;
+        }
+#endif
         if (key == INPUT_KEY_REGION + SI_Continue) {
             key = MI_Enter;
             g_pSignupContinueButton->m_animation->Play(3, 1.0f, 1, 0, 1.0f);
@@ -503,6 +567,12 @@ bool ChooseSignupOptions()
                 g_signupCursor++;
                 PlayMenuSound(MNS_MouseOver);
             }
+#ifdef PIRATES_DC
+        } else if (key == INPUT_KEY_VIRTUAL + VK_LEFT || key == INPUT_KEY_VIRTUAL + VK_RIGHT) {
+            // The keyboard's and pad's Left and Right cycle the character the player will be (docs/features/
+            // player_model.md); the sheet's arrows do the same when clicked.
+            CyclePlayerAppearance(key == INPUT_KEY_VIRTUAL + VK_LEFT ? -1 : 1);
+#endif
         } else if (key == MI_Escape || key == MI_Enter) {
             break;
         }
@@ -576,6 +646,18 @@ void EnterPlayerName()
         key = GetInput("Menu");
 #ifdef PIRATES_MODERN
         key = picker.HandleKey(key, name.m_chars);
+#endif
+#ifdef PIRATES_DC
+        // The appearance arrows (docs/features/player_model.md) work while the name is typed too: a click, or
+        // the Left and Right keys, cycles the character the player will be. The pad's name grid takes its
+        // arrows first while it is shown.
+        if (key == INPUT_KEY_REGION + SI_AppearanceLeft || key == INPUT_KEY_VIRTUAL + VK_LEFT
+            || key == INPUT_KEY_REGION + SI_AppearanceRight || key == INPUT_KEY_VIRTUAL + VK_RIGHT) {
+            CyclePlayerAppearance(key == INPUT_KEY_REGION + SI_AppearanceLeft || key == INPUT_KEY_VIRTUAL + VK_LEFT
+                                      ? -1
+                                      : 1);
+            continue;
+        }
 #endif
         if (key == INPUT_KEY_REGION + SI_Continue) {
             g_pSignupContinueButton->m_animation->Play(3, 1.0f, 1, 0, 1.0f);
@@ -748,6 +830,14 @@ void BeginSignupSheet()
     g_pSignupContinueButton = AddPauseMenuButton(g_pPauseMenu, SIGNUP_CONTINUE_BUTTON, "Continue",
                                                  "button_continueExit.kfm", s_signupContinueX, s_signupContinueY,
                                                  s_signupContinueZ);
+#ifdef PIRATES_DC
+    // The appearance arrows (docs/features/player_model.md): the same arrow buttons the quest pages and the
+    // options' sails and flags use. AddPauseMenuButton shows them.
+    AddPauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_LEFT_BUTTON, "AppearanceLeft", "button_leftArrow.kfm",
+                       s_signupAppearanceLeftX, s_signupAppearanceY, s_signupContinueZ);
+    AddPauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_RIGHT_BUTTON, "AppearanceRight", "button_rightArrow.kfm",
+                       s_signupAppearanceRightX, s_signupAppearanceY, s_signupContinueZ);
+#endif
     PushScreenState(s_signupScreenId);
     for (int i = 0; i < MENU_FONT_COUNT; ++i) {
         LoadMenuFont(i);
@@ -762,6 +852,10 @@ void EndSignupSheet()
 {
     PopScreenState();
     RemovePauseMenuButton(g_pPauseMenu, SIGNUP_CONTINUE_BUTTON);
+#ifdef PIRATES_DC
+    RemovePauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_LEFT_BUTTON);
+    RemovePauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_RIGHT_BUTTON);
+#endif
     if (g_pInterface != NULL) {
         delete g_pInterface;
         g_pInterface = NULL;

@@ -97,12 +97,7 @@ static const int s_introCityHiddenTries = 10000;
 
 static const int INTRO_TABLE_COUNT = 4;
 #ifdef PIRATES_DC
-// The appearance arrows' click regions (docs/features/player_model.md), drawn under the caption. The gamepad's
-// d-pad stays with the tables (IntroTableRegion).
-static const int INTRO_APPEARANCE_LEFT = INTRO_TABLE_COUNT;
-static const int INTRO_APPEARANCE_RIGHT = INTRO_TABLE_COUNT + 1;
-
-// The gamepad's d-pad goes to the tables only: the appearance arrows are not among them.
+// The gamepad's d-pad goes to the tables only.
 static bool IntroTableRegion(int id) {
     return id < INTRO_TABLE_COUNT;
 }
@@ -408,8 +403,8 @@ struct IntroTable {
 void PlayIntroTavern()
 {
 #ifdef PIRATES_DC
-    // The tables' arrows choose the appearance (docs/features/player_model.md); it starts at the character the
-    // player creates. The reset also clears a previous career's pick before the scene's models load.
+    // The signup sheet's arrows choose the appearance (docs/features/player_model.md); it starts at the
+    // character the player creates. The reset also clears a previous career's pick before the scene's models load.
     g_player.appearance = PA_YourCharacter;
 #endif
     IntroTavernScene scene;
@@ -430,6 +425,16 @@ void PlayIntroTavern()
     }
     PopCamera();
     RunSignupSheet();
+#ifdef PIRATES_DC
+    // The sheet's arrows may have chosen the appearance (docs/features/player_model.md): the tavern's player
+    // model reloads on the chosen one, the scene's manifest keeping its animations.
+    if (g_player.appearance != PA_YourCharacter) {
+        scene.player->Unload();
+        scene.player = LoadCharacterModel(g_spActorRoot, "intro_player_character.kfm", 0, 0, 0, 0,
+                                          s_introWhite, 0, 0, 0, 0, 0);
+        scene.player->m_shadowPoint = GetNodePosition(scene.tavern, "shadow_01");
+    }
+#endif
     if (scene.camera == NULL) {
         PopCamera();
     } else {
@@ -482,12 +487,6 @@ void PlayIntroTavern()
     for (int i = 0; i < INTRO_TABLE_COUNT; ++i) {
         AddClickRegion(i, tables[i].x, tables[i].y, tables[i].x + tables[i].width, tables[i].y + tables[i].height);
     }
-#ifdef PIRATES_DC
-    // The appearance arrows: the halves of the screen under the caption, left and right of the name (wide tap
-    // targets for the tablet).
-    AddClickRegion(INTRO_APPEARANCE_LEFT, 0, 408, g_hudWidth / 2 - 8, 468);
-    AddClickRegion(INTRO_APPEARANCE_RIGHT, g_hudWidth / 2 + 8, 408, g_hudWidth, 468);
-#endif
     // The captains' nations, by table (the order of the captains' models).
     int tableNations[INTRO_TABLE_COUNT] = {NAT_French, NAT_Spanish, NAT_Dutch, NAT_English};
     int width = 0;
@@ -500,9 +499,6 @@ void PlayIntroTavern()
     int lastCursorY = -1;
     scene.background = LoadInterfaceTexture("intro_s2.dds", 0, 0, &width, &height);
     int selected = 0;
-#ifdef PIRATES_DC
-    int appearance = PA_YourCharacter;
-#endif
 #ifdef PIRATES_MODERN
     PadLegendScope legend("<DPAD> Choose   <A> Select");
     // The pad has no pointer: while it is the device in use the first table's captain is lit from the start.
@@ -523,24 +519,6 @@ void PlayIntroTavern()
                           "yerself.  Take yer pick!");
         WordWrap(s_introCaptionLineLength, 0);
         DrawIntroCaption();
-#ifdef PIRATES_DC
-        // The appearance line under the caption: the arrows cycle who the player will be, the name says which
-        // (docs/features/player_model.md).
-        {
-            const char* name = g_playerAppearanceInfos[appearance].name;
-            int size = s_introCaptionSize;
-            g_hudTextSize = size;
-            int nameWidth = (int)MeasureTextScaled(NULL, name);
-            while (nameWidth > 224) {
-                size = size * 9 / 10;
-                g_hudTextSize = size;
-                nameWidth = (int)MeasureTextScaled(NULL, name);
-            }
-            DrawHudText(NULL, "<", g_hudWidth / 2 - 168, 420, 56, s_introWhite, HUD_ALIGN_CENTRED, -1, 0);
-            DrawHudText(NULL, ">", g_hudWidth / 2 + 168, 420, 56, s_introWhite, HUD_ALIGN_CENTRED, -1, 0);
-            DrawHudText(NULL, name, g_hudWidth / 2, 424, size, s_introWhite, HUD_ALIGN_CENTRED, -1, 0);
-        }
-#endif
         RenderFrame(false, 0.0f, NULL);
         // The modern build paces frames at the present (render/FramePacing.h).
 #ifndef PIRATES_MODERN
@@ -558,12 +536,6 @@ void PlayIntroTavern()
             lastCursorX = g_cursorX;
             lastCursorY = g_cursorY;
             int hovered = HitTestClickRegions(lastCursorX, lastCursorY);
-#ifdef PIRATES_DC
-            // The appearance arrows are not tables.
-            if (hovered >= INTRO_TABLE_COUNT) {
-                hovered = -1;
-            }
-#endif
             if (hovered != selected) {
                 selected = hovered;
                 if (hovered != -1) {
@@ -592,19 +564,7 @@ void PlayIntroTavern()
         }
         int key = GetInput("Menu");
         if (g_clickButton != 0) {
-#ifdef PIRATES_DC
-            int hit = HitTestClickRegions(g_clickX, g_clickY);
-            if (hit == INTRO_APPEARANCE_LEFT || hit == INTRO_APPEARANCE_RIGHT) {
-                // The arrows cycle the appearance, not the tables: the click is consumed, and the key it becomes
-                // is the appearance's.
-                g_clickButton = 0;
-                key = hit == INTRO_APPEARANCE_LEFT ? INPUT_KEY_VIRTUAL + VK_UP : INPUT_KEY_VIRTUAL + VK_DOWN;
-            } else {
-                key = MI_Enter;
-            }
-#else
             key = MI_Enter;
-#endif
         }
 #ifdef PIRATES_MODERN
         // The pad goes where it points (D44): the tables stand two at the back and two in front, so the d-pad and
@@ -654,22 +614,6 @@ void PlayIntroTavern()
             selected = (selected + INTRO_TABLE_COUNT - 1) % INTRO_TABLE_COUNT;
         } else if (key == INPUT_KEY_VIRTUAL + VK_RIGHT) {
             selected = (selected + 1) % INTRO_TABLE_COUNT;
-#ifdef PIRATES_DC
-        } else if (key == INPUT_KEY_VIRTUAL + VK_UP || key == INPUT_KEY_VIRTUAL + VK_DOWN) {
-            // The appearance arrows' keys (docs/features/player_model.md): up is the character before. The preview
-            // reloads on the chosen model: the scene's manifest keeps its animations, the character's model is
-            // drawn under them.
-            int next = (appearance + (key == INPUT_KEY_VIRTUAL + VK_UP ? PA_COUNT - 1 : 1)) % PA_COUNT;
-            if (next != appearance) {
-                appearance = next;
-                g_player.appearance = (char)appearance;
-                QueuePlayOrResume2D(&g_menuHighlightSound, S2D_Generic_IFMouseOver, -1, -1, -1, -1.0f, -1);
-                scene.player->Unload();
-                scene.player = LoadCharacterModel(g_spActorRoot, "intro_player_character.kfm", 0, 0, 0, 0,
-                                                  s_introWhite, 0, 0, 0, 0, 0);
-                scene.player->m_shadowPoint = GetNodePosition(scene.tavern, "shadow_01");
-            }
-#endif
         }
         if (previous != selected) {
             HighlightIntroCaptain(&scene, selected, previous);

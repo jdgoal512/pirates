@@ -45,11 +45,13 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   format are unchanged). `SaveGame.cpp` validates it at load - a save of the old format holds whatever the reserved
   byte was, and out-of-range heals to 0, the created character. `InitializeGameData` carries the pick across the
   new career's `memset`.
-- **The intro** (`menu/IntroScene.cpp`): the tables' screen gains the appearance line under the caption - `<` and
-  `>` click regions on the screen halves (the tablet's tap targets), the keyboard's Up/Down, and the name between
-  them. The preview reloads on the chosen model as it changes: the scene's manifest keeps the intro's animations,
-  the character's body is drawn under them. Left/Right stay with the captains' tables, and the pad's d-pad is
-  filtered to the tables (`IntroTableRegion`).
+- **The pick's place** (`menu/NewGame.cpp`): the character-creation sheet carries the pick, top left above the
+  portrait - the game's arrow buttons (`button_leftArrow.kfm` / `button_rightArrow.kfm`, the quest pages' and the
+  options' sails and flags use the same) with the character's name between them. Clicks, the keyboard's Left/Right
+  and the pad's Left/Right all cycle it, while the name is typed and while the options are chosen (the pad's name
+  grid takes its arrows first). The arrows are not cursor list items: the sheet's cursor stays on the checkboxes.
+  The intro's tables keep only their own business; once the sheet closes, the tavern's player model reloads on the
+  chosen one (`menu/IntroScene.cpp`), the scene's manifest keeping the intro's animations.
 - **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
   `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
   nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
@@ -69,9 +71,12 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
 - **Proportions.** Borrowed animations are authored for the pc's bone lengths; a candidate with different
   proportions can sink or float its feet, per (candidate, scene). The duel stages checked out; the borrowed scenes
   need the user's eyes.
-- **The pad.** The d-pad stays with the tables; the arrows are touch and keyboard for now. A pad channel (a
-  shoulder button?) is a follow-up.
+- **The pad.** On the sheet, Left/Right cycle the appearance (the d-pad stays with the cursor list); at the intro's
+  tables the d-pad stays with the captains (`IntroTableRegion`). The sheet's pad legend does not name the arrows
+  yet; whether it should is the user's call.
 - **The romancables.** The later phase, same mechanism: `pc_lost_daughter_*` and `pc_lost_rel_*` manifests exist;
   what they need is the scene coverage and the story hooks, not new machinery.
-- **Text.** The arrows draw bare `<` `>` glyphs and the name; whether that reads well, and what the line should
-  say, is the user's call after the tablet check.
+- **The look of the row.** The name between the arrows shrinks to fit (the signup font, smaller for the longest
+  names); whether the row reads well above the portrait, and what the name should say ("yerself" included), is the
+  user's call after the tablet check. A 3D preview on the sheet would be new work - the sheet has no model today,
+  only the fixed portrait.
