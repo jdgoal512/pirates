@@ -14,9 +14,14 @@
 // other type's type % SHIP_KINDS.
 int DcShipKind(int type);
 // The hull kind for the per-kind tables the Carrack and the Galleass share with the treasure galleon (battle
-// overlay, froth, explosion size, icons, kind switches): theirs is 8. The Galleass's battle deck model is the
-// barque's, paired with her hull, not this kind's (ShipBattleCore.cpp).
+// overlay, explosion size, icons, kind switches): theirs is 8. The Galleass's battle deck model is the barque's,
+// paired with her hull, not this kind's (ShipBattleCore.cpp).
 int DcSharedShipKind(int type);
+// The hull kind for the froth tables (the bow and side froth's scales, depths and models, on the map and in
+// battle, and the sinking froth's scale): the Galleass's is the barque's - her hull is the barque's actor, and
+// the side froth model follows the hull - the Carrack's is the treasure galleon's (2004: helper C8), and any
+// other type's type % SHIP_KINDS.
+int DcFrothShipKind(int type);
 // The tier (type / SHIP_KINDS): the Carrack's is 1, the Galleass's 2 (not the 28 / 9 = 3 the division would give).
 int DcShipTier(int type);
 // A hull kind passed on as is: DC_CARRACK_KIND and DC_GALLEASS_KIND stay (2004: helper K9), any other value is

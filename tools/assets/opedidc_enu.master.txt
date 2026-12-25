@@ -25,7 +25,7 @@ The carrack was the great merchant ship of the 15th and 16th centuries: high-sid
 In this New World the Carrack is the merchant ship of <L:venice>Venice</L>: her hulls are launched from Venetian ports and trade under her flag. She is a fast ship for a merchantman and turns tighter than the great galleons, but her hold is a merchant's hold - 110 tons of cargo, and guns enough only for a merchant's quarrel. Take her in combat and she joins your fleet; the <L:shipwright>shipwright</L> will repair and refit her like any other hull.
 
 %Galleass
-#treasure_galleon.kfm,225,195, 0, 50, 0, 850,0,0,-270, 0
+#barque.kfm,225,195, -10, 57, 0, 1300,0,0,-270, 0
                           <C:BLUE>Size:</C>   Large
         <C:BLUE>Turning Radius:</C>   Wide
             <C:BLUE>Classification:</C>   Warship

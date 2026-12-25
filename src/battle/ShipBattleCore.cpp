@@ -1234,7 +1234,7 @@ int DoShipBattleCore(int forReal)
                                                      (int)(g_sinkingFrothModel.GetAnimationDuration(-1) * 1000.0f),
                                                      (int)(ShipModelSize(ship.type) *
 #ifdef PIRATES_DC
-                                                           g_bowFrothScales[DcSharedShipKind(ship.type)]),
+                                                           g_bowFrothScales[DcFrothShipKind(ship.type)]),
 #else
                                                            g_bowFrothScales[ship.type % SHIP_KINDS]),
 #endif

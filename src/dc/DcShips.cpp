@@ -18,6 +18,17 @@ int DcSharedShipKind(int type)
     return type == ST_Carrack || type == ST_Galleass ? ST_TradeGalleon : type % SHIP_KINDS;
 }
 
+int DcFrothShipKind(int type)
+{
+    if (type == ST_Galleass) {
+        // Her hull is the barque's actor, so her froth is the barque's: the side froth model (the barque's own
+        // fx_ship_sidefroth_barque.nif) and the scales read for kind 3. While her feature is off she is the
+        // treasure galleon's, as DcShipKind makes her hull.
+        return IsDcEnabled(DC_Galleass) ? ST_CoastalBarque : ST_TradeGalleon;
+    }
+    return DcSharedShipKind(type);
+}
+
 int DcShipTier(int type)
 {
     if (type == ST_Carrack) {

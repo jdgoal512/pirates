@@ -47,8 +47,9 @@ bool DrawMapBowFroth(SceneModel* model, int shipIndex)
     // At the node's position to the fraction of a unit, as the ship is drawn (DrawModelAtF): cut to whole units the
     // froth stepped against the hull at high frame rates.
 #ifdef PIRATES_DC
-    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8).
-    int kind = DcSharedShipKind(s.type);
+    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8); the Galleass the barque's,
+    // her hull being the barque's (DcFrothShipKind).
+    int kind = DcFrothShipKind(s.type);
     DrawModelAtF(&g_bowFrothModel, froth.x, froth.y, (float)(int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
                  g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[kind] * 100.0f));
 #else
@@ -63,7 +64,8 @@ bool DrawMapBowFroth(SceneModel* model, int shipIndex)
     int y = (int)froth.y;
     int x = (int)froth.x;
 #ifdef PIRATES_DC
-    int kind = DcSharedShipKind(s.type);  // the treasure galleon's froth (2004: helpers C8)
+    // the Carrack's the treasure galleon's froth (2004: helpers C8), the Galleass's the barque's
+    int kind = DcFrothShipKind(s.type);
     DrawModelAt(&g_bowFrothModel, x, y, (int)froth.z, s.heading - ANGLE_HALF_TURN, 0, 0, -1,
                 g_currentScaledInputLogTimeMs, (int)(scale * g_bowFrothScales[kind] * 100.0f));
 #else
