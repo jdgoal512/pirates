@@ -1,0 +1,203 @@
+#ifndef NET_NETPROTO_H
+#define NET_NETPROTO_H
+
+// The PvP wire format: what two copies of the game exchange over UDP. Ported from DENYHAX's Pirates! PvP mod
+// (github.com/DENYHAX/sidmeierspirates-pvp, MIT) -- the packet layout is its design (src/pvp.c, "wire format").
+// This port is ours-to-ours only: the mod's text_sha compatibility hash is replaced by NET_PROTO_VERSION below,
+// and the mod's hook machinery, STUN probe, pvp.ini and window-title code are not part of this port at all.
+//
+// NetSession handles the handshake, STATUS/ping, LEAVE and discovery packets. The STATE, FIRE, BOARD and DUEL
+// packets are defined here so the format is complete and stable from the start; the battle and duel chunks fill
+// them in (their fields mirror the mod's, so nothing here has to change when they land).
+//
+// The fields are plain C types, as the rest of src/ is (the sizes the wire promises are pinned by the
+// static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
+
+#define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
+#define NET_PROTO_VERSION 1   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_DEFAULT_PORT 27960
+#define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
+
+enum eNetPacketType {
+    PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
+    PKT_WELCOME,     // host -> guest: the handshake is done
+    PKT_REJECT,      // host -> guest: full, or a different protocol version
+    PKT_STATUS,      // both ways, every 250 ms while connected: name, where, the ping echo, the host's armed match
+    PKT_LEAVE,       // either way, three times: the session is over
+    PKT_STATE,       // 20 Hz ship state during a battle (the battle chunk)
+    PKT_FIRE,        // a cannonball was fired, for the battle's effects (the battle chunk)
+    PKT_DISCOVER,    // guest -> broadcast: is anybody hosting?
+    PKT_ANNOUNCE,    // host -> the guest that asked: the game's name, players, port
+    PKT_BOARD,       // the boarding verdict of a melee (the boarding chunk)
+    PKT_DUELREQ,     // the sword duel at boarding, in lockstep (the duel chunk)
+    PKT_DUELSTART,
+    PKT_DUELWPN,
+    PKT_DUELFR,
+    PKT_DUELEND,
+    PKT_ABORT,       // the battle was called off (too far apart; the battle chunk)
+};
+
+enum eNetReject {
+    REJ_FULL = 1,    // the game already has a player
+    REJ_VERSION = 2, // a different protocol version
+};
+
+// Where in the game a player is; PKT_STATUS carries it so the other side's screen can show it.
+enum eNetWhere {
+    NET_WHERE_MENU = 0,
+    NET_WHERE_PVP_MENU = 1,
+    NET_WHERE_BATTLE = 2,
+};
+
+#pragma pack(push, 1)
+
+// Every packet starts with this. seq counts the sender's packets; sender_ms is Net_NowMs at the send, and the
+// receiver echoes it back in PKT_STATUS to measure the round trip.
+struct NetPktHdr {
+    unsigned int magic;    // NET_MAGIC
+    unsigned char proto;   // NET_PROTO_VERSION
+    unsigned char type;    // eNetPacketType
+    unsigned short pad;
+    unsigned int seq;
+    unsigned int sender_ms;
+};
+
+// A ship's state during a battle (the battle chunk): the mod's ShipState, read from the battle's ship record.
+struct NetShipState {
+    int x, y;
+    unsigned int heading;
+    int speed, turn, rudder, tgthead;
+    int guns, crew, hull, sail, loaded, shot, flags;
+    int type;
+};
+
+// A started battle (the battle chunk): the mod's MatchInfo.
+struct NetMatchInfo {
+    unsigned int id;        // 0 = none
+    unsigned int seed;
+    int difficulty;         // 0..2: Argh! / Aaargh!! / Aaaaaaaaaargh!
+    int mirror;             // 1 = both players get the same ship
+};
+
+struct NetPktJoin {
+    NetPktHdr h;
+    char name[NET_NAME_LEN];
+    unsigned char duel; // 1 = the joiner can run the sword duel; 0 until the duel chunk lands (the byte stays,
+                        // so the format does not change when it does)
+};
+
+struct NetPktWelcome {
+    NetPktHdr h;
+    char name[NET_NAME_LEN];
+    unsigned char duel; // 1 = the host can run the sword duel (as above)
+};
+
+struct NetPktReject {
+    NetPktHdr h;
+    int reason; // eNetReject
+};
+
+struct NetPktStatus {
+    NetPktHdr h;
+    char name[NET_NAME_LEN];
+    unsigned char where;    // eNetWhere
+    unsigned char inBattle; // 1 while the game is in a ship battle
+    unsigned char isHost;
+    unsigned char flag; // the sender's nationality, 0..4 (the mod called this field pad)
+    unsigned int battleMatch; // the match id of the battle in progress, 0 = none
+    unsigned int echoMs;      // the sender_ms of the last STATUS from the other side, 0 = none yet
+    unsigned int echoHold;    // how long ago that STATUS was received, ms
+    NetMatchInfo armed;       // host only: the match it started (id 0 = none)
+    int mirror;               // host only: the mirror setting
+    unsigned int boardMatch;  // a boarding happened in this match, 0 = no (the boarding chunk)
+    int boardHostWins;        // ... and the melee's verdict, host side (the boarding chunk)
+};
+
+struct NetPktBoard {
+    NetPktHdr h;
+    unsigned int match;
+    int hostWins;
+};
+
+struct NetPktState {
+    NetPktHdr h;
+    unsigned int match;
+    NetShipState s;
+    int wind_speed;
+    unsigned int wind_a, wind_b; // the two wind directions the battle reads
+};
+
+struct NetPktFire {
+    NetPktHdr h;
+    unsigned int match;
+    unsigned int fire_seq;
+    NetShipState s; // the firing ship's state at the shot
+};
+
+// The sword duel at boarding (the duel chunk): both PCs run the game's duel in lockstep -- same arguments, same
+// random numbers, a fixed time step and the same key events per frame. Seen from the host: host = fighter 0
+// (left), guest = fighter 1.
+struct NetDuelArgs {
+    unsigned int seed;
+    int hostCrew, hostLvl, guestCrew, guestLvl, guestNat;
+    unsigned char player[16]; // the player character bytes the duel reads
+};
+
+struct NetPktDuelReq {
+    NetPktHdr h;
+    unsigned int match;
+};
+
+struct NetPktDuelStart {
+    NetPktHdr h;
+    unsigned int match;
+    NetDuelArgs a;
+};
+
+struct NetPktDuelWpn {
+    NetPktHdr h;
+    unsigned int match;
+    int weapon;
+};
+
+#define NET_DUEL_RECS 16
+struct NetDuelRec {
+    short ev;
+    unsigned short pad;
+    unsigned int hash; // the hash of the duel's state after this event, to catch a divergence
+};
+
+struct NetPktDuelFr {
+    NetPktHdr h;
+    unsigned int match;
+    int last; // the last frame number in r[]
+    int n;
+    NetDuelRec r[NET_DUEL_RECS];
+};
+
+struct NetPktDuelEnd {
+    NetPktHdr h;
+    unsigned int match;
+    int r0, r1, r2; // the three rounds' scores
+    int frames;
+};
+
+struct NetPktAbort {
+    NetPktHdr h;
+    unsigned int match;
+};
+
+struct NetPktDiscover {
+    NetPktHdr h;
+};
+
+struct NetPktAnnounce {
+    NetPktHdr h;
+    char name[NET_NAME_LEN];
+    int players; // 1 or 2
+    int port;    // the port to join
+};
+
+#pragma pack(pop)
+
+#endif

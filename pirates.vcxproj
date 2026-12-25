@@ -146,7 +146,8 @@
   </ItemDefinitionGroup>
 
   <!-- Modern (default). PIRATES_BUGFIX (fixes) and PIRATES_MODERN (new behaviour) mark what is not the original's
-       (STYLE.md); the matching build and the gate never define them. -->
+       (STYLE.md); PIRATES_DC and PIRATES_PVP gate whole subsystems (the Director's Cut ships, the PvP net code).
+       The matching build and the gate never define them: the gated files compile to empty translation units there. -->
   <ItemDefinitionGroup Condition="'$(PiratesMatching)'!='true'">
     <!-- $(IntDir)generated\build_version.h: the build id ("<date>-<commit>", as the release archive is named) and the
          version texts, for src/res/pirates.rc and the crash reports (tools/modern/stamp_version.ps1, the as2
@@ -186,7 +187,7 @@
       <StringPooling>true</StringPooling>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <PreprocessorDefinitions>PIRATES_BUGFIX;PIRATES_MODERN;PIRATES_DC;_HAS_EXCEPTIONS=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PIRATES_BUGFIX;PIRATES_MODERN;PIRATES_DC;PIRATES_PVP;_HAS_EXCEPTIONS=0;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <!-- Unity files of at most 32 sources, one directory each, built in parallel. File-scope static names must be
            unique across translation units. -->
@@ -207,7 +208,7 @@
       <!-- /HIGHENTROPYVA exists only for x64: the x86 linker refuses the switch in either form (LNK1246). -->
       <AdditionalOptions Condition="'$(Platform)' == 'x64'">/HIGHENTROPYVA:NO /CETCOMPAT:NO %(AdditionalOptions)</AdditionalOptions>
       <AdditionalOptions Condition="'$(Platform)' != 'x64'">/CETCOMPAT:NO %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>$(PiratesGamebryo122Libs);d3dx9.lib;$(PiratesD3d9Lib);dxguid.lib;dinput8.lib;$(PiratesMilesLib);$(PiratesBinkLib);SDL3.lib;winmm.lib;version.lib;shcore.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(PiratesGamebryo122Libs);d3dx9.lib;$(PiratesD3d9Lib);dxguid.lib;dinput8.lib;$(PiratesMilesLib);$(PiratesBinkLib);SDL3.lib;winmm.lib;version.lib;shcore.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <!-- src/cpu_gate.cpp: checks the CPU for the AVX2 build's features before the CRT starts, then chains to
            WinMainCRTStartup. -->
@@ -432,6 +433,8 @@
     <ClCompile Include="src\sneak\SneakDemo.cpp" />
     <ClCompile Include="src\sneak\SneakAroundTown.cpp" />
     <ClCompile Include="src\sneak\SneakDraw.cpp" />
+    <ClCompile Include="src\net\NetSession.cpp" />
+    <ClCompile Include="src\net\NetSock.cpp" />
   </ItemGroup>
   <!-- Matching only: stands in for the evaluation libraries' time lock (src/platform/EvalTimelock.cpp). -->
   <ItemGroup Condition="'$(PiratesMatching)'=='true'">
@@ -525,6 +528,9 @@
     <ClInclude Include="src\menu\NewGame.h" />
     <ClInclude Include="src\menu\OptionsMenu.h" />
     <ClInclude Include="src\menu\PauseMenu.h" />
+    <ClInclude Include="src\net\NetProto.h" />
+    <ClInclude Include="src\net\NetSession.h" />
+    <ClInclude Include="src\net\NetSock.h" />
     <ClInclude Include="src\pedia\Pedia.h" />
     <ClInclude Include="src\pedia\PediaNavigation.h" />
     <ClInclude Include="src\pedia\PediaPages.h" />

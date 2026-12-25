@@ -702,5 +702,7 @@ set(GAME_SOURCES
   src/sneak/SneakDemo.cpp
   src/sneak/SneakAroundTown.cpp
   src/sneak/SneakDraw.cpp
+  src/net/NetSession.cpp
+  src/net/NetSock.cpp
   src/platform/EvalTimelock.cpp
   src/platform/D3DXGuids.cpp)

@@ -88,5 +88,5 @@ else()
 endif()
 target_include_directories(${PIRATES_GAME_TARGET} PRIVATE ${ROOT}/src ${CMAKE_CURRENT_BINARY_DIR}/generated
   ${GAMEBRYO_INCLUDE_DIRS} ${CMAKE_CURRENT_LIST_DIR}/miles/include ${CMAKE_CURRENT_LIST_DIR}/bink/include)
-target_compile_definitions(${PIRATES_GAME_TARGET} PRIVATE PIRATES_BUGFIX PIRATES_MODERN PIRATES_DC)
+target_compile_definitions(${PIRATES_GAME_TARGET} PRIVATE PIRATES_BUGFIX PIRATES_MODERN PIRATES_DC PIRATES_PVP)
 target_compile_options(${PIRATES_GAME_TARGET} PRIVATE -fno-rtti -fexceptions -Wno-everything -Werror=non-pod-varargs)
