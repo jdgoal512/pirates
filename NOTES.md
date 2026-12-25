@@ -5421,3 +5421,54 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   size (her size-8 presence), the deck-crew cap, the prize-screen pose and the shipwright's button - all read
   DcSharedShipKind, and every gameplay table (PoS, speed row, collision, tier, oars, crew bar) keys on her kind or
   type, untouched. Her pedia picture is unchanged for now.
+
+## 2026-12-25: the PvP net foundation (port of DENYHAX's mod, branch `pvp`)
+
+- The foundation of battle-only PvP, ported natively from DENYHAX's sidmeierspirates-pvp (MIT; attribution in
+  every file header; the extraction notes are docs/prior/pvp_notes.md). Ours-to-ours only, not wire-compatible
+  with the mod. Scope settled with the user: the session - host/join, handshake, STATUS/ping, LEAVE, LAN
+  discovery - and nothing that touches the GPU. The battle and duel chunks come after; the wire format for them
+  is already in NetProto.h so they need no format revision. Branch `pvp` off `ultimate` at f8cef0c7; committed
+  106b73af, compile-checked on the Android build only.
+- What disappears in the port: the mod's whole hook machinery (signature resolver, Steam shim, IAT/inline hooks,
+  the version.dll proxy) - we own every function, so there is nothing to hook. Its net_thread on its own thread
+  behind a CRITICAL_SECTION, with the menu's commands queued between the threads, becomes one Net_SessionTick on
+  the game thread: no locks, no command queue, the Net_Cmd* calls act at once. Its timings are kept (JOIN every
+  500 ms with a 10 s timeout, STATUS every 250 ms, peer-lost after 6 s, discovery every 1 s with a 3.5 s expiry,
+  LEAVE sent three times, port 27960).
+- What is dropped on purpose, each noted in the code: the STUN public-IP probe (LAN-first; a public match is a
+  later decision), pvp.ini persistence (settings live where the game's settings live, undecided), the
+  window-title updates (no title churn), the text_sha compatibility hash (replaced by NET_PROTO_VERSION 1; a
+  mismatch is refused with REJ_VERSION - ours is ours-to-ours, there is nothing to interoperate with), and the
+  SIO_UDP_CONNRESET ioctl (these sockets are never connect()ed, so it cannot fire there). The mod passed socket
+  error codes to its events; ours name the port instead.
+- The wire format is complete now: all sixteen packet types as packed structs in NetProto.h, sizes pinned by
+  static_asserts - in NetSession.cpp, not the header, because the header is included by builds that never compile
+  the net code and cl 13.10 has no static_assert. The plain C types (unsigned char/short/int) follow the tree's
+  habit of no <stdint.h> anywhere in src/. NetSession handles handshake/STATUS/LEAVE/discovery and ignores the
+  battle packets in its switch default; the STATE/FIRE/BOARD/DUEL* structs mirror the mod's fields.
+- Platform split, settled by reading the tree rather than guessing: _WIN32 is MSVC-only (the non-Windows builds
+  define WIN32/_WINDOWS/PIRATES_LINUX/PIRATES_ANDROID/PIRATES_MACOS but not _WIN32; precedent WinMain.cpp:1918).
+  NetSock.cpp is `#if defined(_WIN32)`: Windows takes winsock2.h, then ws2tcpip.h, then windows.h - the one safe
+  order, windows.h first would pull the old winsock.h - and POSIX takes sys/socket.h and friends directly. No
+  winshim socket layer is needed: the Android force-include chain (pirates_android.h -> pirates_linux.h -> Wine's
+  winbase.h) never pulls Wine's winsock.h, so the two worlds' declarations never meet in one translation unit.
+  NetSocket is a pointer-sized integer (fits Winsock's SOCKET and a POSIX int on x86 and x64; invalid is all-ones
+  on both); the sockets are never connect()ed, and a zeroed handle is a valid socket number on POSIX, so every
+  entry point goes through net_ensure_init() rather than relying on zero-initialisation.
+- The subsystem gates on PIRATES_PVP, as the Director's Cut gates on PIRATES_DC: whole files after their own
+  header include, so the matching build (cl 13.10) and the gate - which never define it - compile them to empty
+  translation units. The modern configs define it (pirates.vcxproj's modern PreprocessorDefinitions,
+  linux/common.cmake for Linux/Android/macOS), and ws2_32.lib joins the modern link line only; the matching
+  config needs no socket library because it links no socket symbols. Nothing calls the session yet, so it is
+  dormant everywhere it builds; the menu chunk is the first caller.
+- Compile status: the Android build (the only full build on this machine) passes with the POSIX branch - the two
+  net objects carry the real symbols, and the unity TU (NetSession.cpp + NetSock.cpp, one directory each) has no
+  static-name collisions. The Windows branch is not compile-verifiable here (no MSVC, no mingw); it rests on
+  careful reading - the winsock2 include order, the int* vs socklen_t* recvfrom lengths per branch, the u_long
+  for ioctlsocket, and (int) casts where sizeof meets an int parameter (the tree's own precedent,
+  DcVillains.cpp:332). The first Windows build is the real test of that branch.
+- Later chunks, in order, each its own commit: the PvP menu (host/join/discovery list, the NetView copy-out,
+  Net_SessionInit/Shutdown at game init/exit), the battle chunk (the puppet ship's STATE at 20 Hz, FIRE for the
+  effects, the host's armed match in STATUS), the boarding verdict, the duel lockstep (the DUEL* packets and
+  s_duelOn from the duel setting), and ABORT for when the two ships get too far apart.
