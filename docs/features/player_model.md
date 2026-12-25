@@ -1,9 +1,10 @@
 # The player's character model: choosing who you are
 
 Status: implemented behind `PIRATES_DC`, 2026-12-25. Shortlist and direction from the user (2026-12-25): the ten
-named duel villains, the female guard (`cpt_grd_f`) and the first mate, with animations borrowed everywhere; the
-romancable characters are a later phase. The spike that validated the mechanism (Blackbeard as the duel fighter,
-commits `d1bbe962` + revert `581af39e`) checked out on the tablet: proportions fine, no T-poses.
+named duel villains, the French guard (`cpt_grd_f`, a nationality suffix as the other guards' carry, `Duel.cpp`) and
+the first mate, with animations borrowed everywhere; the romancable characters are a later phase. The spike that
+validated the mechanism (Blackbeard as the duel fighter, commits `d1bbe962` + revert `581af39e`) checked out on the
+tablet: proportions fine, no T-poses.
 
 ## What the original does
 
@@ -52,6 +53,16 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   grid takes its arrows first). The arrows are not cursor list items: the sheet's cursor stays on the checkboxes.
   The intro's tables keep only their own business; once the sheet closes, the tavern's player model reloads on the
   chosen one (`menu/IntroScene.cpp`), the scene's manifest keeping the intro's animations.
+- **The preview** (`menu/NewGame.cpp`): the sheet's portrait slot is a live 3D preview of the character the picker is
+  on, in place of the fixed portrait. The chosen model is loaded under the intro manifest (the same override as the
+  game's, so a chosen appearance shows there too) with `SMF_LOAD_ANIMATIONS` - every animation loads with the model,
+  synchronously, so the pose needs no deferred path. It is parented onto a root of its own and never attached to the
+  game's scene (`UpdateSceneModels` leaves it alone); its own camera and lights render it offscreen to a texture each
+  frame (the water reflections' sequence), and `DrawHudQuad` blits that into the slot, alpha-composited over the
+  sheet's art. The pose is the sign-on (event 1001); the camera's side, the model's yaw and the light's turn and tilt
+  are tunable constants at the top of the block, for the eye - which way a character faces in the packs is not known
+  to us. Cycling the pick reloads the preview; where it is not there (no texture, a failed load) the fixed portrait
+  stands in.
 - **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
   `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
   nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
@@ -76,7 +87,15 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   yet; whether it should is the user's call.
 - **The romancables.** The later phase, same mechanism: `pc_lost_daughter_*` and `pc_lost_rel_*` manifests exist;
   what they need is the scene coverage and the story hooks, not new machinery.
-- **The look of the row.** The name between the arrows shrinks to fit (the signup font, smaller for the longest
-  names); whether the row reads well above the portrait, and what the name should say ("yerself" included), is the
-  user's call after the tablet check. A 3D preview on the sheet would be new work - the sheet has no model today,
-  only the fixed portrait.
+- **The look of the row and the preview.** The name between the arrows shrinks to fit (the signup font, smaller for
+  the longest names); whether the row reads well above the portrait, and what the name should say ("yerself"
+  included), is the user's call after the tablet check. The preview's framing, light, pose and the character's facing
+  are likewise the user's eyes: the constants at the top of the block in `menu/NewGame.cpp` (`s_signupPreviewFov`,
+  `s_signupPreviewFit`, `s_signupPreviewCameraSide`, `s_signupPreviewModelYaw`, `s_signupPreviewLightTurn`,
+  `s_signupPreviewLightTilt`) are where they are tuned.
+- **The governor's T-pose and the victory scene's missing model.** Both appear only with a chosen appearance (the
+  duels and the tavern check out). The governor (`pc_govm.kfm`) loads with `SMF_BACKGROUND` and no
+  `SMF_LOAD_ANIMATIONS`, so its animations defer to the lazy `GetAnimation` -> `LoadAnimations(this, 1, code)` path,
+  which resolves the animation root by the overridden `ModelRoot` and loads nothing if that name is not in the model
+  (it then retries every frame and stays in the bind pose). The exact trigger is unproven - it needs the tablet's
+  eyes and the packs' data - and the victory scene's model is not yet identified. Neither is fixed yet.

@@ -28,6 +28,17 @@
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
 #endif
+#ifdef PIRATES_DC
+// The portrait's live 3D preview (docs/features/player_model.md): an offscreen render to a texture, the water
+// reflections' pattern, with its own camera and lights.
+#include <NiAmbientLight.h>
+#include <NiBound.h>
+#include <NiDirectionalLight.h>
+#include <NiRenderedTexture.h>
+#include "render/GameCamera.h"
+#include "render/Renderer.h"
+#include "render/SceneModel.h"
+#endif
 
 int g_signupCursor = -1;
 bool g_signupChoicesEnabled = true;
@@ -140,13 +151,183 @@ static const int s_signupContinueZ = -10;
 // arrow buttons (the quest pages' and the options' sails and flags use the same); the name between them says who the
 // player will be. Positions in the sheet's 640 x 480 units, as the rest of the sheet.
 static const int s_signupAppearanceLeftX = 36;
-static const int s_signupAppearanceRightX = 216;
+static const int s_signupAppearanceRightX = 200;
 static const int s_signupAppearanceY = 17;
-static const int s_signupAppearanceNameX = 126;
+static const int s_signupAppearanceNameX = 118;
 static const int s_signupAppearanceNameY = 6;
 static const int s_signupAppearanceNameSize = 40;
 // The widest the character's name is drawn before it is drawn smaller (the arrows keep clear of it).
-static const int s_signupAppearanceNameMaxWidth = 145;
+static const int s_signupAppearanceNameMaxWidth = 120;
+
+// The portrait's live preview (docs/features/player_model.md): the character the picker is on, posed and rendered
+// offscreen to a texture every frame, in the portrait slot instead of the sheet's static portrait. The model is
+// parented onto a root of its own and never attached to the game's scene (UpdateSceneModels leaves it alone); its
+// own camera and lights render it, and DrawSignupSheet blits the texture into the slot, alpha-composited over the
+// sheet's art. The manifest is the player's intro one, so a chosen appearance's model is drawn under it the same
+// way as in the game (SceneModel::LoadKfmFile); SMF_LOAD_ANIMATIONS loads every animation with the model, so the
+// pose needs no deferred path.
+static const int s_signupPreviewWidth = 256;
+static const int s_signupPreviewHeight = 512;
+// The camera's field of view, degrees across the 4:3 frustum's diagonal (SetCameraFov), and the fraction of the
+// frame's height the character's bounding sphere fills. The slot is tall and thin, so the framing is by height:
+// the sphere fits the height and the character's width fits what is left of it.
+static const float s_signupPreviewFov = 35.0f;
+static const float s_signupPreviewFit = 0.9f;
+// Which way the camera stands around the character: 0 in front of it (south of it, looking north), 1 to its right,
+// 2 behind, 3 to its left. The character's own yaw, degrees, turns the model and its lights together (a turntable's
+// light) until it faces the camera. Both are for the eye; which way a character faces in the packs is not known to
+// us.
+static const int s_signupPreviewCameraSide = 0;
+static const float s_signupPreviewModelYaw = 0.0f;
+// The sun's turn and tilt, degrees, in CreateSceneLights' convention (turn about z, tilt about y; a negative tilt
+// is down): the portrait's own light, off the scene's.
+static const float s_signupPreviewLightTurn = 0.0f;
+static const float s_signupPreviewLightTilt = -45.0f;
+// The pose the preview plays: the sign-on, event 1001 of the player's manifests (IntroScene's s_introAnimSignOn).
+static const int s_signupPreviewAnimation = 1001;
+static const float s_signupPreviewDegToRad = 3.14159265358979323846f / 180.0f;
+
+static NiNodePtr s_signupPreviewRoot;
+static SceneModel* s_signupPreviewModel;
+static GameCameraPtr s_signupPreviewCamera;
+static NiRenderedTexturePtr s_signupPreviewTexture;
+static float s_signupPreviewAnimMs;
+static bool s_signupPreviewFramed;
+
+static void FreeSignupPreview() {
+    delete s_signupPreviewModel;
+    s_signupPreviewModel = NULL;
+    s_signupPreviewRoot = NULL;
+    s_signupPreviewCamera = NULL;
+    s_signupPreviewTexture = NULL;
+    s_signupPreviewAnimMs = 0.0f;
+    s_signupPreviewFramed = false;
+}
+
+static void LoadSignupPreview() {
+    FreeSignupPreview();
+    s_signupPreviewRoot = new NiNode;
+    s_signupPreviewModel = LoadCharacterModel(s_signupPreviewRoot, "intro_player_character.kfm", 0, 0, 0, 0,
+                                              0xffffffff, SMF_LOAD_ANIMATIONS, 0, 0, 0, 0);
+    if (s_signupPreviewModel == NULL || s_signupPreviewModel->GetRoot() == NULL) {
+        FreeSignupPreview();
+        return;
+    }
+    // The model's root goes under the preview root by hand: Attach would register the model with the game's scene
+    // traversal, and UpdateSceneModels would detach what it has not drawn. The yaw turns the character and its
+    // lights together; an animation that posed the root would fight it, so it is the preview root's, not the
+    // model's.
+    s_signupPreviewRoot->AttachChild(s_signupPreviewModel->GetRoot(), true);
+    if (s_signupPreviewModelYaw != 0.0f) {
+        NiMatrix3 yaw;
+        yaw.MakeZRotation(s_signupPreviewModelYaw * s_signupPreviewDegToRad);
+        s_signupPreviewRoot->SetRotate(yaw);
+    }
+    // The preview's own lights under the same root and affecting it (CreateSceneLights' pattern).
+    NiAmbientLight* ambient = new NiAmbientLight;
+    ambient->SetAmbientColor(NiColor(0.55f, 0.55f, 0.55f));
+    ambient->SetSwitch(true);
+    ambient->SetDimmer(1.0f);
+    ambient->AttachAffectedNode(s_signupPreviewRoot);
+    s_signupPreviewRoot->AttachChild(ambient, true);
+    NiDirectionalLight* sun = new NiDirectionalLight;
+    sun->SetSwitch(true);
+    sun->SetDimmer(1.0f);
+    sun->SetDiffuseColor(NiColor::WHITE);
+    sun->SetSpecularColor(NiColor::WHITE);
+    NiMatrix3 turn;
+    NiMatrix3 tilt;
+    turn.MakeZRotation(s_signupPreviewLightTurn * s_signupPreviewDegToRad);
+    tilt.MakeYRotation(s_signupPreviewLightTilt * s_signupPreviewDegToRad);
+    sun->SetRotate(turn * tilt);
+    sun->AttachAffectedNode(s_signupPreviewRoot);
+    s_signupPreviewRoot->AttachChild(sun, true);
+    ambient->Update(0.0f, true);
+    sun->Update(0.0f, true);
+    // The camera (the reflections' pattern) and the texture: 32-bit with smooth alpha, so the slot composites over
+    // the sheet's art (DrawHudQuad's alpha test drops what the clear left transparent).
+    s_signupPreviewCamera = new GameCamera(s_signupPreviewFov);
+    s_signupPreviewCamera->SetRenderer(g_spRenderer);
+    SetCameraFov(s_signupPreviewCamera, s_signupPreviewFov,
+                 (float)s_signupPreviewWidth / (float)s_signupPreviewHeight);
+    NiTexture::FormatPrefs prefs;
+    prefs.m_ePixelLayout = NiTexture::FormatPrefs::TRUE_COLOR_32;
+    prefs.m_eMipMapped = NiTexture::FormatPrefs::NO;
+    prefs.m_eAlphaFmt = NiTexture::FormatPrefs::SMOOTH;
+    s_signupPreviewTexture =
+        NiRenderedTexture::Create(s_signupPreviewWidth, s_signupPreviewHeight, g_spRenderer, prefs);
+    if (s_signupPreviewTexture == NULL) {
+        FreeSignupPreview();
+    }
+}
+
+// Frames the camera on the character: the bounding sphere fills the frame's height (the slot is tall and thin, so
+// the width fits what is left), clear of the near plane. The root was just updated, so the bound is the posed
+// character's.
+static void FrameSignupPreviewCamera() {
+    NiBound bound = s_signupPreviewModel->GetRoot()->GetWorldBound();
+    NiPoint3 center = bound.GetCenter();
+    float radius = bound.GetRadius();
+    if (radius <= 0.0f) {
+        radius = 1.0f;
+    }
+    const NiFrustum& frustum = s_signupPreviewCamera->GetViewFrustum();
+    float distance = radius * frustum.m_fNear / (s_signupPreviewFit * frustum.m_fTop);
+    float closest = radius + frustum.m_fNear + 0.1f;
+    if (distance < closest) {
+        distance = closest;
+    }
+    NiMatrix3 rotation;
+    NiPoint3 offset;
+    switch (s_signupPreviewCameraSide) {
+    case 1:
+        rotation.MakeZRotation(1.5707963267948966f);  // east of the character, looking west
+        offset = NiPoint3(distance, 0.0f, 0.0f);
+        break;
+    case 2:
+        rotation.MakeZRotation(3.14159265358979323846f);  // behind
+        offset = NiPoint3(0.0f, distance, 0.0f);
+        break;
+    case 3:
+        rotation.MakeZRotation(-1.5707963267948966f);  // west of the character, looking east
+        offset = NiPoint3(-distance, 0.0f, 0.0f);
+        break;
+    default:
+        rotation.MakeIdentity();  // south of the character, looking north
+        offset = NiPoint3(0.0f, -distance, 0.0f);
+        break;
+    }
+    s_signupPreviewCamera->SetTranslate(center + offset);
+    s_signupPreviewCamera->SetRotate(rotation);
+    AnimateCamera(s_signupPreviewCamera, 0.0f);
+    s_signupPreviewFramed = true;
+}
+
+// Poses the character and renders it to the texture: the reflections' sequence, with the background colour saved
+// and restored (the frame's own stands for the sheet) and the swap a no-op on a texture target. The scene is
+// closed between frames, so this is safe here.
+static void RenderSignupPreview() {
+    if (s_signupPreviewModel == NULL || s_signupPreviewTexture == NULL) {
+        return;
+    }
+    s_signupPreviewAnimMs += (float)g_elapsedScaledInputLogTimeMs;
+    s_signupPreviewModel->SetAnimationTime(s_signupPreviewAnimation, s_signupPreviewAnimMs);
+    s_signupPreviewRoot->Update(0.0f, true);
+    if (!s_signupPreviewFramed) {
+        FrameSignupPreviewCamera();
+    }
+    NiColorA saved;
+    g_spRenderer->GetBackgroundColor(saved);
+    g_spRenderer->SetRenderTarget(s_signupPreviewTexture);
+    g_spRenderer->SetBackgroundColor(NiColorA(0.0f, 0.0f, 0.0f, 0.0f));
+    s_signupPreviewCamera->Clear(NiRenderer::CLEAR_BACKBUFFER | NiRenderer::CLEAR_ZBUFFER);
+    s_signupPreviewCamera->SetScene(s_signupPreviewRoot);
+    s_signupPreviewCamera->Click();
+    s_signupPreviewCamera->SwapBuffers();
+    s_signupPreviewCamera->SetScene(NULL);
+    g_spRenderer->SetRenderTarget(NULL);
+    g_spRenderer->SetBackgroundColor(saved);
+}
 
 // Cycle the appearance pick (docs/features/player_model.md): delta is -1 or +1, wrapping at the ends.
 static void CyclePlayerAppearance(int delta) {
@@ -157,6 +338,7 @@ static void CyclePlayerAppearance(int delta) {
     if (next != (int)g_player.appearance) {
         g_player.appearance = (char)next;
         QueuePlayOrResume2D(&g_menuHighlightSound, S2D_Generic_IFMouseOver, -1, -1, -1, -1.0f, -1);
+        LoadSignupPreview();  // the portrait shows the character just cycled to
     }
 }
 #endif
@@ -287,11 +469,27 @@ void DrawSignupSheet(bool enteringName)
     PillarboxFrame();
 #endif
     g_screenId |= SCREEN_DRAW_BACKDROP;
+#ifdef PIRATES_DC
+    // The portrait's live preview (docs/features/player_model.md): the character the picker is on, rendered to a
+    // texture; the static portrait stands in where the preview is not there.
+    RenderSignupPreview();
+    if (s_signupPreviewTexture != NULL) {
+        DrawHudQuad(s_signupPreviewTexture, 0, 0, s_signupPreviewWidth, s_signupPreviewHeight, 21, 34, 160, 320,
+                    s_signupWhite, 0);
+    } else {
+        int portraitWidth = 256;
+        int portraitHeight = 512;
+        NiTexture* portrait = LoadInterfaceTexture(g_signupPortraits[g_difficulty][g_playerSkill], 0, 0,
+                                                   &portraitWidth, &portraitHeight);
+        DrawHudQuad(portrait, 0, 0, portraitWidth, portraitHeight, 21, 34, 160, 320, s_signupWhite, 0);
+    }
+#else
     int portraitWidth = 256;
     int portraitHeight = 512;
     NiTexture* portrait =
         LoadInterfaceTexture(g_signupPortraits[g_difficulty][g_playerSkill], 0, 0, &portraitWidth, &portraitHeight);
     DrawHudQuad(portrait, 0, 0, portraitWidth, portraitHeight, 21, 34, 160, 320, s_signupWhite, 0);
+#endif
 #ifdef PIRATES_DC
     // The appearance pick (docs/features/player_model.md): the arrows above the portrait cycle who the player will
     // be, the name between them says which. The arrows themselves are pause-menu buttons (BeginSignupSheet).
@@ -837,6 +1035,7 @@ void BeginSignupSheet()
                        s_signupAppearanceLeftX, s_signupAppearanceY, s_signupContinueZ);
     AddPauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_RIGHT_BUTTON, "AppearanceRight", "button_rightArrow.kfm",
                        s_signupAppearanceRightX, s_signupAppearanceY, s_signupContinueZ);
+    LoadSignupPreview();
 #endif
     PushScreenState(s_signupScreenId);
     for (int i = 0; i < MENU_FONT_COUNT; ++i) {
@@ -855,6 +1054,7 @@ void EndSignupSheet()
 #ifdef PIRATES_DC
     RemovePauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_LEFT_BUTTON);
     RemovePauseMenuButton(g_pPauseMenu, SIGNUP_APPEARANCE_RIGHT_BUTTON);
+    FreeSignupPreview();
 #endif
     if (g_pInterface != NULL) {
         delete g_pInterface;

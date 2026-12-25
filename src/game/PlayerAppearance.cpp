@@ -19,7 +19,7 @@ const PlayerAppearanceInfo g_playerAppearanceInfos[PA_COUNT] = {
     {"Jack Rackham", "jack_rackham", "Bip01"},
     {"Henry Morgan", "henry_morgan", "Bip01"},
     {"Montalban", "uber_villain", "Bip01"},
-    {"the female guard", "cpt_grd_f", "Bip01"},
+    {"the French guard", "cpt_grd_f", "Bip01"},
     {"the first mate", "firstmate", "Bip01"},
 };
 
