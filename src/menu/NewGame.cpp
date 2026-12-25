@@ -173,10 +173,10 @@ static const int s_signupPreviewHeight = 512;
 // the sphere fits the height and the character's width fits what is left of it.
 static const float s_signupPreviewFov = 35.0f;
 static const float s_signupPreviewFit = 0.9f;
-// Which way the camera stands around the character: 0 in front of it (south of it, looking north), 1 to its right,
-// 2 behind, 3 to its left. The character's own yaw, degrees, turns the model and its lights together (a turntable's
-// light) until it faces the camera. Both are for the eye; which way a character faces in the packs is not known to
-// us.
+// Which way the camera stands around the +z-up character: 0 south of it looking north, 1 east looking west, 2 north
+// looking south, 3 west looking east. Which one shows the character's face depends on which way it faces in the
+// pack, which is not known to us; the character's own yaw, degrees, turns the model and its lights together (a
+// turntable's light) until it faces the camera. Both are for the eye.
 static const int s_signupPreviewCameraSide = 0;
 static const float s_signupPreviewModelYaw = 0.0f;
 // The sun's turn and tilt, degrees, in CreateSceneLights' convention (turn about z, tilt about y; a negative tilt
@@ -277,25 +277,34 @@ static void FrameSignupPreviewCamera() {
     if (distance < closest) {
         distance = closest;
     }
-    NiMatrix3 rotation;
+    // The camera looks along its local x and stands +z-up on the game's basis - SceneLighting's PlaceCamera s_basis,
+    // which the GameCamera constructor also sets - and a MakeYRotation turns that view about the up axis, so the four
+    // sides are the four headings. The camera stands off to the side it looks from, toward the character.
+    static const NiMatrix3 basis(NiPoint3::UNIT_Y, NiPoint3::UNIT_Z, NiPoint3::UNIT_X);
+    float heading = 0.0f;
     NiPoint3 offset;
     switch (s_signupPreviewCameraSide) {
     case 1:
-        rotation.MakeZRotation(1.5707963267948966f);  // east of the character, looking west
+        heading = 90.0f;  // east of the character, looking west
         offset = NiPoint3(distance, 0.0f, 0.0f);
         break;
     case 2:
-        rotation.MakeZRotation(3.14159265358979323846f);  // behind
+        heading = 180.0f;  // north of the character, looking south
         offset = NiPoint3(0.0f, distance, 0.0f);
         break;
     case 3:
-        rotation.MakeZRotation(-1.5707963267948966f);  // west of the character, looking east
+        heading = 270.0f;  // west of the character, looking east
         offset = NiPoint3(-distance, 0.0f, 0.0f);
         break;
     default:
-        rotation.MakeIdentity();  // south of the character, looking north
-        offset = NiPoint3(0.0f, -distance, 0.0f);
+        offset = NiPoint3(0.0f, -distance, 0.0f);  // south of the character, looking north
         break;
+    }
+    NiMatrix3 rotation = basis;
+    if (heading != 0.0f) {
+        NiMatrix3 turn;
+        turn.MakeYRotation(heading * s_signupPreviewDegToRad);
+        rotation = basis * turn;
     }
     s_signupPreviewCamera->SetTranslate(center + offset);
     s_signupPreviewCamera->SetRotate(rotation);
