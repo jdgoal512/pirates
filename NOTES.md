@@ -5332,3 +5332,37 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   repo build, the Windows Pak9 pipeline) reads OOB on galleass displays; the optional TTK_LIST bounds
   guard would make that safe (a wrong name) instead of garbage. The same risk already stands for the
   Carrack against a vanilla Text.INI (27 entries), unfixed.
+
+## 2026-12-25: the Carrack rebalanced - guns 32 -> 20, handling 4 -> 7, crew 140 -> 100, cargo 125 -> 110 (DC)
+
+- The Carrack's row came in with the Director's Cut mod's exe patch ("the 28th row of the moved
+  table", GameGlobals.cpp), not from vanilla - its 32 guns and handling 4 were the mod's own
+  choices, not Firaxis numbers (an earlier note here had the guns backwards). At 32 guns a size-6
+  merchant carried warship-grade armament, and at handling 4 she out-turned the Brig of War beside
+  her - reading as "a better brig that is somehow also a merchant."
+- Guns to 20 (the Trade Galleon's): unambiguously a merchant, and the pedia's "guns enough only
+  for a merchant's quarrel" finally matches. Handling to 7: map turning clamps handling at 6
+  (MoveShip.cpp:681-684), so her map turn now matches the brig's, and only her battle turn
+  (divisor 8 vs the brig's 7) and acceleration give up the sprightliness - a heavy merchant rather
+  than a nimble one. The pedia's Turning Radius moves Tight -> Wide (handling 7 reads Wide in the
+  base pedia: Frigate, Fast/War Galleon), and its "turns tighter than the great galleons" still
+  holds in battle (the galleons' divisor is 13).
+- What is hers she keeps: top speed 8 (PoS kind 9, untouched by handling) - the only fast merchant.
+  Size is not touched; raising `size` to leave the bracket is economic only (price n*75, min crew
+  n*2, upgrade/repair cost, the trade-screen crew minimum, the shipwright's slot layout) and would
+  desync her from the hull's model and collision box.
+- Cargo to 110, a little under the West Indiaman's 120: at 125 she was the most capacious size-6
+  hold, the last merchant-monopoly stat on her; at 110 she sits between the Large Fluyt's 100 and
+  the West Indiaman's 120 - a modestly held merchant, not the hold king. Cargo is the hold's
+  capacity (what a voyage can carry, so trade income scales with it) and the delivery mission's
+  food load (DeliveryMissions.cpp:97); price is size x 75, untouched.
+- Crew to 100, the West Indiaman's number: at 140 she carried the largest crew of any size-6
+  merchant - above the Brigantine's 125, warship-grade on a trader's hull, the last such stat on
+  her - and at 100 she matches the West Indiaman and sits below the Brigantine, the lightly-crewed
+  prize she now reads as: easiest to take and weakest to board, as a merchant should be. The role
+  stays SR_Merchant (role is a separate lever - battle AI, DcShipName pools, pedia Classification);
+  only the number moves. maxCrew touches the battle crew cap (BattleSetup.cpp:87-97, x1.5 with
+  Triple Hammocks), the fleet capacity (CrewAllocation.cpp:61), the shipwright's crew loss on a
+  swap (Shipwright.cpp:459,744), the AI spawn crew (ShipSpawn.cpp:450) and the prize capacity
+  (TradeScreen.cpp:1253) - not price (size x 75), the run minimum (TradeScreen.cpp:1274, still 7),
+  cargo, speed or guns.

@@ -10,11 +10,11 @@
 %Carrack
 #carrack.kfm,225,195, -10, 35, 0, 900,0,0,-270, 0
                           <C:BLUE>Size:</C>   Medium
-        <C:BLUE>Turning Radius:</C>   Tight
+        <C:BLUE>Turning Radius:</C>   Wide
             <C:BLUE>Classification:</C>   Merchant
-        <C:BLUE>Maximum Crew:</C>   140
-        <C:BLUE>Maximum Guns:</C>   32
-       <C:BLUE>Maximum Cargo:</C>   125
+        <C:BLUE>Maximum Crew:</C>   100
+        <C:BLUE>Maximum Guns:</C>   20
+       <C:BLUE>Maximum Cargo:</C>   110
                         <C:BLUE>Speed:</C>   Fast
 <C:BLUE>Best Points of Sailing:</C>   <L:points of sailing>Broad Reach</L>
                                      <L:points of sailing>Running Before the Wind</L>
@@ -22,7 +22,7 @@
 
 The carrack was the great merchant ship of the 15th and 16th centuries: high-sided and round-forward, square-rigged before and lateen-rigged abaft, built to carry cargo rather than to fight. Spain and Portugal filled her holds with silver, spice and wool and carried them across two oceans, and her capacity taught every navy in Europe how to build a floating warehouse.
 
-In this New World the Carrack is the merchant ship of <L:venice>Venice</L>: her hulls are launched from Venetian ports and trade under her flag. She is a fast ship for a merchantman and turns tighter than the great galleons, but her hold is a merchant's hold - 125 tons of cargo, and guns enough only for a merchant's quarrel. Take her in combat and she joins your fleet; the <L:shipwright>shipwright</L> will repair and refit her like any other hull.
+In this New World the Carrack is the merchant ship of <L:venice>Venice</L>: her hulls are launched from Venetian ports and trade under her flag. She is a fast ship for a merchantman and turns tighter than the great galleons, but her hold is a merchant's hold - 110 tons of cargo, and guns enough only for a merchant's quarrel. Take her in combat and she joins your fleet; the <L:shipwright>shipwright</L> will repair and refit her like any other hull.
 
 %Galleass
 #treasure_galleon.kfm,225,195, 0, 50, 0, 850,0,0,-270, 0

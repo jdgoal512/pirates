@@ -141,11 +141,20 @@ ShipType g_shipTypes[SHIP_TYPE_COUNT] = {
     {8, 8, 1, 250, 40, 100, -128, 500, 1600, 2220, 0, 6, 796, 100, 100, 100, 100},
     {8, 12, 0, 200, 40, 140, -128, 580, 1580, 2230, 0, 29, 700, 100, 100, 100, 100},
 #ifdef PIRATES_DC
-    // Director's Cut: the Carrack (2004: the 28th row of the moved table; extents from carrack.nif).
-    {6, 4, 0, 140, 32, 125, -128, 450, 1493, 1818, 0, 29, 678, 100, 100, 100, 100},
+    // Director's Cut: the Carrack (2004: the 28th row of the moved table; extents from carrack.nif). Rebalanced from
+    // the mod's row (32 guns, handling 4, crew 140, cargo 125): guns to 20, the Trade Galleon's - a size-6 merchant
+    // at 32 guns read as a warship - and handling 4 to 7, because at 4 she out-turned the Brig of War beside her and
+    // read as a better brig. Map turning clamps handling at 6, so at 7 her map turn matches the brig's and only her
+    // battle turn and acceleration give up the sprightliness: a heavy merchant. Crew to 100, the West Indiaman's, and
+    // cargo to 110, a little under the West Indiaman's 120: at 140 crew and 125 cargo she was the largest-crewed and
+    // most capacious size-6 merchant, warship-grade on a trader's hull - now she is the lightly-crewed, modestly held
+    // prize she reads as, easiest to take and weakest to board, as a merchant should be. What is hers she keeps - top
+    // speed 8, the only fast merchant.
+    {6, 7, 0, 100, 20, 110, -128, 450, 1493, 1818, 0, 29, 678, 100, 100, 100, 100},
     // The Galleass, Venice's warship: a galleon's hull under oars - the War Galleon's collision box, the largest
-    // crew of any hull but the Sol's, and the widest turn of any warship (handling 9; the War Galleon's 7, the
-    // Sol's 8).
+    // crew of any hull but the Sol's, and the heaviest handling of any warship (9; the War Galleon's 7, the Sol's
+    // 8). Map turning clamps handling at 6, so the weight reads in battle - her turn is the widest and her
+    // acceleration the slowest of the warships - not in the map's turn radius.
     {8, 9, 1, 280, 36, 90, -128, 500, 1600, 2220, 0, 6, 796, 100, 100, 100, 100},
 #endif
 };
