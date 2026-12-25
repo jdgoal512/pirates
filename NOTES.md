@@ -5366,3 +5366,34 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   swap (Shipwright.cpp:459,744), the AI spawn crew (ShipSpawn.cpp:450) and the prize capacity
   (TradeScreen.cpp:1253) - not price (size x 75), the run minimum (TradeScreen.cpp:1274, still 7),
   cargo, speed or guns.
+
+## 2026-12-25: the Galleass's oars - a light-air row speed behind a fuller-complement bar (DC)
+
+- The oars, the deferred half of her design: the note above (the Galleass) left the crew-requirement special case
+  to the user and read the PoS no-go zone as "oars move her only where the wind fails her". This is that other
+  half - a light-air speed added on top of the sails', fading as the wind freshens, so the oars move her exactly
+  where the wind fails her and nowhere the sails do not. Model: additive, `50 * max(0, 16 - wind) / 16`, faded by
+  the hull's integrity `* max(0, 100 - hullDamage) / 100`, at both wind-blend sites - the map's MoveShip.cpp:824
+  and the battle's BattleCannon.cpp:232 - each placed after the sails'-damage reduction (torn sails do not stop the
+  oars) and before the wreck checks (a wrecked hull still stops them).
+  The two tuning numbers live in DcShips.cpp (s_galleassRowSpeed 50, s_galleassRowWindMax 16) behind
+  DcGalleassRowSpeed, one source for both sites. The map recomputes the wind at its site (CalculateWindSpeed; the
+  position is unchanged until the move below) and keys on the flagship's type - the fleet sails on the flagship's
+  type, as the handling special-case does; the battle keys on the ship and reads g_windSpeed.
+- Numbers: a fresh-wind downwind run goes 700 -> ~750, still under the carrack's 800; the calmest battle wind (4)
+  gives +37; at wind >= 16 the oars give nothing. The taper is what keeps them honest upwind: they never carry her
+  into the PoS -1 no-go zone in a fresh breeze, where she is stopped instead, and directly upwind in battle she
+  stays stuck at any wind (the -100 outweighs the +50 they could add at a calm). The hull's damage fades the bonus
+  linearly to nothing at the wreck point (hull damage 100, where she is stopped anyway) - a wounded hull rows weaker;
+  sail damage leaves it untouched, the oars not caring for torn canvas.
+- The crew bar un-defers the special case: the oars are hers only at twice her undamaged minimum crew -
+  DcGalleassOarCrew, a flat 48 (her base of 12, doubled by the crew requirement's x2 to 24, doubled again for the
+  oars), not scaled by damage or difficulty, so one complement rows her on the map and in battle alike. Below 48
+  she is all sail. The half-speed-below-minimum is the existing GF_ShortOfCrew (MoveShip.cpp:772, flagship-only,
+  map-only) and is untouched; battle has no crew speed penalty, so there the gate simply withholds the oars. The
+  map gate keys on the flagship's crewCount, so the whole fleet rows exactly when the flagship's oar crews are
+  manned; the battle gate on each ship's own. Auto-allocation dumps all spare crew on the flagship
+  (CrewAllocation.cpp:112), so a solo galleass rows automatically once the player carries 48+ crew - the oars are
+  "surplus crew rows her", no new screen.
+- A fuste, a smaller oared ship, is the planned follow-on; DcGalleassOarCrew is galleass-named and would gain a
+  sibling, or generalize, when that lands.

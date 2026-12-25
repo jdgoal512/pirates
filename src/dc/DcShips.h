@@ -27,4 +27,12 @@ int DcShipKindCount();
 // The ship type the shipwright's header names: the type % DC_SHIP_TYPE_SLOTS with the Carrack or the Galleass
 // (2004: % 28), else % SHIP_TYPE_COUNT.
 int DcShipTypeCount();
+// The Galleass's oars: the speed they add in light air - full in a calm, fading to nothing as the wind freshens to a
+// ceiling - so the oars never carry her upwind in a fresh breeze. The hull's damage fades it too, to nothing at the
+// wreck point; the sails' damage does not touch it. `wind` is the wind speed where the oars are read (the map's
+// CalculateWindSpeed, or the battle's g_windSpeed) and `hullDamage` the hull's damage there.
+int DcGalleassRowSpeed(int wind, int hullDamage);
+// The crew the Galleass needs to man her oars: twice the minimum crew she sails with undamaged. Below it she is all
+// sail; the oars' light-air speed is hers only with the fuller complement.
+int DcGalleassOarCrew();
 #endif

@@ -1,5 +1,8 @@
 #include "sailing/MoveShip.h"
 #include "dc/DcWorld.h"
+#ifdef PIRATES_DC
+#include "dc/DcShips.h"
+#endif
 
 #include <mmsystem.h>
 #include <stdlib.h>
@@ -818,6 +821,14 @@ void MoveShip(int shipIndex)
         int fullStrength = (10 - g_difficulty) * 30;
         speed = (-s.sailDamage - s.hullDamage / 2 + fullStrength) * speed / fullStrength;
     }
+#ifdef PIRATES_DC
+    // The Galleass's oars: the light-air speed, which the hull's damage fades toward the wreck point below and the
+    // sails' damage does not touch; a wrecked hull below still stops them. The oars are hers only with the fuller
+    // complement - twice her minimum crew - and the fleet sails on the flagship's type, so the flagship's crew mans them.
+    if (g_ships[0].type == ST_Galleass && shipIndex < FLEET_SIZE && g_ships[0].crewCount >= DcGalleassOarCrew()) {
+        speed += DcGalleassRowSpeed(CalculateWindSpeed(s.xPosHi, s.yPosHi, 0), s.hullDamage);
+    }
+#endif
     if (s.hullDamage >= s_wreckedHull) {
         speed = 0;
     }

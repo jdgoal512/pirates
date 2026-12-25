@@ -229,6 +229,14 @@ void MoveBattleShip(int side, int slot, bool playerSteered)
     if (ship.speed > 0 && speed > 0) {
         speed = (133 - ship.hullDamage / 3 - ship.sailDamage) * speed / 133;
     }
+#ifdef PIRATES_DC
+    // The Galleass's oars: the light-air speed, tapered by the wind and faded by the hull's damage toward the wreck
+    // point below; the sails' damage does not touch them. A wrecked hull is stopped below. The oars are hers only
+    // with the fuller complement - twice her minimum crew.
+    if (ship.type == ST_Galleass && ship.crewCount >= DcGalleassOarCrew()) {
+        speed += DcGalleassRowSpeed(g_windSpeed, ship.hullDamage);
+    }
+#endif
     if (ship.hullDamage >= WRECK_DAMAGE) {
         speed /= 2;
     }

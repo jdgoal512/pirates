@@ -55,4 +55,35 @@ int DcShipTypeCount()
     return IsDcEnabled(DC_Carrack) || IsDcEnabled(DC_Galleass) ? DC_SHIP_TYPE_SLOTS : SHIP_TYPE_COUNT;
 }
 
+// The Galleass's oars: the light-air speed they give, the wind at which they give out, and the hull damage that
+// fades them. Kept low, the oars are a light-air advantage and not a faster hull; the taper keeps them from
+// carrying her upwind in a fresh breeze, where the point-of-sail no-go zone stops her instead. The hull's damage
+// fades the bonus linearly to nothing as she reaches the wreck point (hull damage 100, where she is stopped anyway);
+// sail damage does not touch it - the oars do not care for torn canvas.
+static const int s_galleassRowSpeed = 50;
+static const int s_galleassRowWindMax = 16;
+
+int DcGalleassRowSpeed(int wind, int hullDamage)
+{
+    if (wind >= s_galleassRowWindMax) {
+        return 0;
+    }
+    int rowSpeed = s_galleassRowSpeed * (s_galleassRowWindMax - wind) / s_galleassRowWindMax;
+    int integrity = 100 - hullDamage;  // the hull's share of its sound state; a wreck rows nothing
+    if (integrity < 0) {
+        integrity = 0;
+    }
+    return rowSpeed * integrity / 100;
+}
+
+// Twice her undamaged minimum crew: her base of 12 (size 8, a quarter more per class above the smallest, tier 2) is
+// doubled by the crew requirement's x2 to 24, and the oars want double that. A flat bar, not scaled by damage or
+// difficulty, so the same complement rows her on the map and in battle.
+static const int s_galleassOarCrew = 48;
+
+int DcGalleassOarCrew()
+{
+    return s_galleassOarCrew;
+}
+
 #endif
