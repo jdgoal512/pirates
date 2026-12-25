@@ -67,11 +67,11 @@ int DcShipTypeCount()
 }
 
 // The Galleass's oars: the light-air speed they give, the wind at which they give out, and the hull damage that
-// fades them. Kept low, the oars are a light-air advantage and not a faster hull; the taper keeps them from
+// fades them. The oars are a light-air advantage and not a faster hull; the taper keeps them from
 // carrying her upwind in a fresh breeze, where the point-of-sail no-go zone stops her instead. The hull's damage
 // fades the bonus linearly to nothing as she reaches the wreck point (hull damage 100, where she is stopped anyway);
 // sail damage does not touch it - the oars do not care for torn canvas.
-static const int s_galleassRowSpeed = 50;
+static const int s_galleassRowSpeed = 200;
 static const int s_galleassRowWindMax = 16;
 
 int DcGalleassRowSpeed(int wind, int hullDamage)
