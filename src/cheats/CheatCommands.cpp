@@ -186,7 +186,7 @@ static int GetNameCount(eCheatNameList list) {
         return DIF_Swashbuckler + 1;
     case CNL_ShipType:
 #ifdef PIRATES_DC
-        return DcShipTypeCount();  // with the Carrack
+        return DcShipTypeCount();  // with the Carrack and the Galleass
 #else
         return SHIP_TYPE_COUNT;
 #endif

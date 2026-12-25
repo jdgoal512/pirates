@@ -5295,3 +5295,40 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   ~932-952. Neither the blit math nor the window size explains the gap.
 - `/d3ddump` (gl_backend.cpp:2869-2873) only dumps frames <=3/10/30/100/300 -- the shipwright screen is never
   captured, so the back buffer at that moment cannot be inspected with this tool.
+
+## 2026-12-25: the Galleass, ship type 28 (DC_Galleass)
+
+- Venice's warship: `{8, 9, 1, 280, 36, 90, -128, 500, 1600, 2220, 0, 6, 796, 100, 100, 100, 100}` - a
+  galleon's hull under oars. Size 8 (the Sol's), handling 9 (the widest turn of any warship: the War
+  Galleon's 7, the Sol's 8; the map's turn divisor clamps handling to 6, MoveShip.cpp:683), role 1
+  (SR_Warship - ShipType::type is the role, so the Venetian name lists' warship group picks itself up in
+  DcShipName), the War Galleon's collision box copied exactly, 36 guns between the War Galleon's 32 and
+  the Sol's 48, cargo 90 (the War Galleon's): oars carry victuals, not trade.
+- Hull kind 10 (DC_GALLEASS_KIND) in DcShips: its own speed row (a carrack-like no-go zone upwind, a
+  frigate's top 7 in a narrow band 146-191 degrees off the wind - oars move her only where the wind
+  fails her), and its own model slot in g_shipTypeModels: the treasure galleon's actor
+  (treasure_galleon.kfm), as her pedia picture and battle overlay's. DcSharedShipKind gives her the
+  treasure galleon's battle overlay, froth, icons and crew tables (kind 8), as the Carrack does.
+- Tier 2 explicit in DcShipTier, not the 28 / 9 = 3 the original's division would give: the crew
+  requirement baseline 24 (the Sol's), the battle model size 22% (the Sol's peer, ShipBattleCore's
+  ShipModelSize), the shipwright's fleet scale 120 - all verified; the tier-3 fallthrough (24%) is the
+  carrack bug the DC comments flag, not repeated. The crew-requirement special case (oars want more
+  hands than sail) is deferred by the user; at requirement ~24 her 280 capacity is soft.
+- DcShipKindCount reaches the highest kind whose feature is on, and the two model loops (GameModels,
+  WorldLocations) skip a slot whose m_pRoot is NULL - so DC_Carrack off with DC_Galleass on leaves kind
+  9 empty without a crash. The kind helpers fall back to ST_TradeGalleon while a feature is off, as the
+  Carrack's do, so a ship from a save still draws.
+- Invasion ships split (DcInvasionShip): Spain keeps the War Galleon; Venice's invasion becomes the
+  galleass when DC_Galleass is on - the minimal reachable-spawn path (SpawnDeliveryMission's real world
+  ship, interceptable and capturable, Venetian-named through DcShipName's role). DcVenetianShipType
+  stays the carrack (merchant routes only, ShipSpawn.cpp:420); raiders stay frigates;
+  g_nationWarshipTypes is clamped below NAT_Pirate, so Venice never reaches it.
+- **Txtv.INI's [SHIPTYPE] has 28 entries (0-27, ending Carrack) and TTK_LIST (TextFormat.cpp:437-438)
+  indexes the value list unbounded** - type 28 would read past the end on every @SHIPTYPE display
+  (fleet status, HUD, shipwright, trade prize, governor). The fix ships as custom/txtv.ini - the pack's
+  file with `Value = Galleass` appended (29 entries) - through the asset index's custom/ mount, which
+  wins over Pak9 ("last mounted first", AssetIndex.cpp). It is generated from unpacked/Pak9/txtv.ini
+  and deliberately not committed: the [SHIPTYPE] list is Firaxis's data. A build without it (a public
+  repo build, the Windows Pak9 pipeline) reads OOB on galleass displays; the optional TTK_LIST bounds
+  guard would make that safe (a wrong name) instead of garbage. The same risk already stands for the
+  Carrack against a vanilla Text.INI (27 entries), unfixed.

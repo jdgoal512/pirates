@@ -459,7 +459,7 @@ extern char g_endOfStaticData;
 
 // A ship type's model is g_shipTypeModels[type % 9]; each villain ship's model is a clone of it.
 #ifdef PIRATES_DC
-extern SceneModel g_shipTypeModels[DC_SHIP_KIND_SLOTS];  // Director's Cut: [DC_CARRACK_KIND] carrack.kfm
+extern SceneModel g_shipTypeModels[DC_SHIP_KIND_SLOTS];  // Director's Cut: [DC_CARRACK_KIND] carrack.kfm, [DC_GALLEASS_KIND] treasure_galleon.kfm
 #else
 extern SceneModel g_shipTypeModels[9];
 #endif

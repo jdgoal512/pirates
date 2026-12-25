@@ -24,11 +24,27 @@ The carrack was the great merchant ship of the 15th and 16th centuries: high-sid
 
 In this New World the Carrack is the merchant ship of <L:venice>Venice</L>: her hulls are launched from Venetian ports and trade under her flag. She is a fast ship for a merchantman and turns tighter than the great galleons, but her hold is a merchant's hold - 125 tons of cargo, and guns enough only for a merchant's quarrel. Take her in combat and she joins your fleet; the <L:shipwright>shipwright</L> will repair and refit her like any other hull.
 
+%Galleass
+#treasure_galleon.kfm,225,195, 0, 50, 0, 850,0,0,-270, 0
+                          <C:BLUE>Size:</C>   Large
+        <C:BLUE>Turning Radius:</C>   Wide
+            <C:BLUE>Classification:</C>   Warship
+        <C:BLUE>Maximum Crew:</C>   280
+        <C:BLUE>Maximum Guns:</C>   36
+       <C:BLUE>Maximum Cargo:</C>   90
+                        <C:BLUE>Speed:</C>   Medium
+<C:BLUE>Best Points of Sailing:</C>   <L:points of sailing>Running Broad Reach</L>
+
+
+The galleass was the great oared warship of the sixteenth-century Mediterranean: a galleon's hull with banks of oars beneath her, so that heavy guns could be mounted where a galley could not carry them, and oars could move her where wind and tide bound a sailing ship. Venice was her home and her mistress. At the battle of Lepanto in 1571 her galleasses held the anchor of the Christian line and poured broadside after broadside into the Ottoman centre, the hardest day any of their galleys had met. Oars and sail alike demanded men: a galleass carried twice the crew of a galleon of her size, and half of them were oarsmen. As the great sailing navies grew her day faded - too slow to keep the line of battle, too heavy to be a galley - and she ended hers as a floating battery in harbour.
+
+In this New World the galleass is the warship of <L:venice>Venice</L>: her invasions sail in her, and a galleass taken in combat joins your fleet like any other hull. She is slow, and she turns wider than any warship afloat, and to windward a galleon outsails her - but she is a floating battery of 36 guns, and her hold is victuals, not trade: crew her with the men of your whole fleet and she will bring the fight to whatever she runs alongside. The <L:shipwright>shipwright</L> will repair and refit her like any other hull.
+
 %%Game Terminology
 
 %Invasions
 
-An invasion is a nation's answer to a rich town with a weak garrison. Each month a town is examined for its wealth and its garrison; when one is found rich enough and weak enough, and a nation at war with it holds the nearest port with a garrison twice the town's, an invasion fleet sails from that port: a <L:war galleon>War Galleon</L> for <L:spain>Spain</L> and <L:venice>Venice</L>, a <L:fast galleon>Fast Galleon</L> for the <L:jesuits>Jesuits</L>, an <L:ocean barque>Ocean Barque</L> for the Indians when they hold few major towns, and a <L:frigate>Frigate</L> for every other nation. The taverns hear of it first, and sailors swear that the nation plans to capture the town.
+An invasion is a nation's answer to a rich town with a weak garrison. Each month a town is examined for its wealth and its garrison; when one is found rich enough and weak enough, and a nation at war with it holds the nearest port with a garrison twice the town's, an invasion fleet sails from that port: a <L:war galleon>War Galleon</L> for <L:spain>Spain</L>, a <L:galleass>Galleass</L> for <L:venice>Venice</L>, a <L:fast galleon>Fast Galleon</L> for the <L:jesuits>Jesuits</L>, an <L:ocean barque>Ocean Barque</L> for the Indians when they hold few major towns, and a <L:frigate>Frigate</L> for every other nation. The taverns hear of it first, and sailors swear that the nation plans to capture the town.
 
 If the fleet reaches the town and the garrison is still the weaker of the two, the town changes flag - but a nation's last town is never taken, however rich. The towns of the pirates, the Indians and the Jesuits are invaded like any other, and they supply themselves: their nearest town of their own kind sends the ships that bring settlers, troops and governors - a <L:brigantine>Brigantine</L> from a <L:pirate haven>pirate haven</L>, a <L:war canoe>War Canoe</L> from an <L:indian village>Indian village</L>, a <L:mail runner>Mail Runner</L> from a Jesuit <L:mission>mission</L>.
 

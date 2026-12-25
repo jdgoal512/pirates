@@ -599,8 +599,13 @@ void MoveShip(int shipIndex)
         int wind = CalculateWindSpeed(s.xPosHi, s.yPosHi, 0);
         if (speed >= 0) {
 #ifdef PIRATES_DC
-            // The original reads the low-tier row's handling (type % 9); the Carrack its own row (2004: ROW).
-            int handling = g_shipTypes[g_ships[0].type == ST_Carrack ? ST_Carrack : g_ships[0].type % 9].handling;
+            // The original reads the low-tier row's handling (type % 9); the Carrack and the Galleass their own rows
+            // (2004: ROW).
+            int handling =
+                g_shipTypes[g_ships[0].type == ST_Carrack || g_ships[0].type == ST_Galleass
+                                ? g_ships[0].type
+                                : g_ships[0].type % 9]
+                    .handling;
 #else
             int handling = g_shipTypes[g_ships[0].type % 9].handling;
 #endif

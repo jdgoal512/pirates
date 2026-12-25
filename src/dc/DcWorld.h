@@ -15,8 +15,9 @@ enum {
     DC_NoShip = 0x7fff,
 };
 
-// The ship a nation invades with (DC_AllOwners): Spain and Venice a War Galleon, the other crowns and the pirates a
-// Frigate, the Jesuits a Fast Galleon, the Indians an Ocean Barque - a Frigate once they hold more than 3 major towns.
+// The ship a nation invades with (DC_AllOwners): Spain a War Galleon, Venice a Galleass (DC_Galleass; the War
+// Galleon's while it is off), the other crowns and the pirates a Frigate, the Jesuits a Fast Galleon, the Indians an
+// Ocean Barque - a Frigate once they hold more than 3 major towns.
 eShipType DcInvasionShip(int nation);
 // Bermuda (DC_Bermuda): whether this world has it in slot 44; the new career's town data (after the city locations
 // load), its name (after the names load); the hideout battle's stage (46 with Bermuda, else 44).

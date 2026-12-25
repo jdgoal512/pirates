@@ -56,7 +56,7 @@ extern int g_treasureShipCityIndex;
 extern int g_treasureShipCities[13];
 extern enum eDuelingSkill g_enemySpecialMove;
 #ifdef PIRATES_DC
-extern ShipType g_shipTypes[DC_SHIP_TYPE_SLOTS];  // Director's Cut: [ST_Carrack] the Carrack
+extern ShipType g_shipTypes[DC_SHIP_TYPE_SLOTS];  // Director's Cut: [ST_Carrack] the Carrack, [ST_Galleass] the Galleass
 #else
 extern ShipType g_shipTypes[SHIP_TYPE_COUNT];
 #endif
@@ -385,7 +385,7 @@ extern SceneModel g_menuBulletDownModel;  // "bullet_down.nif", the marker befor
 extern int g_bBattleActive;
 extern int g_cameraDistance;    // (the sea battle sets it to 128 and does not read it)
 #ifdef PIRATES_DC
-extern signed char g_pointsOfSail[DC_SHIP_KIND_SLOTS][16];  // speed / 100 by hull kind and wind angle; [9] the Carrack
+extern signed char g_pointsOfSail[DC_SHIP_KIND_SLOTS][16];  // speed / 100 by hull kind and wind angle; [9] the Carrack, [10] the Galleass
 #else
 extern signed char g_pointsOfSail[9][16];  // speed / 100 by hull kind and wind angle
 #endif
@@ -835,6 +835,7 @@ enum eDcFeature {
     DC_LandBattles,    // land battles: the town owner's own troops, the restored artillery, Indian allies
     DC_Bermuda,        // Bermuda, a major Pirate town in slot 44 (new careers); Montalban's hideout battle moves to 46
     DC_Carrack,        // the Carrack (ship type 27, own hull class 9): Venice's ship
+    DC_Galleass,       // the Galleass (ship type 28, own hull class 10): Venice's warship, her invasion fleets'
     DC_VillainPools,   // Raymondo's slot is a different evil foreigner per map piece; each kidnapper a Mendoza variant
     DC_COUNT
 };

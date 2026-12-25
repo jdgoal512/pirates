@@ -209,8 +209,9 @@ void MoveBattleShip(int side, int slot, bool playerSteered)
     int speed = GetPointOfSailSpeed(ship.heading, g_battleWindFromHeading, (eShipType)ship.type);
     if (speed >= 0) {
 #ifdef PIRATES_DC
-        // The original reads the handling of the type's low-tier row (type % 9); the Carrack its own row (2004: ROW).
-        int kind = ship.type == ST_Carrack ? ST_Carrack : ship.type % SHIP_KINDS;
+        // The original reads the handling of the type's low-tier row (type % 9); the Carrack and the Galleass their
+        // own rows (2004: ROW).
+        int kind = ship.type == ST_Carrack || ship.type == ST_Galleass ? ship.type : ship.type % SHIP_KINDS;
 #else
         int kind = ship.type % SHIP_KINDS;
 #endif

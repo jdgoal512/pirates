@@ -501,8 +501,10 @@ eShipType DcInvasionShip(int nation)
 {
     switch (nation) {
     case NAT_Spanish:
-    case 7:
         return ST_WarGalleon;
+    case 7:
+        // Venice invades with her own warship (DC_Galleass); the 2004 patch gave her the War Galleon's.
+        return IsDcEnabled(DC_Galleass) ? ST_Galleass : ST_WarGalleon;
     case NAT_Jesuit:
         return ST_FastGalleon;
     case NAT_Indian: {

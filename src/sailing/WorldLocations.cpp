@@ -709,8 +709,12 @@ void InitializeWorld(bool loaded)
     }
     // The ship models' crew, gunports and cannon are shown by the sea battle as it needs them.
 #ifdef PIRATES_DC
-    // With the Carrack's (the 2004 patch left it out of this loop).
+    // With the Carrack's and the Galleass's (the 2004 patch left it out of this loop); a kind whose feature is off
+    // has no model loaded, and its slot is skipped.
     for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + DcShipKindCount(); model++) {
+        if (model->m_pRoot == NULL) {
+            continue;
+        }
 #else
     for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + SHIP_KINDS; model++) {
 #endif

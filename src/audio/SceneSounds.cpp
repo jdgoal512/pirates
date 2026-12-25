@@ -365,6 +365,9 @@ int GetShipSoundVariant(int shipType) {
     case ST_FastGalleon:
     case ST_WarGalleon:
     case ST_ShipOfTheLine:
+#ifdef PIRATES_DC
+    case ST_Galleass:  // Director's Cut: the galleon's sounds, a warship of the galleon's line
+#endif
         return 2;
     case ST_TradeGalleon:
     case ST_RoyalGalleon:

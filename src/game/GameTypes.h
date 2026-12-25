@@ -183,7 +183,8 @@ enum eShipType
     ST_FlagGalleon = 25,
     ST_TreasureGalleon = 26,
 #ifdef PIRATES_DC
-    ST_Carrack = 27,  // Director's Cut (DC_Carrack): Venice's ship; its own hull (kind 9), tier 1
+    ST_Carrack = 27,   // Director's Cut (DC_Carrack): Venice's ship; its own hull (kind 9), tier 1
+    ST_Galleass = 28,  // Director's Cut (DC_Galleass): Venice's warship; its own hull (kind 10), tier 2
 #endif
     ST_None = -1,  // a free g_ships slot
 };
@@ -598,11 +599,13 @@ enum {
 #ifdef PIRATES_DC
     DC_MAJOR_CITY_SLOTS = 45,                   // Director's Cut: room for Bermuda (slot 44) in the per-major tables
     DC_BERMUDA = 44,
-    // Director's Cut: room for the Carrack (type 27) in the tables by ship type (not saved), and for its hull kind 9
-    // (own model and speed row) in the tables by hull kind it does not share with the treasure galleon.
-    DC_SHIP_TYPE_SLOTS = ST_Carrack + 1,
+    // Director's Cut: room for the Carrack (type 27) and the Galleass (type 28) in the tables by ship type (not
+    // saved), and for their hull kinds 9 and 10 (own model and speed row) in the tables by hull kind they do not
+    // share with the treasure galleon.
+    DC_SHIP_TYPE_SLOTS = ST_Galleass + 1,
     DC_CARRACK_KIND = SHIP_KINDS,
-    DC_SHIP_KIND_SLOTS = DC_CARRACK_KIND + 1,
+    DC_GALLEASS_KIND = SHIP_KINDS + 1,
+    DC_SHIP_KIND_SLOTS = DC_GALLEASS_KIND + 1,
 #endif
     FIXED_PLACE_COUNT = C_Europe2 + 1,          // eCity's places: the major cities and the three special ones
     NATION_SLOTS = 8,                           // per-nation tables: eNation's seven and the settlements'

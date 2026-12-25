@@ -1,25 +1,30 @@
 #pragma once
-// Director's Cut: the Carrack, ship type 27 (DC_Carrack). Port of the 2004 exe patch's 'carrack' section
-// (patch_venice_tables.py): the original's type % 9 / type / 9 sites call helpers that give the Carrack hull kind 9
-// (its own actor, carrack.kfm, and its own speed row) or 8 (the treasure galleon's battle overlay, froth, icons and
-// per-kind tables, which it shares), and tier 1.
+// Director's Cut: the Carrack, ship type 27 (DC_Carrack), and the Galleass, ship type 28 (DC_Galleass). The Carrack
+// is a port of the 2004 exe patch's 'carrack' section (patch_venice_tables.py): the original's type % 9 / type / 9
+// sites call helpers that give the Carrack hull kind 9 (its own actor, carrack.kfm, and its own speed row) or 8
+// (the treasure galleon's battle overlay, froth, icons and per-kind tables, which it shares), and tier 1. The
+// Galleass, Venice's warship, follows the same shape with hull kind 10 (the treasure galleon's actor as its model),
+// tier 2, and the War Galleon's collision box.
 
 #include "game/GameGlobals.h"
 
 #ifdef PIRATES_DC
-// The hull kind for the ship's own model and speed row: the Carrack's is DC_CARRACK_KIND (the treasure galleon's
-// while DC_Carrack is off, so that a Carrack from a save still draws), any other type's type % SHIP_KINDS.
+// The hull kind for the ship's own model and speed row: the Carrack's is DC_CARRACK_KIND and the Galleass's
+// DC_GALLEASS_KIND (the treasure galleon's while their feature is off, so that a ship from a save still draws), any
+// other type's type % SHIP_KINDS.
 int DcShipKind(int type);
-// The hull kind for the per-kind tables the Carrack shares with the treasure galleon (battle overlay, froth,
-// explosion size, icons, kind switches): the Carrack's is 8.
+// The hull kind for the per-kind tables the Carrack and the Galleass share with the treasure galleon (battle
+// overlay, froth, explosion size, icons, kind switches): theirs is 8.
 int DcSharedShipKind(int type);
-// The tier (type / SHIP_KINDS): the Carrack's is 1.
+// The tier (type / SHIP_KINDS): the Carrack's is 1, the Galleass's 2 (not the 28 / 9 = 3 the division would give).
 int DcShipTier(int type);
-// A hull kind passed on as is: DC_CARRACK_KIND stays (2004: helper K9), any other value is taken % SHIP_KINDS.
+// A hull kind passed on as is: DC_CARRACK_KIND and DC_GALLEASS_KIND stay (2004: helper K9), any other value is
+// taken % SHIP_KINDS.
 int DcKeepShipKind(int kind);
-// The hull kinds with a model in g_shipTypeModels: DC_SHIP_KIND_SLOTS with the Carrack, else SHIP_KINDS.
+// The hull kinds with a model in g_shipTypeModels: up to the highest kind whose feature is on; the model loops skip
+// a slot whose kind's feature is off.
 int DcShipKindCount();
-// The ship type the shipwright's header names: the type % DC_SHIP_TYPE_SLOTS with the Carrack (2004: % 28), else
-// % SHIP_TYPE_COUNT.
+// The ship type the shipwright's header names: the type % DC_SHIP_TYPE_SLOTS with the Carrack or the Galleass
+// (2004: % 28), else % SHIP_TYPE_COUNT.
 int DcShipTypeCount();
 #endif

@@ -143,6 +143,10 @@ ShipType g_shipTypes[SHIP_TYPE_COUNT] = {
 #ifdef PIRATES_DC
     // Director's Cut: the Carrack (2004: the 28th row of the moved table; extents from carrack.nif).
     {6, 4, 0, 140, 32, 125, -128, 450, 1493, 1818, 0, 29, 678, 100, 100, 100, 100},
+    // The Galleass, Venice's warship: a galleon's hull under oars - the War Galleon's collision box, the largest
+    // crew of any hull but the Sol's, and the widest turn of any warship (handling 9; the War Galleon's 7, the
+    // Sol's 8).
+    {8, 9, 1, 280, 36, 90, -128, 500, 1600, 2220, 0, 6, 796, 100, 100, 100, 100},
 #endif
 };
 CityStats g_defaultCityStats[CITY_COUNT] = {
@@ -547,6 +551,9 @@ signed char g_pointsOfSail[9][16] = {
 #ifdef PIRATES_DC
     // Director's Cut: the Carrack (2004: the 10th row of the moved table): top 8, forward from 45 degrees off the wind.
     {   -1, -1,  2,  4,  6,  7,  8,  8,  8,  8,    8,  7,  6,  4,  2, -1 },  // carrack
+    // The Galleass: a carrack-like no-go zone upwind, a frigate's top speed in a narrow band (146-191 degrees off
+    // the wind) and nothing of the Sol's wide one - oars move her only where the wind fails her.
+    {   -1, -1,  1,  3,  4,  5,  6,  7,  7,  7,    6,  5,  4,  3,  1, -1 },  // galleass
 #endif
 };
 int g_unusedSavedValue;

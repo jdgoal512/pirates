@@ -75,6 +75,12 @@ void LoadGameModels()
                                                0);
         g_shipTypeModels[DC_CARRACK_KIND].SetLowDetailModel("carrack-lowend.kfm");
     }
+    // The Galleass has no actor of her own: the treasure galleon's, as her pedia picture and battle overlay's.
+    if (IsDcEnabled(DC_Galleass)) {
+        g_shipTypeModels[DC_GALLEASS_KIND].Load("treasure_galleon.kfm", SMF_NONE, g_spModelRoot, 0, 0, 0, 0,
+                                                MODEL_WHITE, 0, 0, 0, 0);
+        g_shipTypeModels[DC_GALLEASS_KIND].SetLowDetailModel("treasure_galleon-lowend.kfm");
+    }
 #endif
     g_shipBattleModels[0].Load("tartane-battle.kfm", SMF_BACKGROUND | SMF_LOAD_ANIMATIONS, g_spModelRoot, 0, 0, 0, 0,
                                MODEL_WHITE, 0, 0, 0, 0);
@@ -96,8 +102,12 @@ void LoadGameModels()
                                0, 0, 0, MODEL_WHITE, 0, 0, 0, 0);
     // The map's ships start undamaged, with their options applied and their properties updated.
 #ifdef PIRATES_DC
-    // With the Carrack's (the 2004 patch left it out of this loop).
+    // With the Carrack's and the Galleass's (the 2004 patch left it out of this loop); a kind whose feature is off
+    // has no model loaded, and its slot is skipped.
     for (SceneModel* model = g_shipTypeModels; model < g_shipTypeModels + DcShipKindCount(); model++) {
+        if (model->m_pRoot == NULL) {
+            continue;
+        }
 #else
     for (SceneModel* model = g_shipTypeModels; model <= &g_shipTypeModels[SHIP_KINDS - 1]; model++) {
 #endif

@@ -172,6 +172,7 @@ static const char* const s_dcKeys[DC_COUNT] = {
     "LandBattles",
     "Bermuda",
     "Carrack",
+    "Galleass",
     "VillainPools",
 };
 #endif
@@ -1255,8 +1256,10 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
 #endif
     bool textLoaded;
 #ifdef PIRATES_DC
-    // Director's Cut: Txtv.INI (Pak9) is Text.INI with the Venetian names, the Carrack and the Boarding Platform.
-    textLoaded = ((IsDcEnabled(DC_Venice) || IsDcEnabled(DC_BoardingPlatform) || IsDcEnabled(DC_Carrack))
+    // Director's Cut: Txtv.INI (Pak9) is Text.INI with the Venetian names, the Carrack, the Galleass and the
+    // Boarding Platform.
+    textLoaded = ((IsDcEnabled(DC_Venice) || IsDcEnabled(DC_BoardingPlatform) || IsDcEnabled(DC_Carrack) ||
+                   IsDcEnabled(DC_Galleass))
                   && g_textFormatter.LoadTokens("Txtv.INI"))
                  || g_textFormatter.LoadTokens("Text.INI");
 #else
