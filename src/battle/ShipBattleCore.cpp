@@ -606,9 +606,11 @@ int DoShipBattleCore(int forReal)
                 g_sinkingSmokeTimes[side][slot] = 3.3333f;
                 if (ship.flags & BSF_InBattle) {
 #ifdef PIRATES_DC
-                    // Director's Cut: the Carrack's own hull, the treasure galleon's battle overlay (2004: C9, C8).
+                    // Director's Cut: the Carrack's own hull, the treasure galleon's battle overlay (2004: C9, C8);
+                    // the Galleass wears the barque's battle deck, hull and deck paired as a vanilla kind pairs them.
                     g_battleHullModels[side][slot] = g_shipTypeModels[DcShipKind(ship.type)].Clone(0);
-                    g_battleDeckModels[side][slot] = g_shipBattleModels[DcSharedShipKind(ship.type)].Clone(0);
+                    int deckKind = ship.type == ST_Galleass ? ST_CoastalBarque : DcSharedShipKind(ship.type);
+                    g_battleDeckModels[side][slot] = g_shipBattleModels[deckKind].Clone(0);
 #else
                     g_battleHullModels[side][slot] = g_shipTypeModels[ship.type % SHIP_KINDS].Clone(0);
                     g_battleDeckModels[side][slot] = g_shipBattleModels[ship.type % SHIP_KINDS].Clone(0);

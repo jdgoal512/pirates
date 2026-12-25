@@ -5397,3 +5397,27 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   "surplus crew rows her", no new screen.
 - A fuste, a smaller oared ship, is the planned follow-on; DcGalleassOarCrew is galleass-named and would gain a
   sibling, or generalize, when that lands.
+
+## 2026-12-25: the Galleass takes the barque's actor (DC)
+
+- She drew the treasure galleon - no actor of her own, the slot loading treasure_galleon.kfm. The barque's it is
+  now: the game's own triple-masted lateen-rigged hull (barque.kfm, barque-lowend.kfm, and barque-battle.kfm for
+  the battle deck), the hull behind the coastal barque, barque and ocean barque. A Mediterranean warship in lateen
+  canvas reads closer to the Lepanto-era galleasses than the square-rigged treasure galleon did, and referencing
+  the game's own asset keeps the public repo free of third-party models - the hookedonpirates barque that started
+  this (Lokis's ship_barque) turned out to be a .dds retexture with no .kfm, and a model derived from one would be
+  a derivative work anyway. The tartane was considered and dropped: single masted, the pinnace, war-canoe and
+  mail-runner hull.
+- The change is the slot's load and nothing else. DcShipKind keys the map's draws (SailingRender.cpp, MapShips.cpp's
+  GetShipModel), the shipwright's fleet models, the prize, villain and marooner models, the message-box picture and
+  the battle's hull model - all clones of the slot - so she is a barque in every one of them. Her scale is keyed on
+  her tier, not the model's native size (the map's DcShipTier + 6, battle's ShipModelSize), so she keeps her
+  size-8 presence.
+- The battle deck model follows her hull: ShipBattleCore.cpp clones g_shipBattleModels by DcSharedShipKind, which
+  was the treasure galleon's; the Galleass now takes ST_CoastalBarque's, hull and battle deck paired as a vanilla
+  kind pairs them. The deck model carries the D_Crew_ nodes the crew figures land on and the SHA_GunsFore/GunsAft
+  broadside animations, so both land on her deck. The Carrack keeps the treasure galleon's overlay, unchanged.
+- What stays the treasure galleon's, on purpose: the froth and its scales, the fleet-screen icon, the explosion
+  size (her size-8 presence), the deck-crew cap, the prize-screen pose and the shipwright's button - all read
+  DcSharedShipKind, and every gameplay table (PoS, speed row, collision, tier, oars, crew bar) keys on her kind or
+  type, untouched. Her pedia picture is unchanged for now.

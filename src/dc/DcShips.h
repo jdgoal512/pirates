@@ -3,8 +3,8 @@
 // is a port of the 2004 exe patch's 'carrack' section (patch_venice_tables.py): the original's type % 9 / type / 9
 // sites call helpers that give the Carrack hull kind 9 (its own actor, carrack.kfm, and its own speed row) or 8
 // (the treasure galleon's battle overlay, froth, icons and per-kind tables, which it shares), and tier 1. The
-// Galleass, Venice's warship, follows the same shape with hull kind 10 (the treasure galleon's actor as its model),
-// tier 2, and the War Galleon's collision box.
+// Galleass, Venice's warship, follows the same shape with hull kind 10 (the barque's actor as its model, hull and
+// battle deck paired), tier 2, and the War Galleon's collision box.
 
 #include "game/GameGlobals.h"
 
@@ -14,7 +14,8 @@
 // other type's type % SHIP_KINDS.
 int DcShipKind(int type);
 // The hull kind for the per-kind tables the Carrack and the Galleass share with the treasure galleon (battle
-// overlay, froth, explosion size, icons, kind switches): theirs is 8.
+// overlay, froth, explosion size, icons, kind switches): theirs is 8. The Galleass's battle deck model is the
+// barque's, paired with her hull, not this kind's (ShipBattleCore.cpp).
 int DcSharedShipKind(int type);
 // The tier (type / SHIP_KINDS): the Carrack's is 1, the Galleass's 2 (not the 28 / 9 = 3 the division would give).
 int DcShipTier(int type);

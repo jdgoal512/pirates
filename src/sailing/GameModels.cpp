@@ -75,11 +75,12 @@ void LoadGameModels()
                                                0);
         g_shipTypeModels[DC_CARRACK_KIND].SetLowDetailModel("carrack-lowend.kfm");
     }
-    // The Galleass has no actor of her own: the treasure galleon's, as her pedia picture and battle overlay's.
+    // The Galleass has no actor of her own: the barque's, the triple-masted lateen-rigged hull that reads as a
+    // Mediterranean warship; her pedia picture is still the treasure galleon's.
     if (IsDcEnabled(DC_Galleass)) {
-        g_shipTypeModels[DC_GALLEASS_KIND].Load("treasure_galleon.kfm", SMF_NONE, g_spModelRoot, 0, 0, 0, 0,
-                                                MODEL_WHITE, 0, 0, 0, 0);
-        g_shipTypeModels[DC_GALLEASS_KIND].SetLowDetailModel("treasure_galleon-lowend.kfm");
+        g_shipTypeModels[DC_GALLEASS_KIND].Load("barque.kfm", SMF_NONE, g_spModelRoot, 0, 0, 0, 0, MODEL_WHITE, 0, 0,
+                                                0, 0);
+        g_shipTypeModels[DC_GALLEASS_KIND].SetLowDetailModel("barque-lowend.kfm");
     }
 #endif
     g_shipBattleModels[0].Load("tartane-battle.kfm", SMF_BACKGROUND | SMF_LOAD_ANIMATIONS, g_spModelRoot, 0, 0, 0, 0,
