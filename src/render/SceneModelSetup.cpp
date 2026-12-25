@@ -18,6 +18,7 @@
 #include "core/Angles.h"
 #include "core/Remarks.h"
 #include "game/GameGlobals.h"
+#include "game/PlayerAppearance.h"
 #include "platform/WinMain.h"
 #include "render/FShadowManager.h"
 #include "render/FTrail.h"
@@ -298,6 +299,13 @@ void SceneModel::SetZRotation(int angle) {
 
 void DressPlayerModel(SceneModel* model, eRank rank, eNation nation, int aging) {
     model->GetRoot();
+#ifdef PIRATES_DC
+    // A chosen appearance keeps its own look: the rank outfits, the hats and the feathers are the player
+    // character's, and the node they hang from is not on another character's model.
+    if (model->m_pRoot->GetObjectByName("PC_rank:0") == NULL) {
+        return;
+    }
+#endif
     char head[256];
     char gloss[256];
     char outfit[256];
@@ -676,6 +684,19 @@ bool SceneModel::LoadNifFile(const char* path) {
 bool SceneModel::LoadKfmFile(const char* path) {
     m_spKfm = new NiKFMTool;
     m_spKfm->StreamFile(false, path);
+#ifdef PIRATES_DC
+    // A chosen appearance (docs/features/player_model.md): the scene's manifest keeps its event codes and
+    // animations; the chosen character's model is drawn under them instead of the player's. The animations bind
+    // bones by name and every character shares the Biped skeleton; the bones a model lacks are skipped. The model's
+    // own root goes with it: LoadAnimations resolves the root by name and loads nothing without it.
+    if (g_player.appearance != 0 && PlayerAppearanceIsSceneManifest(path)) {
+        const PlayerAppearanceInfo& info = g_playerAppearanceInfos[PlayerAppearanceValidate(g_player.appearance)];
+        String nif;
+        nif.Format("%s.nif", info.base);
+        m_spKfm->SetModelPath(nif.m_chars);
+        m_spKfm->SetModelRoot(info.root);
+    }
+#endif
     LoadNifFile(m_spKfm->GetModelPath());
     if ((m_flags & SMF_LOAD_ANIMATIONS) && !(m_flags & SMF_BACKGROUND)) {
         LoadAnimations(this, 0);

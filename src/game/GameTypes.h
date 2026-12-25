@@ -1135,7 +1135,8 @@ struct PlayerData
     int crew;  // current crew count
     int stock[7];
     short nShips;  // number of ships in the player's fleet
-    char reserved62[66];  // no instruction addresses it; kept: g_player is saved whole
+    char appearance;  // enum ePlayerAppearance: the character model the player chose; 0 = the character they created
+    char reserved62[65];  // no instruction addresses it; kept: g_player is saved whole
     int bankedGold;  // gold "banked" (i.e. stashed away after dividing loot)
     short topPirateOrdinalNoticed;  // the highest top pirate ordinal noticed by a barmaid (when the current ordinal is greater, she remarks)
     short monthsAtSea;  // how long the player has been at sea on the current voyage

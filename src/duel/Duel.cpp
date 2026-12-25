@@ -27,6 +27,7 @@
 #include "game/CityEconomy.h"
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
+#include "game/PlayerAppearance.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
 #ifdef PIRATES_MODERN
@@ -467,6 +468,31 @@ void LoadDuelStage(int nation, SceneModelPtr* props, char* winCamera, char* lose
         }
         break;
     }
+#ifdef PIRATES_DC
+    // A chosen appearance fights as that character (docs/features/player_model.md): the character's own duel
+    // manifest for the stage where the packs hold one, else the player's duel manifest, its model overridden at
+    // load. The armour stops applying: one look per character. The career and retirement replays read g_strBuffer
+    // after this, so they fight as the character too.
+    if (g_player.appearance != 0) {
+        const char* duel = strstr(g_strBuffer, "_duel_");
+        if (duel != NULL) {
+            char stage[64];
+            strcpy(stage, duel + strlen("_duel_"));
+            char* dot = strstr(stage, ".kfm");
+            if (dot != NULL) {
+                *dot = '\0';
+            }
+            String manifest;
+            if (PlayerAppearanceDuelManifest(g_player.appearance, stage, &manifest)) {
+                strcpy(g_strBuffer, manifest.m_chars);
+            } else {
+                strcpy(g_strBuffer, "pc_duel_");
+                strcat(g_strBuffer, stage);
+                strcat(g_strBuffer, ".kfm");
+            }
+        }
+    }
+#endif
 }
 
 enum {

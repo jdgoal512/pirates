@@ -1,0 +1,77 @@
+# The player's character model: choosing who you are
+
+Status: implemented behind `PIRATES_DC`, 2026-12-25. Shortlist and direction from the user (2026-12-25): the ten
+named duel villains, the female guard (`cpt_grd_f`) and the first mate, with animations borrowed everywhere; the
+romancable characters are a later phase. The spike that validated the mechanism (Blackbeard as the duel fighter,
+commits `d1bbe962` + revert `581af39e`) checked out on the tablet: proportions fine, no T-poses.
+
+## What the original does
+
+The player is not one model. Every scene draws the player from its own model file, with its own `.kfm` manifest and
+its own event codes: `intro_player_character.kfm` (4 codes) for the intro tavern, `tav_player_character.kfm` (46)
+and `pc_govm.kfm` (52) for the tavern and the governor's hall, `pc_duel_*` (69, identical across armour and
+location) for the duels, `land_battle_pc.kfm` (12), `MainCharTest.kfm` (21) for the landing party, and a dozen
+smaller scene models (shipwright, sneak, maroon, jail, hidden treasure, lost city, plunder, ...). 29
+`LoadCharacterModel` sites across 17 files. `DressPlayerModel` then hangs the rank outfit, hats and feathers on the
+pc's nodes (`PC_rank:0`, `PC_hair`, ...) and swaps the head skin by aging.
+
+Three mechanics make a swap tractable, all verified in the packs and the engine:
+
+1. **`.kfm` manifests are old-version ASCII** (`;Gamebryo KFM File Version 1.0`): `MODEL#<nif>#<root>#` plus
+   `ANIMATION#EVENTCODE <n>#<name>#<file>.kf#INDEX 0#` per animation. The engine reads that format natively
+   (`NiKFMTool::ReadOldVersionAscii`).
+2. **Animations are external `.kf` files that bind bones by name.** `SceneModelAnimation::FindTargets`
+   (`render/SceneModel.cpp`) resolves each controller's target by name; a bone the model lacks is logged and stored
+   NULL, and `SetTime`/`Blend` skip NULLs. Every character in the game shares the same 43-bone Biped skeleton
+   (`Bip01 Pelvis` ... `Head`, arms/hands/fingers L/R) - verified in `blackbeard_Default.kf`,
+   `tav_player_character_*.kf`, `intro_player_character_*.kf`, `mainchartest_stand_walk.kf`: identical core, with
+   model-specific extras (a beard, `f_*` face and sleeve bones) that simply do not animate on a model without them.
+   The duel code already assumes this: it reaches into `"Bip01 Pelvis"` directly (`duel/Duel.cpp`).
+3. **The duel family shares one event-code namespace.** The ten villains, `cpt_grd_f`, `cpt_grd_s`, the military
+   and merchant captains and the first mate all carry the same 156-code manifest set; the pc duel manifests carry 69
+   of them. That is why villain duels work today with zero special-casing, and why the few codes the per-location
+   manifests lack (`pc_win_cheer`, `pc_lose_escape`, ...) are already tolerated on the opponent side.
+
+## What this feature does
+
+A chosen appearance keeps the scene's manifest - its event codes and its animations - and draws the chosen
+character's model under them instead of the player's. Where a character has manifests of its own (the duels), those
+are used as-is; everywhere else the scene's animations are borrowed onto its body.
+
+- **The pick** (`game/PlayerAppearance.{h,cpp}`): `enum ePlayerAppearance`, the candidate table (name, model base,
+  animation root), and the duel-manifest resolution (the candidates' fountain and tavern manifests drop the pc's
+  "01"; the champion's crate has none of theirs).
+- **The save** (`game/GameTypes.h`): one byte carved from `PlayerData.reserved62` (the size assert and the save
+  format are unchanged). `SaveGame.cpp` validates it at load - a save of the old format holds whatever the reserved
+  byte was, and out-of-range heals to 0, the created character. `InitializeGameData` carries the pick across the
+  new career's `memset`.
+- **The intro** (`menu/IntroScene.cpp`): the tables' screen gains the appearance line under the caption - `<` and
+  `>` click regions on the screen halves (the tablet's tap targets), the keyboard's Up/Down, and the name between
+  them. The preview reloads on the chosen model as it changes: the scene's manifest keeps the intro's animations,
+  the character's body is drawn under them. Left/Right stay with the captains' tables, and the pad's d-pad is
+  filtered to the tables (`IntroTableRegion`).
+- **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
+  `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
+  nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
+- **The duels** (`duel/Duel.cpp` `LoadDuelStage`): a chosen appearance fights as that character - the character's
+  own manifest for the stage where the packs hold one, else the pc's duel manifest, overridden at load. The armour
+  stops applying: one look per character. The career and retirement replays read `g_strBuffer` after
+  `LoadDuelStage`, so they fight as the character too.
+- **The dressing guard** (`DressPlayerModel`): a model without `PC_rank:0` keeps its own look - the rank outfits
+  and hats are the created character's. `DressPlayerInRags` is name-based and needs no guard (the spike proved it).
+
+## What is not done, and why
+
+- **The rest of the scenes.** The override list covers the intro, the tavern, the governor's hall, the shipwright,
+  the land battle, the landing party and the duels. The sneak, the marooning, the jail, the hidden treasure, the
+  lost city, the plunder and the rest join the list in `PlayerAppearance.cpp` the same way, as each is verified on
+  the tablet - the mechanism does not change, only the list.
+- **Proportions.** Borrowed animations are authored for the pc's bone lengths; a candidate with different
+  proportions can sink or float its feet, per (candidate, scene). The duel stages checked out; the borrowed scenes
+  need the user's eyes.
+- **The pad.** The d-pad stays with the tables; the arrows are touch and keyboard for now. A pad channel (a
+  shoulder button?) is a follow-up.
+- **The romancables.** The later phase, same mechanism: `pc_lost_daughter_*` and `pc_lost_rel_*` manifests exist;
+  what they need is the scene coverage and the story hooks, not new machinery.
+- **Text.** The arrows draw bare `<` `>` glyphs and the name; whether that reads well, and what the line should
+  say, is the user's call after the tablet check.

@@ -186,7 +186,10 @@ void InitializeGameData() {
         }
     }
     memset(g_mapQuests, 0, sizeof(g_mapQuests));
+    // The appearance the intro's tables chose survives the reset (docs/features/player_model.md).
+    char appearance = g_player.appearance;
     memset(&g_player, 0, sizeof(g_player));
+    g_player.appearance = appearance;
     ResetPlayer(true, RST_LoseEverything);
     g_player.topPirateOrdinalNoticed = 10;
     g_topPirates[0].ordinal = 10;

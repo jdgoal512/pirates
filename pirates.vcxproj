@@ -248,6 +248,7 @@
     <ClCompile Include="src\game\GameGlobals.cpp" />
     <ClCompile Include="src\game\GameObjects.cpp" />
     <ClCompile Include="src\game\GameState.cpp" />
+    <ClCompile Include="src\game\PlayerAppearance.cpp" />
     <ClCompile Include="src\game\MonthlyUpdate.cpp" />
     <ClCompile Include="src\dc\DcWorld.cpp" />
     <ClCompile Include="src\dc\DcTavern.cpp" />
@@ -509,6 +510,7 @@
     <ClInclude Include="src\game\MonthlyUpdate.h" />
     <ClInclude Include="src\game\NameKeyboard.h" />
     <ClInclude Include="src\game\NameTables.h" />
+    <ClInclude Include="src\game\PlayerAppearance.h" />
     <ClInclude Include="src\game\SaveGame.h" />
     <ClInclude Include="src\game\ShipSpawn.h" />
     <ClInclude Include="src\input\Input.h" />
