@@ -174,17 +174,22 @@ static const int s_signupPreviewHeight = 512;
 static const float s_signupPreviewFov = 35.0f;
 static const float s_signupPreviewFit = 0.9f;
 // Which way the camera stands around the +z-up character: 0 south of it looking north, 1 east looking west, 2 north
-// looking south, 3 west looking east. Which one shows the character's face depends on which way it faces in the
-// pack, which is not known to us; the character's own yaw, degrees, turns the model and its lights together (a
-// turntable's light) until it faces the camera. Both are for the eye.
-static const int s_signupPreviewCameraSide = 0;
+// looking south, 3 west looking east. The idle pose played below faces west-northwest -- about 160 degrees from +x,
+// read off the pack's s1_idle .kf -- so side 3 (west) looks at the face in a ~20-degree three-quarter view. The
+// character's own yaw, degrees, turns the model and its lights together (a turntable's light) to square it to the
+// camera; MakeZRotation is clockwise-positive here, so squaring this pose to due west wants a negative yaw. Both
+// are for the eye.
+static const int s_signupPreviewCameraSide = 3;
 static const float s_signupPreviewModelYaw = 0.0f;
 // The sun's turn and tilt, degrees, in CreateSceneLights' convention (turn about z, tilt about y; a negative tilt
 // is down): the portrait's own light, off the scene's.
 static const float s_signupPreviewLightTurn = 0.0f;
 static const float s_signupPreviewLightTilt = -45.0f;
-// The pose the preview plays: the sign-on, event 1001 of the player's manifests (IntroScene's s_introAnimSignOn).
-static const int s_signupPreviewAnimation = 1001;
+// The pose the preview plays: the sign-on wait, event 1002 of the player's manifests (IntroScene's
+// s_introAnimSignOnWait) -- the character stands still facing west-northwest, about 160 degrees from +x, which the
+// camera above looks at. The sign-on turn (event 1001) sweeps 180 degrees and snaps back when looped, so it shows
+// the face only part of the time; the wait's t=0 and end poses are the same, so its loop is seamless.
+static const int s_signupPreviewAnimation = 1002;
 static const float s_signupPreviewDegToRad = 3.14159265358979323846f / 180.0f;
 
 static NiNodePtr s_signupPreviewRoot;
@@ -282,26 +287,27 @@ static void FrameSignupPreviewCamera() {
         distance = closest;
     }
     // The camera looks along its local x and stands +z-up on the game's basis - SceneLighting's PlaceCamera s_basis,
-    // which the GameCamera constructor also sets - and a MakeYRotation turns that view about the up axis, so the four
-    // sides are the four headings. The camera stands off to the side it looks from, toward the character.
+    // which the GameCamera constructor also sets. A MakeYRotation turns that view about the up axis, so the heading is
+    // the compass bearing the camera looks toward (0 north, 90 east, 180 south, 270 west); the camera stands on the far
+    // side and looks back across the character.
     static const NiMatrix3 basis(NiPoint3::UNIT_Y, NiPoint3::UNIT_Z, NiPoint3::UNIT_X);
     float heading = 0.0f;
     NiPoint3 offset;
     switch (s_signupPreviewCameraSide) {
     case 1:
-        heading = 90.0f;  // east of the character, looking west
+        heading = 270.0f;  // stands east of the character, looking west
         offset = NiPoint3(distance, 0.0f, 0.0f);
         break;
     case 2:
-        heading = 180.0f;  // north of the character, looking south
+        heading = 180.0f;  // stands north of the character, looking south
         offset = NiPoint3(0.0f, distance, 0.0f);
         break;
     case 3:
-        heading = 270.0f;  // west of the character, looking east
+        heading = 90.0f;  // stands west of the character, looking east
         offset = NiPoint3(-distance, 0.0f, 0.0f);
         break;
     default:
-        offset = NiPoint3(0.0f, -distance, 0.0f);  // south of the character, looking north
+        offset = NiPoint3(0.0f, -distance, 0.0f);  // stands south of the character, looking north
         break;
     }
     NiMatrix3 rotation = basis;
@@ -326,7 +332,7 @@ static void RenderSignupPreview() {
     s_signupPreviewAnimMs += (float)g_elapsedScaledInputLogTimeMs;
     // The pack's .nif bakes a ~90-degree yaw into the model root, which would show the character side-on. The scene
     // draw and DrawHudModel reset the root to identity for the same reason; an animation that poses the root still
-    // wins, as in game. Identity leaves the mesh facing local -y, which the side-0 camera looks straight at.
+    // wins, as in game -- the wait's KF poses the root, so the facing comes from the animation, not the baked yaw.
     s_signupPreviewModel->GetRoot()->SetRotate(NiMatrix3::IDENTITY);
     s_signupPreviewModel->SetAnimationTime(s_signupPreviewAnimation, s_signupPreviewAnimMs);
     s_signupPreviewRoot->Update(0.0f, true);

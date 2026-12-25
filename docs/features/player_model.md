@@ -59,10 +59,11 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   synchronously, so the pose needs no deferred path. It is parented onto a root of its own and never attached to the
   game's scene (`UpdateSceneModels` leaves it alone); its own camera and lights render it offscreen to a texture each
   frame (the water reflections' sequence), and `DrawHudQuad` blits that into the slot, alpha-composited over the
-  sheet's art. The pose is the sign-on (event 1001); the camera's side, the model's yaw and the light's turn and tilt
-  are tunable constants at the top of the block, for the eye - which way a character faces in the packs is not known
-  to us. Cycling the pick reloads the preview; where it is not there (no texture, a failed load) the fixed portrait
-  stands in.
+  sheet's art. The pose is the sign-on wait (event 1002): the character stands still facing west-northwest (read off
+  the pack's `s1_idle` .kf), and the camera stands west of it, so the face is in view; the sign-on turn (event 1001)
+  sweeps 180 degrees and would show the face only part of the time. The camera's side, the model's yaw and the light's
+  turn and tilt are tunable constants at the top of the block, for the eye. Cycling the pick reloads the preview;
+  where it is not there (no texture, a failed load) the fixed portrait stands in.
 - **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
   `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
   nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
