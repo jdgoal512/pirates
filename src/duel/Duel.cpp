@@ -467,6 +467,35 @@ void LoadDuelStage(int nation, SceneModelPtr* props, char* winCamera, char* lose
         }
         break;
     }
+#ifdef PIRATES_MODERN
+    // SPIKE, test only - to be reverted once the tablet check is done: the player's duel fighter is Blackbeard's
+    // wherever he has a manifest for the stage, whatever the armour. His fountain and tavern manifests drop the
+    // player's "01"; the champion crate and the uber-villain ramparts have none of his and keep the player's own.
+    {
+        static const struct {
+            const char* stage;
+            const char* blackbeard;
+        } s_spikeStages[] = {
+            {"deck01.kfm", "deck01.kfm"},
+            {"deck02.kfm", "deck02.kfm"},
+            {"deck03.kfm", "deck03.kfm"},
+            {"fountain01.kfm", "fountain.kfm"},
+            {"tavern01.kfm", "tavern.kfm"},
+            {"ramparts.kfm", "ramparts.kfm"},
+        };
+        const char* duel = strstr(g_strBuffer, "_duel_");
+        if (duel != NULL) {
+            const char* stage = duel + sizeof("_duel_") - 1;
+            for (unsigned int i = 0; i < sizeof(s_spikeStages) / sizeof(s_spikeStages[0]); ++i) {
+                if (_stricmp(stage, s_spikeStages[i].stage) == 0) {
+                    strcpy(g_strBuffer, "blackbeard_");
+                    strcat(g_strBuffer, s_spikeStages[i].blackbeard);
+                    break;
+                }
+            }
+        }
+    }
+#endif
 }
 
 enum {
