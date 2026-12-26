@@ -141,6 +141,37 @@ static const int s_debugFrameMs = 100;
 // so every check below falls to the battle's usual course.
 int g_bPvpBattle = 0;
 int g_pvpMatchSeed = 0;
+// This side's net battle is the host's (DoPvpBattle sets it). The boarding keys off it: the host's boarding counter
+// runs and forces the duel, the guest's does not -- its side breaks out on the DUELSTART instead.
+static int s_bPvpBattleHost = 0;
+
+#ifdef PIRATES_PVP
+// The duel start the guest has acted on (its battle loop's poll): a new match id forces the duel, as a new armed id
+// starts a battle (PvpMenu's lastArmed). And the setup the DUELSTART carried, for the poll to hand the duel block.
+static unsigned int s_pvpDuelSeenId = 0;
+static NetDuelArgs s_pvpDuelStartArgs;
+
+// The combat slice: what the duel reads from g_player beyond the handshake's appearance/name/nation (docs/features/
+// multiplayer.md Phase 2b task 1, Option A -- a narrow live slice). The battle code owns g_player, so it fills the
+// slice and hands it to the session (Net_SendDuelReq for the guest's, Net_CmdStartDuel carries the host's); the
+// session never touches g_player, as it never touches the battle's ships. The guest sends its slice once it is in the
+// battle, so the host holds it ready for the duel the boarding forces.
+static void pvp_fill_duel_slice(NetDuelSlice* s)
+{
+    memset(s, 0, sizeof *s);
+    s->pistols = (unsigned char)g_player.specialItems[IT_Pistols];
+    s->armour = (unsigned char)g_player.specialItems[IT_Armor];
+    s->fencingShirt = (unsigned char)g_player.specialItems[IT_FencingShirt];
+    s->swords = (unsigned char)g_player.specialItems[IT_Swords];
+    s->fencingSkill = (g_playerSkill == PS_Fencing) ? 1 : 0;
+    int nation = g_player.allegiance;
+    s->rank = (nation >= NAT_Spanish && nation <= NAT_Dutch) ? (unsigned char)g_player.promotions[nation] : 0;
+    // The duel's crew and level ride the duel args (the host sets them from the battle and the handshake), not the
+    // slice; the slice's level stays 0.
+    s->level = 0;
+    s->appearance = (unsigned char)g_player.appearance;
+}
+#endif
 
 // What a cannonball's hit does (hitEffects).
 enum eHitEffect {
@@ -2182,9 +2213,9 @@ int DoShipBattleCore(int forReal)
                 if (((shipDistance < s_boardingRange && touching && enemy.crewCount != 0 && player.crewCount != 0) ||
                      g_boardingCounter != 0) &&
                     enemy.hullDamage < WRECK_DAMAGE && player.hullDamage < WRECK_DAMAGE) {
-                    // The PvP battle has no boarding melee: the ships collide and part, and the counter never
-                    // starts (the capture below keys off it).
-                    if (!(g_gameFlags & GF_Paused) && !g_bPvpBattle) {
+                    // The counter runs for the original's battle and the host's net battle; the guest's does not (its
+                    // ships collide and part, and its side breaks out on the DUELSTART instead -- see below).
+                    if (!(g_gameFlags & GF_Paused) && (!g_bPvpBattle || s_bPvpBattleHost)) {
 #ifdef PIRATES_MODERN
                         // The first frame of the touch makes it 1 (it holds the ships together from then on, as the
                         // original's); then a nominal tick a tick.
@@ -2201,6 +2232,15 @@ int DoShipBattleCore(int forReal)
                     if (g_boardingCounter > s_boardingFrames) {
                         QueuePlaySound2D(S2D_ShipBattle_Crash, -1, -1, -1, NULL, -1.0f, -1);
                         g_textFormatter.SetText("The ships collide with a mighty crash!\n");
+#ifdef PIRATES_PVP
+                        if (g_bPvpBattle) {
+                            // The duel the boarding forces (Phase 2b): the host calls it here -- DUELSTART goes out
+                            // with the duel's setup and the duel block below fights it out. No surrender, no melee,
+                            // no message box: the outcome is the duel's. (Only the host's counter runs, so only the
+                            // host reaches this; the guest breaks out on the DUELSTART from its poll.)
+                            goto pvpDuel;
+                        }
+#endif
                         if (g_bRealShipBattle) {
                             if (rand1(player.crewCount * player.maneuverability) >
                                     (g_difficulty / 2 + 4) * enemy.crewCount * enemy.maneuverability &&
@@ -2677,6 +2717,15 @@ int DoShipBattleCore(int forReal)
             // ship and resolved against it -- the damage is this side's to decide (NetSession.h). The peer's
             // call-off ends the battle. And this side's ship's state goes out, for the peer's puppet.
             if (g_bPvpBattle && g_battleEndCode == BEC_Running) {
+                // The duel the boarding forces (Phase 2b): the host's DUELSTART carries the duel's setup; the guest
+                // acts on a new match id (as it does on a new armed id) and breaks out to fight it out on deck.
+                NetDuelArgs duelArgs;
+                unsigned int duelStartId = Net_GetDuelStart(&duelArgs);
+                if (duelStartId != 0 && duelStartId != s_pvpDuelSeenId) {
+                    s_pvpDuelSeenId = duelStartId;
+                    s_pvpDuelStartArgs = duelArgs;
+                    goto pvpDuel;
+                }
                 NetFireRx pvpFires[NET_FIRE_RX];
                 int nFires = Net_ReadPeerFires(pvpFires, NET_FIRE_RX);
                 BattleShip& puppet = g_battleShips[BATTLE_SIDE_SLOTS];
@@ -2828,6 +2877,62 @@ int DoShipBattleCore(int forReal)
             break;
         }
 
+#ifdef PIRATES_PVP
+    pvpDuel:
+        // The boarding duel (Phase 2b): the duel the boarding forces, fought out on deck as the real ship battle's
+        // melee does -- EndBattleScene, then the duel, then the outcome maps to the battle's. The host reaches this
+        // block from its boarding trigger (DUELSTART goes out with the duel's setup); the guest from its battle
+        // loop's poll (the setup came with the DUELSTART). The duel runs local on each side for now; the
+        // host-authoritative input/state streaming (PKT_DUELIN / PKT_DUELSTATE) is the next chunk.
+        {
+            EndBattleScene();
+            NetDuelArgs args;
+            if (s_bPvpBattleHost) {
+                // The host's: its own slice from g_player, the guest's from its DUELREQ; the crews and levels from
+                // the battle's ships (the guest's, its own ship's as the host's sim sees it). The stage picks as the
+                // melee's does (a second deck when the player has ships to lose).
+                memset(&args, 0, sizeof args);
+                args.seed = (unsigned int)g_pvpMatchSeed;
+                args.stage = g_player.nShips > 1 ? rand() % 2 + 1 : 0;
+                args.hostCrew = g_battleShips[0].crewCount;
+                args.hostLvl = g_battleShips[0].maneuverability;
+                args.guestCrew = g_battleShips[BATTLE_SIDE_SLOTS].crewCount;
+                args.guestLvl = g_battleShips[BATTLE_SIDE_SLOTS].maneuverability + 1;
+                args.hostNat = g_player.allegiance;
+                args.guestNat = g_battleShips[BATTLE_SIDE_SLOTS].nation;
+                pvp_fill_duel_slice(&args.host);
+                if (!Net_GetPeerDuelSlice(&args.guest)) {
+                    // The guest's slice never arrived (its battle had barely started): it fights without its items.
+                    memset(&args.guest, 0, sizeof args.guest);
+                }
+                Net_CmdStartDuel(&args);
+            } else {
+                args = s_pvpDuelStartArgs;  // the host's setup, from the DUELSTART the poll took
+            }
+            // This side's fighter is the duel's fighter 0 (the engine reads this side's g_player for it); the peer's
+            // is fighter 1, from the args. The opponent's model is the peer's nation's for now (the skins, Phase 2b
+            // task 4, give it the peer's character).
+            DuelOutcome outcome;
+            const DuelOutcome* fought =
+                Duel(args.stage, &outcome, s_bPvpBattleHost ? args.hostCrew : args.guestCrew,
+                     s_bPvpBattleHost ? args.hostLvl : args.guestLvl,
+                     s_bPvpBattleHost ? args.guestCrew : args.hostCrew,
+                     s_bPvpBattleHost ? args.guestLvl : args.hostLvl,
+                     s_bPvpBattleHost ? args.guestNat : args.hostNat, (eVillain)-1, g_battleEnemyShip, NULL, NULL);
+            g_battleShips[0].crewCount = fought->playerCrew;
+            g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
+            if (fought->wonLost == DO_Won) {
+                g_shipBattleOutcome = SBO_PlayerCapturedShip;
+            } else if (g_player.nShips > 1 && g_battleShips[0].crewCount > 1) {
+                g_shipBattleOutcome = SBO_PlayerShipSunk;
+            } else {
+                g_shipBattleOutcome = SBO_MaroonedOrImprisoned;
+            }
+            result = 0;
+            break;
+        }
+#endif
+
     melee:
         // The crews fight it out: a duel on deck, or the captive villain's ship is simply taken.
         {
@@ -2927,7 +3032,15 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     g_difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     g_pvpMatchSeed = seed;
     g_bPvpBattle = 1;
+    s_bPvpBattleHost = v.isHost;
     Net_CmdSetInBattle(matchId);
+    // The guest's combat slice for the duel the boarding forces: it goes out now, so the host holds it ready (the
+    // call is a no-op on the host). A duel start still pending from a past battle is stale here -- mark it seen, so
+    // the poll only acts on this battle's.
+    NetDuelSlice slice;
+    pvp_fill_duel_slice(&slice);
+    Net_SendDuelReq(matchId, &slice);
+    s_pvpDuelSeenId = Net_GetDuelStart(NULL);
     Net_SetWhere(NET_WHERE_BATTLE);
     int result = DoShipBattleCore(0);
     // The battle is over. Tell the peer -- it ends its side with the same message -- and take this side out of the
@@ -2938,6 +3051,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     Net_CmdDisarmMatch();
     Net_SetWhere(NET_WHERE_PVP_MENU);
     g_bPvpBattle = 0;
+    s_bPvpBattleHost = 0;
     g_pvpMatchSeed = 0;
     return result;
 }
