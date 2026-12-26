@@ -5663,3 +5663,34 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
 - Both gate configurations still compile the same way; the Windows DIAG logging used for this run is local-only
   and uncommitted (src/core/Remarks.cpp, CityEconomy.cpp, MainMenu.cpp, PvpMenu.cpp, NetSession.cpp,
   ShipBattleCore.cpp, BattleCannon.cpp, HeadlessScript.cpp, WinMain.cpp).
+
+## 2026-12-26: Phase 2's first chunk - the character created in the PvP lobby (branch `pvp`)
+
+- The lobby's idle screen gains Create Character (option 2: Host / Join / Create Character / Back). The name is
+  typed like the signup sheet's - prefilled with the session's name, letters, digits and spaces, the empty Enter
+  beeping and staying - and then a cycler picks the character (Left/Right, the signup sheet's pool,
+  game/PlayerAppearance.h) and the nation (Up/Down, the wire's five flags). Enter accepts, Backspace retypes the
+  name, Escape backs out without touching what the session sends. The accept writes the session's identity - the
+  name, flag and characterId JOIN/WELCOME and STATUS already carry - and PvpSyncIdentity prefers it over the
+  career's and the config's. The peer's connected box now shows their Character line beside Flag and Player; the
+  battle's enemy nation follows the flag as it always did. The pick lives as long as the process: nothing saves it
+  yet, and the career keeps its own ship, skills and save - this is who the session says the player is.
+- PvpEnterAddress generalised to PvpEnterText (prompt, the address's dots and colons or a name's spaces, a
+  prefill): the address field is the one caller's old shape. The cycler's box is drawn by hand over the menu's
+  picture - ShowMessageBox cannot see the arrow keys - sized to its widest line and shrinking to fit, the address
+  field's way; the lobby's box itself is untouched.
+- The Windows test (run6b, two instances on .16 as before): the host created Blackbeard/English (DIAG
+  `PvpMenu created name=Incognito character=1 flag=1`), hosted; the guest typed onto its prefilled name, created
+  Bart Roberts/Pirate (`character=2 flag=4`), joined from the LAN list. The host's box read
+  `Player: Incognitoxx / Character: Bart Roberts / Flag: Pirate`, the guest's `Player: Incognito /
+  Character: Blackbeard / Flag: English`, ping 0 ms, STATUS steady. The clean copy (no DIAG) builds on .16 with
+  zero errors; the file is PIRATES_PVP-only, so the without-the-define gate is unchanged.
+- A test-harness quirk the run exposed, flagged not fixed: a script's character key types twice on Windows.
+  HeadlessScript posts WM_CHAR itself and the game's message loop's TranslateMessage makes one from the
+  WM_KEYDOWN too, so `key x` arrived as "xx" (the guest's name shows it). Linux/macOS post the pair in one step
+  for the same reason (the SDL host runs no TranslateMessage). Either branch could stop posting the character and
+  let the other side make it; that is HeadlessScript's business, not the menu's.
+- What Phase 2 still owes, per docs/features/multiplayer.md: the per-player refactor of g_player (the big one),
+  the created identity's persistence, and the remote character actually drawn - the duel's opponent and the
+  overworld's flagship rider, which land with the boarding duel and Phase 3. The wire already carries everything
+  this chunk sends.
