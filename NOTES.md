@@ -5739,3 +5739,52 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   character is still process-scoped - it never sends a JOIN, so it never makes a PvpDevice.ini), and the remote
   character actually drawn - the duel's opponent and the overworld's flagship rider. The deferred pre-battle
   handshake (the peer's real ship type and nation) is still deferred.
+
+## 2026-12-26: Phase 2's third chunk - the roster's list and selection (branch `pvp`)
+
+- The guest-side half of the roster (docs/features/multiplayer.md): when a joiner's device token matches no slot
+  and it made no character this session, the host offers its roster instead of auto-creating, and the joiner
+  picks - a saved character to take over, a new one while a slot is free, or back. The trigger is token-miss +
+  created=0 only; a token that hit, or a joiner that created a character, is still assigned without being asked.
+- Wire version 3: PKT_ROSTER (host->guest: the count, the free count, and 8 x 27-byte entries - name, character
+  id, flag, and a runtime-only inUse that is never true at a join) and PKT_CHOOSE (guest->host: the slot, -1 to
+  make a new character from the identity the joiner kept in JOIN). NET_ROSTER_MAX moves to NetProto.h so both
+  sides share it; NetRosterEntry/NetPktRoster/NetPktChoose carry static_asserts (27/240/20 bytes) and the
+  600-byte receive buffer still fits the ROSTER.
+- A take-over plays the slot's identity but does not re-key the slot - the slot stays under its original token, so
+  this is per-session play, not ownership theft; a returning player's device still loads it. Making a new
+  character is the exception: Net_RosterAssign re-keys the pending joiner's token onto the new slot, so the next
+  join with that token loads it. The host's view of the peer (peerName/peerCharacterId/peerFlag) is set from the
+  assigned identity - the same thing WELCOME carries - through a net_welcome helper the auto-assign and
+  pick-resolve paths share, so the host's lobby shows the player as the character it plays; the slot's in-use
+  bookkeeping stays with the caller.
+- Reliability rides the join's own shape. While the guest browses (chooseSlot still -2), its 500 ms JOIN re-send
+  keeps going out, which re-offers the roster, keeps the host's wait alive, and resets joinStarted so browsing
+  never trips the join's own timeout. Once a slot is picked, CHOOSE retransmits about every 500 ms with its own
+  10 s deadline, and the host, which has heard nothing for 15 s, drops the pending joiner (net_reset_peer) and
+  goes back to waiting. Back or Cancel on the pick sends LEAVE - net_do_leave now covers the JOINING+selecting
+  state - so the host's wait ends at once instead of running out the deadline.
+- The host counts the pending joiner as its peer: a host awaiting a choice treats the joiner's keepalive JOIN as
+  from the peer (fromPeer), so it refreshes the wait rather than resetting the peer, and it hears the CHOOSE.
+  Without this every keepalive JOIN reset the pending selection and the CHOOSE never arrived.
+- run8 -> run9: the pick's box must not spin while the player browses. ShowMessageBox rebuilds its text on every
+  spin iteration, and the rebuild takes the highlight away - a 250 ms spin cycle orphaned the down and landed the
+  enter on a box with nothing selected (run8: the enter came back MBR_CANCELLED, the handler read it as Back, and
+  the joiner left with LEAVE). The join list already avoids this by staying put once the games are found; the
+  pick does the same now - it spins only while waiting on the host (before the roster arrives, and after the pick
+  while the answer is on its way) and stays put while the player chooses. A spin=1 pass line during CHOOSE looked
+  like a contradiction until it read as what it was: a state=LOBBY pass from before the roster arrived - the
+  first spin, which is correct.
+- Verified in run9 on .16: a guest with a fresh device token (PvpDevice.ini deleted) joins a host holding one
+  saved character (slot 0: Incognitoxx/Bart Roberts/Pirate). The host's DIAG read `got JOIN fromPeer=0` ->
+  `offered roster`, then the keepalive JOINs as `fromPeer=1` (refresh, not reset), then `choose slot=0 chosen=0
+  name=Incognitoxx char=2 flag=4`, then `peer connected`. The guest's box showed the pick (Incognitoxx (Bart
+  Roberts, Pirate) / New Character / Back), its down+enter landed on the stationary box, and after the WELCOME
+  both lobbies agreed: the guest saw "You joined Incognito's game", the host saw "Incognitoxx joined your game /
+  Bart Roberts / Pirate", with the ping flowing and Start Battle offered. The clean copy (no DIAG) builds on .16
+  with zero errors.
+- Phase 2 still owes: the per-player refactor of g_player (the big one), the remote character actually drawn (the
+  duel's opponent and the overworld's flagship rider), and the deferred pre-battle handshake (the peer's real ship
+  type and nation). The host's own created identity still does not persist - the roster keys joiners, and the
+  host's character is process-scoped (it never sends a JOIN, so it never makes a PvpDevice.ini); run9's guest box
+  showed the host's default identity until it creates one.
