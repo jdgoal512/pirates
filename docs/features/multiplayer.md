@@ -23,11 +23,14 @@ seeded ship battle with owner-authoritative damage (20 Hz STATE, the victim reso
 effects-only); a returning player auto-loaded from the host's roster by device token; a first-time joiner offered the
 host's saved characters, taking one over or making a new one.
 
-**Stubbed:** the boarding → sword-duel transition. The wire format is designed as a **lockstep duel** (both machines
-run the game's duel with the same arguments, random numbers, fixed time step and per-frame key events; host = fighter
-0, guest = fighter 1) and the duel-capability byte rides JOIN/WELCOME, but both sides currently report "cannot duel"
-(`s_duelOn = 0`) and the packets fall through unhandled in NetSession. The boarding and duel chunks that implement
-them are Phase 4 work.
+**Stubbed:** the boarding → sword-duel transition. The ship battle actively suppresses boarding in PvP (the
+`!g_bPvpBattle` gate in ShipBattleCore: colliding ships part, the melee counter never starts). The duel's wire format
+exists (BOARD, DUELREQ/START/WPN/FR/END) but the packets fall through unhandled in NetSession, and both sides report
+"cannot duel" (`s_duelOn = 0`). The original design was a **lockstep duel**; on 2026-12-26 that was replaced with a
+**host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and render the host's
+state stream — no cross-machine determinism required; see the Authority Model section). The duel-capability byte rides
+JOIN/WELCOME. This chunk is now scheduled right after Phase 2, ahead of the overworld, to complete the battle vertical
+slice (Phase 2b below).
 
 **Scope**: Two players. The mod's hook machinery (signature resolver, Steam shim, IAT/inline hooks) disappears because
 we own every function. Its net_thread plus CRITICAL_SECTION and command queue become one `Net_SessionTick` on the
@@ -148,6 +151,38 @@ Full 4-player multiplayer where each player:
 
 **Deliverable**: Players can create their own characters in multiplayer, and those characters are visible to other players.
 
+### Phase 2b: Complete the battle slice — boarding → sword duel (moved ahead of the overworld)
+
+**Goal**: A ship battle can end in boarding, and boarding forces a sword duel — the full battle experience — before
+anyone opens the overworld. The original plan parked this in Phase 4; it moved ahead (user, 2026-12-26) so the battle
+vertical slice is complete and testable while all the battle work is still together.
+
+**Tasks**:
+1. **Scope the duel's data dependencies first** — `NetDuelArgs.player[16]` (the character bytes the duel reads) plus
+   crew/level/nation: confirm they are reachable from what the session syncs today (appearance, name, nation ride
+   JOIN/WELCOME). If the duel needs skills/stats, a small character-sync slice comes in front of this chunk.
+2. **Re-enable boarding in PvP battles** — remove the `!g_bPvpBattle` suppression in ShipBattleCore.
+3. **Boarding forces a duel** — per the locked decision, the melee resolves into a sword duel instead of the automatic
+   capture.
+4. **Host-authoritative duel sync** (decided 2026-12-26, replacing the lockstep design):
+   - The host runs the entire duel — both fighters — at the game's fixed 32 Hz tick, decoupled from render FPS; its
+     own fighter from local input, the guest's from received input events. Guests run no simulation: they render the
+     host's state (animations played from `animTime`, as the duel's anim system already works).
+   - Guest → host: input events (tick + move + queued move, ~10 bytes, a few per second). Host → guest: per-tick
+     fighter state (~1.5–3 KB/s; send every 2nd tick redundantly if the 31 ms hiccup of a lost packet matters).
+   - No determinism requirement, no divergence hash for correctness, no restart-on-desync. A lost input is simply
+     missed; a lost state packet is a brief visual stutter. `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survive;
+     `NetPktDuelFr`'s lockstep records become the two packets above.
+   - Optional polish: the guest plays its own move's animation locally on keypress and lets host state correct
+     position/outcome — hides the input hop without any sim prediction.
+   - Host runs both fighters, so host stutter stalls the duel — accepted (the host is already the world authority);
+     the guest's ~35–65 ms input hop fits inside the duel's ~700 ms answer windows.
+5. **Duel result → battle outcome** — capture/sink/flee feed the existing battle-end design (no winner screen; the
+   flagship loss resolves normally on the loser's own machine).
+
+**Deliverable**: Two players can fight a ship battle, board, fight a sword duel under host authority, and see the
+battle resolve to its end.
+
 ### Phase 3: Light Overworld Presence
 
 **Goal**: Players visible in overworld with flagships, shared world state.
@@ -169,7 +204,7 @@ Full 4-player multiplayer where each player:
 
 ### Phase 4: Full Multiplayer (if Phases 1-3 work)
 
-**Goal**: Independent fleets, full state synchronization, boarding and duels.
+**Goal**: Independent fleets, full state synchronization (boarding and duels are Phase 2b's, done ahead of this).
 
 **Tasks**:
 1. **Independent fleets**
@@ -180,16 +215,14 @@ Full 4-player multiplayer where each player:
    - Every state change syncs: player positions, fleets, battles, towns, missions
    - Authority model: who controls world state?
 
-3. **Boarding and duels networking**
-   - Boarding: landing parties, combat
-   - Duels: networked sword fights
-   - This is a massive undertaking
+3. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
+   here except whatever a 4-player duel needs beyond the 2-player one
 
 4. **4-player support**
    - Scale from 2 to 4 players
    - Test with multiple players
 
-**Deliverable**: Full 4-player multiplayer with independent fleets, boarding, and duels.
+**Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
 ## Technical Notes
 
@@ -204,6 +237,9 @@ made no character - takes one over or makes a new one. Still to add, when its ph
 - **Player position in overworld**: *not* in STATUS yet (an earlier revision of this doc claimed it was; it is
   not) — Phase 3's flagship presence needs it
 - **Player stats**: May need new packets or extend STATUS
+- **Duel packets reshaped** (Phase 2b): `NetPktDuelFr`'s lockstep per-frame records become a guest→host input packet
+  (tick + move + queued move) and a host→guest state packet (both fighters' move/anim/animTime/deckPos/flags/crew);
+  `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survive as they are
 
 ### Authority Model
 
@@ -243,6 +279,15 @@ Decisions (2026-12-26, user discussion), so Phase 4 doesn't rediscover them:
 - **Divergence**: with world events broadcast by one source (the host) and applied to every copy, the copies do not
   simulate world events independently, so event ordering and RNG cannot drift. What each client simulates locally is
   only its own ship and its own viewer state.
+- **Duel sync is host-authoritative** (2026-12-26, replacing the lockstep design the wire originally carried): the
+  host runs the duel for both fighters at the fixed 32 Hz tick; the guest sends input events and renders the host's
+  state stream. Lockstep was rejected because it needs bit-exact cross-machine determinism (`/fp:fast`, the x87 and
+  RNG-stream history from the single-player duel lane, any uninitialized state) and a determinism bug recurs at every
+  restart — the divergence hash only detects, never fixes. Rollback was rejected too: it recovers from late inputs,
+  not broken determinism, needs expensive full-duel snapshots, and its latency-hiding buys nothing on a ~1 ms LAN.
+  The host-authoritative duel matches the rest of the design — the host already resolves world-affecting actions and
+  is the roster/save authority — at the cost of the guest's ~35–65 ms input hop (inside the duel's ~700 ms answer
+  windows) and a host-side stutter stalling the duel (accepted; the host is already the authority).
 
 For Phase 4, the authority model becomes complex:
 - Who owns the world state? — the host, per above; open: what happens when the host leaves mid-session.
@@ -272,28 +317,37 @@ yet. All of it becomes live exactly when Phase 4 gives players fleet control and
 ## Next Steps
 
 The phased plan above is the original (pre-implementation) outline; the work was reorganized into battle PvP first,
-then character creation. What is actually left, in order:
+then character creation, and the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
+overworld opens (Phase 2b). What is actually left, in order:
 
-**Phase 2 tail (near term):**
+**Next big chunk — Phase 2b, boarding → sword duel:**
 
-1. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
+1. **Scope the duel's data dependencies** — what `NetDuelArgs.player[16]` and the crew/level/nation data actually
+   need, and whether they are reachable from the current sync; if not, a small character-sync slice goes in front.
+2. **Re-enable PvP boarding** (the `!g_bPvpBattle` suppression in ShipBattleCore), force a duel on boarding, and
+   implement the **host-authoritative duel sync** (Phase 2b task 4 and the Authority Model decision).
+3. Duel result → battle outcome, then verify the full battle experience — ship battle → boarding → duel — on .16.
+
+**Phase 2 tail (small; before or alongside the above):**
+
+4. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
    **Back/Cancel** (host returns to HOSTING promptly via LEAVE). The take-over path is verified.
-2. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
+5. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
    never makes a PvpDevice.ini).
-3. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
+6. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
    sloop under the peer's flag.
 
 **The larger items (later phases):**
 
-4. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
+7. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
    save/load. This was the original Phase 2's first task; deferred as "the big one."
-5. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
+8. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
    rider).
-6. **Phase 3 — light overworld presence**: player-position sync (not in STATUS yet), render the peer's flagship on
+9. **Phase 3 — light overworld presence**: player-position sync (not in STATUS yet), render the peer's flagship on
    your own map, lightly shared world state. The lobby stands in for the overworld until then.
-7. **Top-pirates-list** integration and **rumors** about player movements.
-8. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, **boarding and
-   duels networking** (the stubbed BOARD/DUEL packets above), scaling 2→4.
+10. **Top-pirates-list** integration and **rumors** about player movements.
+11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
+    (boarding and duels are done in Phase 2b).
 
 ## References
 
