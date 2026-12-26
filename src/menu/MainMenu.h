@@ -4,7 +4,8 @@
 // The main menu: what the game runs from the title screen until it ends (PiratesApp::Idle).
 
 // The main menu's options, by the action each runs. The menu shows seven (the first seven choices of
-// s_mainMenuActions); the rest are developer screens no choice reaches.
+// s_mainMenuActions); the rest are developer screens no choice reaches. With PIRATES_PVP the menu shows eight:
+// "Play PvP" joins the list after "Load A Game" (MMA_Pvp, the PvP lobby, menu/PvpMenu.h).
 enum eMainMenuAction {
     MMA_NewCareer = 0,
     MMA_DuelTest = 1,
@@ -21,6 +22,7 @@ enum eMainMenuAction {
     MMA_HallOfChampions = 12,
     MMA_Options = 13,
     MMA_Credits = 14,
+    MMA_Pvp = 15,
 };
 
 // "Pirates!.bik" again, on black, then the sky colour back (the menu's timeout, when one is set).

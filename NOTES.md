@@ -5472,3 +5472,55 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   Net_SessionInit/Shutdown at game init/exit), the battle chunk (the puppet ship's STATE at 20 Hz, FIRE for the
   effects, the host's armed match in STATUS), the boarding verdict, the duel lockstep (the DUEL* packets and
   s_duelOn from the duel setting), and ABORT for when the two ships get too far apart.
+
+## 2026-12-26: the first callers - the session lifecycle and the PvP menu (branch `pvp`)
+
+- The session is no longer dormant. The lifecycle: Net_SessionInit() after LoadConfigFile in WinMain (Winsock up
+  before the first host or join pays for it), Net_SessionShutdown() at the top of ShutdownEngine - which covers
+  both exit paths, the normal one and the early g_bQuitting one - and Net_SessionTick() at the top of
+  RenderFrame. RenderFrame is the one funnel every loop draws through (the menu, the overworld, the pause screens,
+  battle, every message box), so one call drives the session everywhere, and the session's timings - the 500 ms
+  join retries, the 250 ms STATUS, the 6 s peer loss, the 1 s discovery broadcasts - ride the frame clock the way
+  the mod's 5 ms net_thread did.
+- The menu: "Play PvP" in the main menu, after "Load A Game" so the command-line load stays choice 1. Every piece
+  of it gates on PIRATES_PVP like the rest of the subsystem - the text line, the s_mainMenuActions entry, the
+  switch case. src/menu/PvpMenu.cpp/.h is the lobby: a ShowMessageBox over pauseMenuBG, rebuilt from Net_GetView
+  each pass, with one option set per session mode - idle offers host/join/back; hosting shows the port and the
+  LAN addresses with cancel/back; joining shows the address with cancel/back; connected shows the peer's name,
+  flag, address, ping and where they are, with leave/back. The join sub-screen lists what LAN discovery has found
+  as options, then "Enter Address Manually", then back.
+- The discovery list is a snapshot: found[] expires 3.5 s after the last announce, and ShowMessageBox's text is
+  set once per pass, so the list shows what was found when the screen opened - back out and in again to refresh.
+  Joining a stale address just times out after 10 s with "No answer from ...", which is clear enough.
+- The address field follows menu/NewGame.cpp's EnterShipName (the picture behind, the dialog frame, the cursor's
+  blink, the wait-for-a-key loop - GetRawInput does not block): it takes letters, digits, dots and colons, and
+  shrinks to fit as it grows the way EnterPlayerName's name does. NamePicker stays away - its grid has no cells
+  for the dots and colons an address needs - under a TextEntryScope, so the on-screen keyboard runs where there
+  is one (the tablet types addresses through it) and typed keys do not make the pad the device in use. Escape
+  cancels; an empty Enter beeps and stays open, as the signup sheet's does.
+- Network strings go in only as %s arguments, never as a format: a peer's name could hold a '%', and
+  g_textFormatter.SetText and snprintf both take formats. The lobby's text is built with snprintf into a local
+  buffer and handed to SetText as "%s".
+- Identity syncs at the door: Net_CmdSetName from g_playerName (the config's MyName; the session keeps "Captain"
+  when it is empty), Net_CmdSetFlag from g_player.allegiance - the wire's flags are the four seafaring nations,
+  0..4, so Indian, Jesuit, Venice and none sail under the pirate flag - and Net_CmdSetCharacterId from
+  g_player.appearance; NewGame.cpp syncs the character as the signup sheet cycles it, and this catches a loaded
+  career's too. Net_SetWhere(NET_WHERE_PVP_MENU) while the screen is open and NET_WHERE_MENU when it closes;
+  discovery on while open, off when it closes - discOn only drives our own broadcasts, so a host left running
+  still answers joins.
+- The session outlives the screen: back while hosting or connected leaves it running (STATUS keeps flowing, the
+  peer sees us "at the main menu"), and re-entering the lobby finds it; leave ends it. The battle chunk will set
+  NET_WHERE_BATTLE and the STATUS inBattle flag from the battle's own state.
+- Compile status: the Android build passes both ways - with PIRATES_PVP (the lobby and its callers) and without
+  it (PvpMenu.cpp an empty translation unit, the menu's eighth line gone; checked by dropping the define from
+  linux/common.cmake for one build and reverting it). That also settles the foundation entry's flagged-unverified
+  half: the gate holds in both directions now. The Windows branch of the menu code rests on the same reading
+  argument as the foundation's - no MSVC on this machine.
+- Next, the battle chunk, in the foundation entry's order. Two things it needs that the session does not have
+  yet: a host-side arm-match command (nothing sets s_net.armed - STATUS echoes it to the guest, but no code
+  starts a match), and the guest acting on a new armed.id. Then the puppet ship: the peer's STATE at 20 Hz read
+  into the battle's ship record, FIRE for the effects, ABORT when the ships get too far apart or a side leaves.
+- One correction to docs/features/multiplayer.md, flagged rather than edited: its Phase 1 task 3 says player
+  position sync is "already in STATUS packet" - it is not. NetPktStatus carries no position; overworld flagship
+  presence, the top pirates list and the rumors all wait on a position sync the wire format does not have yet,
+  and those are Phase 3's own work. The menu chunk is what Phase 1's battle PvP hangs on, and it is in.

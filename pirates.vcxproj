@@ -288,6 +288,7 @@
     <ClCompile Include="src\menu\OptionsMenu.cpp" />
     <ClCompile Include="src\menu\LoadSaveMenu.cpp" />
     <ClCompile Include="src\menu\MainMenu.cpp" />
+    <ClCompile Include="src\menu\PvpMenu.cpp" />
     <ClCompile Include="src\sailing\SailingLoop.cpp" />
     <ClCompile Include="src\scene\PirateCaptainEncounter.cpp" />
     <ClCompile Include="src\scene\MaroonAndPrison.cpp" />
@@ -530,6 +531,7 @@
     <ClInclude Include="src\menu\NewGame.h" />
     <ClInclude Include="src\menu\OptionsMenu.h" />
     <ClInclude Include="src\menu\PauseMenu.h" />
+    <ClInclude Include="src\menu\PvpMenu.h" />
     <ClInclude Include="src\net\NetProto.h" />
     <ClInclude Include="src\net\NetSession.h" />
     <ClInclude Include="src\net\NetSock.h" />

@@ -40,6 +40,9 @@
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
 #include "platform/SdlHost.h"
 #endif
+#ifdef PIRATES_PVP
+#include "menu/PvpMenu.h"
+#endif
 
 enum {
     MAIN_MENU_CHOICE_COUNT = 16,  // choices past the table are ignored
@@ -56,7 +59,11 @@ enum {
 
 // The action of each choice of the menu box; a load named on the command line is choice 1.
 static signed char s_mainMenuActions[MAIN_MENU_CHOICE_COUNT] = {
-    MMA_NewCareer, MMA_LoadGame, MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
+    MMA_NewCareer, MMA_LoadGame,
+#ifdef PIRATES_PVP
+    MMA_Pvp,
+#endif
+    MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
 };
 static const float s_titleScreenSeconds = 5.0f;
 static const int s_careerScreenId = SCREEN_DRAW_ALL;
@@ -141,8 +148,14 @@ void RunMainMenu()
         int choice;
         if (g_commandLineSaveFile.Length() == 0) {
             LoadMenuFonts();
+#ifdef PIRATES_PVP
+            g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Play PvP\n Change Your System "
+                                    "Options\n Visit The Firaxis Website\n Visit The Hall Of Champions\n View "
+                                    "Credits\n Quit\n");
+#else
             g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Change Your System Options\n Visit The "
                               "Firaxis Website\n Visit The Hall Of Champions\n View Credits\n Quit\n");
+#endif
             int width = (int)MeasureTextScaled(NULL, g_strBuffer);
             g_bNoCopyrightNotice = false;
             choice = ShowMessageBox(g_hudWidth / 2 - width / 2, MENU_Y, "pauseMenuBG.dds", 0, g_msInMenu,
@@ -180,6 +193,12 @@ void RunMainMenu()
                 PopScreenState();
             }
             break;
+#ifdef PIRATES_PVP
+        case MMA_Pvp:
+            // The lobby is a menu, not a mode: the menu music carries on over it.
+            RunPvpMenu();
+            break;
+#endif
         case MMA_DuelTest:
             QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
             DuelTestMenu();

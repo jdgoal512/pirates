@@ -557,6 +557,7 @@ set(GAME_SOURCES
   src/menu/OptionsMenu.cpp
   src/menu/LoadSaveMenu.cpp
   src/menu/MainMenu.cpp
+  src/menu/PvpMenu.cpp
   src/sailing/SailingLoop.cpp
   src/scene/PirateCaptainEncounter.cpp
   src/scene/MaroonAndPrison.cpp

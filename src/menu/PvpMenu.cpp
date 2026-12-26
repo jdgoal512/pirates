@@ -1,0 +1,307 @@
+#include "menu/PvpMenu.h"
+
+#ifdef PIRATES_PVP
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "audio/AudioControl.h"
+#include "audio/AudioScripts.h"
+#include "audio/GameAudio.h"
+#include "core/String.h"
+#include "core/TextFormat.h"
+#include "game/GameGlobals.h"
+#include "game/GameTypes.h"
+#include "input/Input.h"
+#include "menu/PauseMenu.h"
+#include "net/NetSession.h"
+#include "render/FrameRender.h"
+#include "render/HudDraw.h"
+#include "render/HudPanel.h"
+#include "render/InterfaceTexture.h"
+#include "render/Widescreen.h"
+#include "ui/MessageBox.h"
+#ifdef PIRATES_MODERN
+#include "ui/NamePicker.h"
+#endif
+
+enum {
+    PVP_MENU_TEXT_SIZE = 100,  // the main menu's text size (menu/MainMenu.cpp's MENU_TEXT_SIZE)
+    PVP_MENU_Y = 70,           // the box's top, as the main menu's (| 1 draws the dialog frame around it)
+    PVP_ADDR_MAX = 63,         // the address field's longest entry
+    PVP_KEY_POLL_MS = 20,      // the address entry's key poll ...
+    PVP_KEY_WAIT_MS = 250,     // ... and the wait a frame lasts (the cursor's blink)
+    PVP_CURSOR_BLINK_MS = 250,
+};
+
+static const char* const s_pvpCursor = "_";
+static const unsigned int s_pvpWhite = 0xffffffff;
+static const unsigned int s_pvpPromptColour = 0xffffff80;
+
+// What the lobby is showing: the session's own modes, plus the join sub-screen (the LAN's games to pick from, or the
+// address typed by hand).
+enum ePvpScreenState {
+    PVP_STATE_LOBBY = 0,
+    PVP_STATE_JOIN,
+};
+
+// The session's copy of who this player is: the name from the config, the flag from the allegiance (the wire's
+// flags are the four seafaring nations', 0..4; everyone else sails under the pirate flag), and the character the
+// signup sheet chose (menu/NewGame.cpp syncs it as it is cycled; this catches a career's too).
+static void PvpSyncIdentity()
+{
+    Net_CmdSetName(g_playerName.text.m_chars);
+    int allegiance = g_player.allegiance;
+    Net_CmdSetFlag(allegiance >= NAT_Spanish && allegiance <= NAT_Pirate ? allegiance : NAT_Pirate);
+    Net_CmdSetCharacterId((unsigned char)g_player.appearance);
+}
+
+static const char* PvpFlagName(int flag)
+{
+    static const char* s_names[] = {"Spanish", "English", "French", "Dutch", "Pirate"};
+    return s_names[flag < 0 ? 0 : (flag > 4 ? 4 : flag)];
+}
+
+static const char* PvpWhereText(int where)
+{
+    switch (where) {
+    case NET_WHERE_MENU:
+        return "at the main menu";
+    case NET_WHERE_PVP_MENU:
+        return "in the PvP menu";
+    case NET_WHERE_BATTLE:
+        return "in a battle";
+    default:
+        return "somewhere else";
+    }
+}
+
+// The LAN addresses as the box shows them: as many as fit, cut at a comma, " ..." after.
+static void PvpLanLine(const char* lanIps, char* out, int outLen)
+{
+    if (lanIps[0] == '\0') {
+        snprintf(out, outLen, "(none found)");
+        return;
+    }
+    if (strlen(lanIps) <= 56) {
+        snprintf(out, outLen, "%s", lanIps);
+        return;
+    }
+    char cut[64];
+    snprintf(cut, sizeof cut, "%.*s", 56, lanIps);
+    char* comma = strrchr(cut, ',');
+    if (comma != NULL) {
+        *comma = '\0';
+    }
+    snprintf(out, outLen, "%s ...", cut);
+}
+
+// The lobby's text: the session's own words first (the status carries what last happened, the peer's state while
+// connected), then the options. The network's strings go in as %s arguments only -- a peer's name could hold a '%'.
+static void PvpBuildLobbyText(char* text, int textLen, const NetView& v)
+{
+    char lan[80];
+    PvpLanLine(v.lanIps, lan, sizeof lan);
+    if (v.mode == NET_MODE_CONNECTED) {
+        char ping[32];
+        if (v.pingMs >= 0) {
+            snprintf(ping, sizeof ping, "%d ms", v.pingMs);
+        } else {
+            snprintf(ping, sizeof ping, "measuring ...");
+        }
+        snprintf(text, textLen,
+                 "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Back\n",
+                 v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+    } else if (v.mode == NET_MODE_HOSTING) {
+        snprintf(text, textLen, "PvP Battle\n\n%s\nWaiting for a player to join ...\n\nLAN: %s\n\n Cancel Hosting\n Back\n",
+                 v.status, lan);
+    } else if (v.mode == NET_MODE_JOINING) {
+        snprintf(text, textLen, "PvP Battle\n\n%s\n\n Cancel\n Back\n", v.status);
+    } else if (v.status[0] != '\0') {
+        snprintf(text, textLen, "PvP Battle\n\n%s\nYou: %s\n\n Host A Game\n Join A Game\n Back\n", v.status, v.myName);
+    } else {
+        snprintf(text, textLen, "PvP Battle\n\nYou: %s\n\n Host A Game\n Join A Game\n Back\n", v.myName);
+    }
+}
+
+// The join sub-screen: the games the LAN discovery has found as options, then the address by hand, then back.
+static void PvpBuildJoinText(char* text, int textLen, const NetView& v)
+{
+    if (v.nFound == 0) {
+        snprintf(text, textLen,
+                 "Join A Game\n\nNo games found yet ...\nLooking for games on your network.\n\n Enter Address Manually\n Back\n");
+        return;
+    }
+    char games[1024];
+    int n = 0;
+    for (int i = 0; i < v.nFound; i++) {
+        n += snprintf(games + n, sizeof games - (unsigned)n, " %s  (%d player%s)\n", v.found[i].name,
+                      v.found[i].players, v.found[i].players == 1 ? "" : "s");
+        if (n >= (int)sizeof games - 1) {
+            break;
+        }
+    }
+    snprintf(text, textLen, "Join A Game\n\nGames found on your network:\n%s\n Enter Address Manually\n Back\n", games);
+}
+
+// The address field, typed like the signup sheet's name (menu/NewGame.cpp's EnterPlayerName and EnterShipName): the
+// keyboard, or the on-screen one where there is one (ui/NamePicker.h's TextEntryScope). An address is a host or
+// host:port (net/NetSession.h's Net_CmdJoin); it takes letters, digits, dots and colons. The name grid stays away:
+// it has no cells for the dots and colons. Returns 1 with the address in addr, 0 when the player cancels.
+static int PvpEnterAddress(char* addr, int addrLen)
+{
+    FlushInput();
+    String text;
+    bool cursorShown = true;
+    int width = 0;
+    int height = 0;
+    NiTexturePtr background = LoadInterfaceTexture("pauseMenuBG.dds", 0, 0, &width, &height);
+    if (width == DESIGN_WIDTH) {
+        height = DESIGN_HEIGHT;
+    } else if (width == 512) {
+        height = 384;
+    }
+#ifdef PIRATES_MODERN
+    // Typed text: the on-screen keyboard where there is one, and typed keys do not make the pad the device in use.
+    TextEntryScope textEntry(g_hudWidth / 4, g_hudHeight / 2 - 24, g_hudWidth / 2, 48);
+#endif
+#ifdef PIRATES_MODERN
+    int startMs = (int)GetElapsedTimeMs();
+#else
+    int startMs = GetElapsedTimeMs();
+#endif
+    int key = 0;
+    do {
+        // The menu's picture behind, and the entry's frame over it (menu/NewGame.cpp's EnterShipName).
+        DrawHudQuad(background, 0, 0, width, height, 0, 0, g_hudWidth, g_hudHeight, s_pvpWhite, 0);
+#ifdef PIRATES_MODERN
+        // Widescreen: the 4:3 backdrop centred with black bars.
+        PillarboxFrame();
+#endif
+        g_hudTextSize = PVP_MENU_TEXT_SIZE;
+        g_textFormatter.SetText("Join address:  ");
+        int promptWidth = (int)MeasureTextScaled(NULL, g_strBuffer);
+        int cursorWidth = (int)MeasureTextScaled(NULL, s_pvpCursor);
+        int textHeight = (int)GetHudTextHeight(NULL, NULL);
+        int frameWidth = g_hudWidth / 2 + cursorWidth + promptWidth;
+        int frameX = g_hudWidth / 2 - frameWidth / 2 - 12;
+        int top = g_hudHeight / 2 - textHeight / 2 - 12;
+        DrawDialogFrame(frameWidth + 24, textHeight + 24, frameX, top);
+        DrawHudText(NULL, g_strBuffer, frameX + 12, top + 12, PVP_MENU_TEXT_SIZE, s_pvpPromptColour, HUD_ALIGN_LEFT,
+                    -1, 0);
+        // The typed text, shrunk to fit the field as it grows (EnterPlayerName's way).
+        String shown(text.m_chars);
+        if (cursorShown) {
+            shown.Append(s_pvpCursor, 1);
+        }
+        int size = PVP_MENU_TEXT_SIZE;
+        int avail = g_hudWidth / 2;
+        while ((int)MeasureTextScaled(NULL, shown.m_chars) > avail && size > 50) {
+            g_hudTextSize = size * 9 / 10;
+            size = g_hudTextSize;
+        }
+        g_hudTextSize = size;
+        DrawHudText(NULL, shown.m_chars, frameX + 12 + promptWidth, top + 12, size, s_pvpWhite, HUD_ALIGN_LEFT, -1,
+                    0);
+        cursorShown = ((int)(GetElapsedTimeMs() - startMs) / PVP_CURSOR_BLINK_MS & 1) != 0;
+        RenderFrame(false, 0.0f, NULL);
+        int waitStartMs = (int)GetElapsedTimeMs();
+        while (!g_bQuitting) {
+            key = GetInput("Menu");
+            if (key != 0) {
+                break;
+            }
+            if ((int)(GetElapsedTimeMs() - waitStartMs) >= PVP_KEY_WAIT_MS) {
+                break;
+            }
+            Sleep(PVP_KEY_POLL_MS);
+        }
+        if (key > 0 && key < INPUT_KEY_VIRTUAL) {
+            if (key == MI_Escape) {
+                PlayMenuSound(MNS_ButtonClick);
+                return 0;
+            } else if (key == MI_Backspace) {
+                text = text.Left(text.Length() - 1);
+                PlayMenuSound(MNS_ButtonClick);
+                cursorShown = true;
+            } else if (key == MI_Enter) {
+                text.TrimStart();
+                text.TrimEnd();
+                if (text.Length() != 0) {
+                    strcpy(addr, text.m_chars);
+                    QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
+                    return 1;
+                }
+                PlayMenuSound(MNS_Back);
+                key = 0;  // an empty field beeps and stays open, as the signup sheet's does
+            } else if ((key >= -128 && isalnum((unsigned char)key)) || key == '.' || key == ':') {
+                if ((int)text.Length() < PVP_ADDR_MAX) {
+                    text.AppendChar((char)key);
+                    PlayMenuSound(MNS_ButtonClick);
+                    cursorShown = true;
+                }
+            }
+        }
+    } while (key != MI_Enter && !g_bQuitting);
+    return 0;
+}
+
+void RunPvpMenu()
+{
+    Net_SetWhere(NET_WHERE_PVP_MENU);
+    PvpSyncIdentity();
+    // Discovery on: the guest's list fills from the hosts' answers, and a host's own broadcasts do no harm.
+    Net_CmdSetDiscovery(true);
+    LoadMenuFonts();
+    int state = PVP_STATE_LOBBY;
+    char text[2048];
+    for (;;) {
+        NetView v;
+        Net_GetView(&v);
+        if (state == PVP_STATE_JOIN) {
+            PvpBuildJoinText(text, sizeof text, v);
+        } else {
+            PvpBuildLobbyText(text, sizeof text, v);
+        }
+        g_hudTextSize = PVP_MENU_TEXT_SIZE;
+        g_textFormatter.SetText("%s", text);
+        int width = (int)MeasureTextScaled(NULL, g_strBuffer);
+        int choice = ShowMessageBox(g_hudWidth / 2 - width / 2, PVP_MENU_Y | 1, "pauseMenuBG.dds", 0, g_msInMenu,
+                                    NULL, NULL, -1, false, false);
+        if (state == PVP_STATE_JOIN) {
+            if (choice >= 0 && choice < v.nFound) {
+                Net_CmdJoin(v.found[choice].addr);
+            } else if (choice == v.nFound) {
+                char addr[PVP_ADDR_MAX + 1];
+                if (PvpEnterAddress(addr, sizeof addr)) {
+                    Net_CmdJoin(addr);
+                }
+            }
+            state = PVP_STATE_LOBBY;
+            continue;
+        }
+        // The lobby's options: idle offers host and join; hosting, joining and connected offer their one action and
+        // back. Anything else (back, Escape, the timeout) leaves the screen; the session stays as it was.
+        bool back = false;
+        if (choice == 0) {
+            if (v.mode == NET_MODE_IDLE) {
+                Net_CmdHost(NET_DEFAULT_PORT);
+            } else {
+                Net_CmdLeave();
+            }
+        } else if (choice == 1 && v.mode == NET_MODE_IDLE) {
+            state = PVP_STATE_JOIN;
+        } else {
+            back = true;
+        }
+        if (back || g_bQuitting) {
+            break;
+        }
+    }
+    FreeMenuFonts();
+    Net_CmdSetDiscovery(false);
+    Net_SetWhere(NET_WHERE_MENU);
+}
+
+#endif
