@@ -5372,18 +5372,18 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
 - The oars, the deferred half of her design: the note above (the Galleass) left the crew-requirement special case
   to the user and read the PoS no-go zone as "oars move her only where the wind fails her". This is that other
   half - a light-air speed added on top of the sails', fading as the wind freshens, so the oars move her exactly
-  where the wind fails her and nowhere the sails do not. Model: additive, `50 * max(0, 16 - wind) / 16`, faded by
+  where the wind fails her and nowhere the sails do not. Model: additive, `150 * max(0, 16 - wind) / 16`, faded by
   the hull's integrity `* max(0, 100 - hullDamage) / 100`, at both wind-blend sites - the map's MoveShip.cpp:824
   and the battle's BattleCannon.cpp:232 - each placed after the sails'-damage reduction (torn sails do not stop the
   oars) and before the wreck checks (a wrecked hull still stops them).
-  The two tuning numbers live in DcShips.cpp (s_galleassRowSpeed 50, s_galleassRowWindMax 16) behind
+  The two tuning numbers live in DcShips.cpp (s_galleassRowSpeed 150, s_galleassRowWindMax 16) behind
   DcGalleassRowSpeed, one source for both sites. The map recomputes the wind at its site (CalculateWindSpeed; the
   position is unchanged until the move below) and keys on the flagship's type - the fleet sails on the flagship's
   type, as the handling special-case does; the battle keys on the ship and reads g_windSpeed.
 - Numbers: a fresh-wind downwind run goes 700 -> ~750, still under the carrack's 800; the calmest battle wind (4)
-  gives +37; at wind >= 16 the oars give nothing. The taper is what keeps them honest upwind: they never carry her
+  gives +112; at wind >= 16 the oars give nothing. The taper is what keeps them honest upwind: they never carry her
   into the PoS -1 no-go zone in a fresh breeze, where she is stopped instead, and directly upwind in battle she
-  stays stuck at any wind (the -100 outweighs the +50 they could add at a calm). The hull's damage fades the bonus
+  stays stuck at any wind (the -100 outweighs the +150 they could add at a calm). The hull's damage fades the bonus
   linearly to nothing at the wreck point (hull damage 100, where she is stopped anyway) - a wounded hull rows weaker;
   sail damage leaves it untouched, the oars not caring for torn canvas.
 - The crew bar un-defers the special case: the oars are hers only at twice her undamaged minimum crew -
