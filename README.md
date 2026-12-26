@@ -8,7 +8,10 @@
 >   content (land-battle artillery, the Boarding Platform, waterfalls, world events). All mod code is under
 >   `#ifdef PIRATES_DC` (new code in `src/dc/`), each feature switchable in Config.ini `[DirectorsCut]`. It needs
 >   the mod's asset files (Pak9.FPK, town music, governor voice) in `Assets\`; the
->   [releases](https://github.com/Tamamo-no-Bae/pirates/releases) carry a ready build with them.
+>   [releases](https://github.com/Tamamo-no-Bae/pirates/releases) carry a ready build with them. The pedia's
+>   updated entries are ours, not the mod's: `tools/assets/opedidc_enu.master.txt` is the master, and
+>   `python tools/assets/mkopedidc.py` builds the game's copy — put the result in the game's `custom\` folder
+>   (it overrides the packs' pedia through the asset index; `src/pedia/PediaIndex.cpp`).
 > - **Android** — a fourth platform (after Windows x64, Linux and macOS): the same source on a Direct3D 9 →
 >   OpenGL ES 3 backend (`android/d3d9gles`), built with the NDK. Design, milestones and build recipe:
 >   [`android/README.md`](android/README.md) and `docs/features/android_port.md`.
