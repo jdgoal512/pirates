@@ -5694,3 +5694,48 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   the created identity's persistence, and the remote character actually drawn - the duel's opponent and the
   overworld's flagship rider, which land with the boarding duel and Phase 3. The wire already carries everything
   this chunk sends.
+
+## 2026-12-26: Phase 2's second chunk - the host's character roster (branch `pvp`)
+
+- The host is the save authority for the characters on it (docs/features/multiplayer.md): a roster in
+  PvpRoster.ini beside the saves - never a career save, so joining never touches the client's own single-player
+  data - holds the saved characters, keyed by the device token in PvpDevice.ini. The token is 16 hex digits, made
+  on first run from a local xorshift seeded by the clock and the tick count - deliberately not rand(): the token
+  is made lazily, possibly mid-game, and the game's RNG must not move under it. It is a LAN bearer token, not a
+  credential (the user's own caveat when this was designed): anyone holding the file plays the character.
+- The wire (NET_PROTO_VERSION 2, a mismatch refused with REJ_VERSION): JOIN carries the token, the flag and
+  `created`; WELCOME carries the assigned identity back. A token that matches a slot loads it as itself - the
+  host's save is the authority - unless the joiner made its character this session (`created`), when the joiner's
+  identity takes the slot; a token with no slot is made from what the joiner brought. The guest applies the
+  assignment over what it sent, and the lobby syncs its copy of the identity from the view; the host's view of the
+  peer is the assigned identity too, since STATUS carries no character id and JOIN is the only place it could be
+  set. The roster's list and empty-slot selection is the follow-up chunk - a first-time joiner auto-creates its
+  slot from JOIN until then.
+- The unity build bit twice here, both found by the .16 build and both fixed. NetRoster.cpp's ini chain pulls
+  game/GameTypes.h and its <windows.h> in, and the unity build merges it into the net translation unit ahead of
+  NetSession.cpp - so winsock's BSD-compat macros (WinSock2.h's `s_net = S_un.S_un_b.s_b1`, plus s_host/s_impno/
+  s_lh) reached the session's `s_net` variable before it compiled and clobbered it. The earlier TU only worked
+  because NetSession.cpp compiled before anything pulled winsock in; winsock2.h itself defines the macros, so
+  include order was never the fix - NetSession.cpp now undefs them, and NetRoster.cpp takes winsock2.h before any
+  windows.h so the old winsock.h does not collide with NetSock.cpp's winsock2.h further down the TU. And
+  IniFile::PutInt/SetInt take `const int*`, not values.
+- The Windows test (run7, two phases on .16, My Games\{host,guest} fresh): phase 1 - the guest created Bart
+  Roberts/Pirate (`Incognitoxx`), joined; the host's DIAG read `roster slot=0 ... created=1`, PvpRoster.ini was
+  written (Count=1, Token0=b568d7ad3b0f8535, Name0=Incognitoxx, Character0=2, Flag0=4) and the guest's
+  PvpDevice.ini carried the same token; the host's box read `Player: Incognitoxx / Character: Bart Roberts /
+  Flag: Pirate`. Phase 2 - both restarted; the host hosted directly (no creation) and the guest joined directly
+  (no creation); the host's DIAG read `got JOIN name=Incognito` then `roster slot=0 name=Incognitoxx char=2
+  flag=4 created=0` - the saved slot kept - and the guest's read `welcome assigned` and `PvpMenu identity
+  assigned name=Incognitoxx char=2 flag=4`; the host's box again showed the saved character. A returning player
+  is loaded as themselves, which is what the previous entry's "the created identity's persistence" owed.
+- A harness quirk the first phase-2 attempt exposed: the lobby has no initial highlight, so the first `down` is
+  option 0 (Host A Game) - one down tried to host on the port the host already held and never reached Join; Join
+  takes two downs (that attempt sat in the lobby the whole run). Same family as the previous entry's highlight
+  notes.
+- The clean copy (no DIAG) builds on .16 with zero errors; the .16 DIAG edits were restored after. The Windows
+  DIAG logging stays local-only and uncommitted on both machines (the same nine files as the previous entry).
+- What Phase 2 still owes: the roster's list/selection screen (the follow-up chunk), the per-player refactor of
+  g_player (the big one), the host's own created identity persisting (the roster keys joiners; the host's
+  character is still process-scoped - it never sends a JOIN, so it never makes a PvpDevice.ini), and the remote
+  character actually drawn - the duel's opponent and the overworld's flagship rider. The deferred pre-battle
+  handshake (the peer's real ship type and nation) is still deferred.
