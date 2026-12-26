@@ -5440,3 +5440,19 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   custom\. The stat block (Speed: Medium, Turning Radius: Wide) is unchanged and still reads true: Medium's
   peers (the brig line) are 600 broad, exactly her top now; Wide's warship peers run handling 7-8, her 9 the
   heaviest of any warship, and the Large Fluyt (9) is the Wide precedent.
+
+## 2026-12-26: the Galleass's row turned lateen - the only rig-accurate ship on the table (DC)
+
+- With the table's other rows left as they are, the Galleass's row took the lateen shape the user asked to try:
+  { -1,-1, 2,4,5,6,6,5,5,5 } (GameGlobals.cpp). She points higher than the eased square-shaped row - the 34 and
+  56 degree columns go 1,3 -> 2,4, the lateen point - and runs the weaker for it, the 146-191 band going 6 -> 5.
+  Her peak stays 6 on the beam, the same place the barque's peaks, and she draws the barque's hull, so her curve
+  is the barque's shape scaled for a size-8 battery: a Mediterranean lateen rig's trade, strong through the beat
+  and beam, weakest on the run. What she gives up downwind: in fresh breeze on the run she is ~550 with the
+  small oar bonus, the slowest heavy warship there - defensible as the lateen weakness and the battery's role,
+  and the user chose it with that cost in front of him. Upwind she gains only in the 34-79 band in moderate
+  wind; directly upwind the no-go zone stops her regardless, and in light air the oars already dominate, so her
+  "rows where the wind fails her" identity is untouched. She is the only rig-accurate hull on the table - the
+  other rows model role and hull family, not rig (the square frigate beats the lateen barque downwind, 7 against
+  5) - a lone exception, tried at the user's request. Her pedia needed no change: "directly upwind she is
+  stopped" and "downwind she is no faster than the great galleons" both still read true at 5 against their 6.
