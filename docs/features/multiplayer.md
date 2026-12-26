@@ -158,9 +158,14 @@ anyone opens the overworld. The original plan parked this in Phase 4; it moved a
 vertical slice is complete and testable while all the battle work is still together.
 
 **Tasks**:
-1. **Scope the duel's data dependencies first** — `NetDuelArgs.player[16]` (the character bytes the duel reads) plus
-   crew/level/nation: confirm they are reachable from what the session syncs today (appearance, name, nation ride
-   JOIN/WELCOME). If the duel needs skills/stats, a small character-sync slice comes in front of this chunk.
+1. **Scope the duel's data dependencies** — done (2026-12-26). The duel reads combat character data the session
+   neither syncs nor saves: `g_player.specialItems` (pistols, armour, fencing shirt, swords), the fencing skill
+   (`g_playerSkill == PS_Fencing`), rank (`promotions`, tavern stage only) and the duel level — beyond the
+   appearance/name/nation that ride JOIN/WELCOME. `NetDuelArgs.player[16]` is an unfilled placeholder from the
+   foundation port. Decision: **Option A, a narrow live slice** — the guest sends its live `g_player` combat data
+   (~6–8 bytes) at duel time, the host reads its own; crew comes from battle state, nation from the handshake. No
+   roster/save changes now; persisting the slice with the character folds into the deferred per-player `g_player`
+   refactor. (Option B — persist the slice now — was rejected as out of scope for 2b.)
 2. **Re-enable boarding in PvP battles** — remove the `!g_bPvpBattle` suppression in ShipBattleCore.
 3. **Boarding forces a duel** — per the locked decision, the melee resolves into a sword duel instead of the automatic
    capture.
@@ -179,6 +184,15 @@ vertical slice is complete and testable while all the battle work is still toget
      the guest's ~35–65 ms input hop fits inside the duel's ~700 ms answer windows.
 5. **Duel result → battle outcome** — capture/sink/flee feed the existing battle-end design (no winner screen; the
    flagship loss resolves normally on the loser's own machine).
+6. **Faithful skins** — render both fighters as their chosen characters. Fighter 0 already fights as its character
+   when `g_player.appearance` is set (`PlayerAppearanceDuelManifest`, Director's Cut); two wirings close the gap:
+   set `g_player.appearance` from the assigned identity before the duel (today the assigned identity lands in the
+   lobby's `s_pvpIdentity`, not `g_player`), and drive fighter 1's model from the peer's `characterId` instead of
+   `GetDuelOpponentModel`'s nation/crew/level pick (falling back to it where a character has no manifest for the
+   stage). Both characterIds already sit in each machine's net view, so no new packets are needed for the skins.
+
+**Implementation order**: (1) the combat-slice + appearance handshake, (2) re-enable boarding and transition to a
+duel, (3) host-authoritative duel sync, (4) skins — each committed and verified on .16 before the next.
 
 **Deliverable**: Two players can fight a ship battle, board, fight a sword duel under host authority, and see the
 battle resolve to its end.
