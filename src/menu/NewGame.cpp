@@ -23,6 +23,9 @@
 #include "render/Widescreen.h"
 #include "ui/FFont.h"
 #include "ui/FxWidgets.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "platform/Gamepad.h"
 #include "ui/NamePicker.h"
@@ -377,6 +380,9 @@ static void CyclePlayerAppearance(int delta) {
     }
     if (next != (int)g_player.appearance) {
         g_player.appearance = (char)next;
+#ifdef PIRATES_PVP
+        Net_CmdSetCharacterId((unsigned char)next);
+#endif
         QueuePlayOrResume2D(&g_menuHighlightSound, S2D_Generic_IFMouseOver, -1, -1, -1, -1.0f, -1);
         LoadSignupPreview();  // the portrait shows the character just cycled to
     }
