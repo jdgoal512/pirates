@@ -56,8 +56,20 @@ struct NetSessionState {
     unsigned int seq;
     int myWhere;
     int mirror;
+    unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
     int myFlag, peerFlag;
     NetMatchInfo armed; // the host's started match, as the guest sees it
+    unsigned int matchCounter; // the ids the host gives armed matches; the wire's 0 means none
+    // The battle chunk's receive side: the peer's latest STATE (the puppet's target), a ring of the peer's FIRE
+    // packets (the incoming broadsides, oldest first), and the match the peer called off. The battle loop polls
+    // all three every frame; the ring's overflow drops the oldest.
+    NetShipState peerState;
+    unsigned int peerStateAt;    // when the latest STATE arrived (0 = none yet)
+    unsigned int lastStateSent;  // our last STATE, for the 20 Hz throttle (0 = none yet)
+    NetFireRx peerFire[NET_FIRE_RX];
+    int peerFireHead;  // the ring's next write slot
+    int peerFireCount; // unread entries, up to NET_FIRE_RX
+    unsigned int peerAbortMatch; // the match the peer called off (0 = none); Net_GetPeerAbort clears it
     char lanIps[160];
     unsigned int lanAddrs[8]; // this machine's LAN addresses, in network order
     int nLan;
@@ -122,9 +134,14 @@ static void net_reset_peer()
     s_net.peerBattleMatch = 0;
     s_net.pingMs = -1;
     s_net.peerSentMs = 0;
-    if (!s_net.isHost) {
-        memset(&s_net.armed, 0, sizeof s_net.armed);
-    }
+    // The peer is gone or being replaced: any armed match is stale for both sides' purposes, and the battle's
+    // receive side (the puppet's last state, the incoming broadsides, the call-off) goes with it. The battle
+    // chunk owns inBattleMatch: it notices the peer gone through Net_GetView and ends the battle itself.
+    memset(&s_net.armed, 0, sizeof s_net.armed);
+    s_net.peerStateAt = 0;
+    s_net.peerFireHead = 0;
+    s_net.peerFireCount = 0;
+    s_net.peerAbortMatch = 0;
 }
 
 static void net_close_socket()
@@ -146,10 +163,10 @@ static void net_send_status()
     net_fill_hdr(&p.h, PKT_STATUS);
     snprintf(p.name, sizeof p.name, "%s", s_net.myName);
     p.where = (unsigned char)s_net.myWhere;
-    p.inBattle = 0; // the battle chunk sets this from the game state
+    p.inBattle = (unsigned char)(s_net.inBattleMatch != 0);
     p.isHost = (unsigned char)s_net.isHost;
     p.flag = (unsigned char)s_net.myFlag;
-    p.battleMatch = 0; // ... and the id of the battle in progress
+    p.battleMatch = s_net.inBattleMatch;
     p.echoMs = s_net.peerSentMs;
     p.echoHold = s_net.peerSentMs ? Net_NowMs() - s_net.peerSentAt : 0;
     if (s_net.isHost) {
@@ -296,9 +313,42 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             }
         }
         break;
+    case PKT_STATE:
+        // The peer's ship state for our puppet, 20 Hz. Only the match we are in: another match's states are the
+        // peer's from before, or a different battle.
+        if (len >= (int)sizeof(NetPktState) && s_net.inBattleMatch != 0) {
+            const NetPktState* p = (const NetPktState*)buf;
+            if (p->match == s_net.inBattleMatch) {
+                s_net.peerState = p->s;
+                s_net.peerStateAt = Net_NowMs();
+            }
+        }
+        break;
+    case PKT_FIRE:
+        // A broadside the peer started: into the ring, oldest kept. The battle reads them out and resolves the
+        // hits against its own ship -- damage is owner-authoritative.
+        if (len >= (int)sizeof(NetPktFire) && s_net.inBattleMatch != 0) {
+            const NetPktFire* p = (const NetPktFire*)buf;
+            if (p->match == s_net.inBattleMatch) {
+                NetFireRx* rx = &s_net.peerFire[s_net.peerFireHead];
+                rx->match = p->match;
+                rx->fireSeq = p->fire_seq;
+                rx->ship = p->s;
+                s_net.peerFireHead = (s_net.peerFireHead + 1) % NET_FIRE_RX;
+                if (s_net.peerFireCount < NET_FIRE_RX)
+                    s_net.peerFireCount++;
+            }
+        }
+        break;
+    case PKT_ABORT:
+        if (len >= (int)sizeof(NetPktAbort) && s_net.inBattleMatch != 0) {
+            const NetPktAbort* p = (const NetPktAbort*)buf;
+            if (p->match == s_net.inBattleMatch)
+                s_net.peerAbortMatch = p->match;
+        }
+        break;
     default:
-        // PKT_STATE / PKT_FIRE / PKT_BOARD / PKT_DUEL* / PKT_ABORT: the wire format is in NetProto.h; the battle
-        // and duel chunks handle them.
+        // PKT_BOARD / PKT_DUEL*: the wire format is in NetProto.h; the boarding and duel chunks handle them.
         break;
     }
 }
@@ -563,6 +613,139 @@ void Net_CmdSetCharacterId(unsigned char characterId)
 {
     net_ensure_init();
     s_net.myCharacterId = characterId;
+}
+
+// The state send's throttle, ms: the mod's battle STATE went at 20 Hz, and so does ours.
+enum {
+    NET_STATE_INTERVAL_MS = 50,
+};
+
+void Net_CmdArmMatch(int seed, int difficulty)
+{
+    net_ensure_init();
+    if (s_net.mode != NET_MODE_HOSTING || !s_net.peerPresent)
+        return;
+    do {
+        s_net.matchCounter++;
+    } while (s_net.matchCounter == 0); // the wire's 0 means no match
+    s_net.armed.id = s_net.matchCounter;
+    s_net.armed.seed = (unsigned int)seed;
+    s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 2 ? 2 : difficulty);
+    s_net.armed.mirror = s_net.mirror;
+    // Out now, not on the 250 ms tick: the guest is waiting to start its side of the match.
+    net_send_status();
+    s_net.lastStatusSent = Net_NowMs();
+}
+
+void Net_CmdDisarmMatch()
+{
+    net_ensure_init();
+    if (s_net.mode != NET_MODE_HOSTING)
+        return;
+    s_net.armed.id = 0;
+    net_send_status();
+    s_net.lastStatusSent = Net_NowMs();
+}
+
+unsigned int Net_GetArmedId()
+{
+    net_ensure_init();
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
+        return 0;
+    return s_net.armed.id;
+}
+
+void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror)
+{
+    net_ensure_init();
+    *seed = (int)s_net.armed.seed;
+    *difficulty = s_net.armed.difficulty;
+    *mirror = s_net.armed.mirror;
+}
+
+void Net_CmdSetInBattle(unsigned int matchId)
+{
+    net_ensure_init();
+    s_net.inBattleMatch = matchId;
+}
+
+void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB)
+{
+    net_ensure_init();
+    if (!s || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
+        return;
+    unsigned int t = Net_NowMs();
+    if (s_net.lastStateSent != 0 && t - s_net.lastStateSent < NET_STATE_INTERVAL_MS)
+        return;
+    s_net.lastStateSent = t;
+    NetPktState p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_STATE);
+    p.match = s_net.inBattleMatch;
+    p.s = *s;
+    p.wind_speed = windSpeed;
+    p.wind_a = windA;
+    p.wind_b = windB;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+void Net_SendFire(unsigned int fireSeq, const NetShipState* s)
+{
+    net_ensure_init();
+    if (!s || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
+        return;
+    NetPktFire p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_FIRE);
+    p.match = s_net.inBattleMatch;
+    p.fire_seq = fireSeq;
+    p.s = *s;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+void Net_SendAbort()
+{
+    net_ensure_init();
+    if (s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
+        return;
+    NetPktAbort p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_ABORT);
+    p.match = s_net.inBattleMatch;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+int Net_GetPeerState(NetShipState* out)
+{
+    net_ensure_init();
+    if (s_net.peerStateAt == 0) {
+        memset(out, 0, sizeof *out);
+        return -1;
+    }
+    *out = s_net.peerState;
+    return (int)(Net_NowMs() - s_net.peerStateAt);
+}
+
+int Net_ReadPeerFires(NetFireRx* out, int max)
+{
+    net_ensure_init();
+    if (max <= 0)
+        return 0;
+    int n = s_net.peerFireCount < max ? s_net.peerFireCount : max;
+    // Oldest first: with the ring full the next write slot holds the oldest entry, and the formula lands on it.
+    for (int i = 0; i < n; i++) {
+        out[i] = s_net.peerFire[(s_net.peerFireHead - s_net.peerFireCount + i + NET_FIRE_RX) % NET_FIRE_RX];
+    }
+    s_net.peerFireCount -= n;
+    return n;
+}
+
+unsigned int Net_GetPeerAbort()
+{
+    net_ensure_init();
+    unsigned int match = s_net.peerAbortMatch;
+    s_net.peerAbortMatch = 0; // one-shot: the battle polls every frame and acts once
+    return match;
 }
 
 void Net_GetView(NetView* v)

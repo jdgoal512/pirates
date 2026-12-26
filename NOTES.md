@@ -5524,3 +5524,35 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   position sync is "already in STATUS packet" - it is not. NetPktStatus carries no position; overworld flagship
   presence, the top pirates list and the rumors all wait on a position sync the wire format does not have yet,
   and those are Phase 3's own work. The menu chunk is what Phase 1's battle PvP hangs on, and it is in.
+
+## 2026-12-26: the session's battle plumbing - armed matches and STATE/FIRE/ABORT (branch `pvp`)
+
+- The session now carries the battle chunk's packets, so the chunk itself is pure battle logic. The host arms a
+  match - Net_CmdArmMatch(seed, difficulty): an id from the session's counter (0 skipped, the wire's 0 means none),
+  the seed and difficulty clamped 0..2, and the host's mirror flag - and STATUS goes out at once rather than on the
+  250 ms tick, the guest waiting to start. The guest polls Net_GetArmedId and acts on a new id; the peer going
+  clears the armed match (net_reset_peer), as it clears the battle's receive side with it.
+- The damage model, settled here because the mod never mapped it (its hit resolution is one of the two things its
+  notes say were never resolved, docs/prior/pvp_notes.md:35): **owner-authoritative**. Each side owns its own
+  flagship: it sends that ship's state at 20 Hz (Net_SendState, throttled inside the session), hull, sail, crew,
+  guns, loaded and shot included, and the peer's puppet snaps its damage fields to whatever arrives. The shooter's
+  cannonball simulation against the puppet is effects only - muzzle flashes, impacts on the puppet - and never
+  writes the puppet's damage. The victim's side resolves the incoming fire: FIRE packets (Net_SendFire, one per
+  broadside, carrying the firing ship's state at the shot; Net_ReadPeerFires copies the unread ones out oldest
+  first from a 16-deep ring) tell the victim's battle that a broadside was started and from where, and the victim's
+  own cannonball physics resolves the hits against its own ship. So a ship's hull is decided on exactly one machine
+  - the one that owns it - and the two sides can never disagree about it; the mod's per-PC broadside spread
+  divergence (docs/prior/pvp_notes.md:42) stops mattering, because each side only ever simulates the broadsides
+  fired *at* it, with its own spread, and the shooter sees the result in the owner's next STATE.
+- What that costs, said plainly: the shooter does not see its own hits land until the victim's STATE arrives
+  (~50 ms plus the ping), and a shot the shooter's simulation shows as a miss can land anyway (the victim's spread
+  differs) - the standard state-sync trade, and the one the mod's design implies anyway once its puppet pose comes
+  from the network. STATE carries the wind too: the two battles' wind random walks diverge, and the puppet's drift
+  between states is read against the sender's wind.
+- ABORT is one packet either way (Net_SendAbort; Net_GetPeerAbort is one-shot, reading clears) for the calls the
+  mod's hook_AIDecide made - the ships too far apart, the peer leaving mid-battle. The battle chunk ends the battle
+  on it with the mod's message; the session never ends a battle by itself, it only reports. inBattleMatch gates the
+  three packets both ways - a packet for another match is dropped - and STATUS carries it as the inBattle flag and
+  the battleMatch id, so the lobby and the peer's screen can see a battle under way.
+- Both gate configurations compile (with and without PIRATES_PVP); the chunk that drives this API - the seeded
+  battle setup, the puppet, the FIRE effects, the call-offs - is the next commit.

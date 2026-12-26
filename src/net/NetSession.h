@@ -7,14 +7,25 @@
 // CRITICAL_SECTION, with the menu's commands queued between the threads; we own the game loop, so there is one
 // thread, no lock, and the Net_Cmd* calls act at once.
 //
-// Not ported: the STUN public-IP probe (LAN-first), pvp.ini persistence, the window-title updates, and the battle
-// and duel packets' handling -- the wire format for those is in NetProto.h, and the chunks that use them come
-// later. What this does: hosting, joining, the JOIN/WELCOME/REJECT handshake, STATUS with the ping echo, LEAVE,
-// and LAN discovery.
+// Not ported: the STUN public-IP probe (LAN-first), pvp.ini persistence, the window-title updates, and the
+// boarding and duel packets' handling -- the wire format for those is in NetProto.h, and the chunks that use them
+// come later. What this does: hosting, joining, the JOIN/WELCOME/REJECT handshake, STATUS with the ping echo,
+// LEAVE, LAN discovery, and the battle chunk's plumbing below -- the armed match and the STATE/FIRE/ABORT packets.
 
 #include "net/NetProto.h"
 
-#define NET_MAX_FOUND 8 // how many games the discovery list holds
+#define NET_MAX_FOUND 8  // how many games the discovery list holds
+#define NET_FIRE_RX 16   // how many of the peer's FIRE packets the session holds unread
+
+// One of the peer's FIRE packets, as Net_ReadPeerFires copies it out: a broadside was started, from this ship in
+// this state. The battle spawns the incoming fire from it and resolves the hits against its own ship -- damage is
+// owner-authoritative: each ship's hull and crew are decided on the PC that owns it, and the peer's STATE carries
+// the result back. The shooter's own cannonball simulation is effects only; it never writes the puppet's damage.
+struct NetFireRx {
+    unsigned int match;
+    unsigned int fireSeq;
+    NetShipState ship; // the firing ship's state at the shot
+};
 
 enum eNetMode {
     NET_MODE_IDLE = 0,
@@ -76,6 +87,48 @@ void Net_CmdSetDiscovery(bool on);
 void Net_CmdSetCharacterId(unsigned char characterId);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
+
+// --- The battle chunk's plumbing (Phase 1: battle PvP). Two battles, one match: the host arms a match with a seed
+// and a difficulty, and both sides run the identical battle setup from it (the mod verified the same srand(seed) and
+// difficulty give the same setup on two PCs). The armed match rides in STATUS; the guest acts on a new id. ---
+
+// Arms a match (host only, peer connected): the id comes from the session's counter, the seed and difficulty go as
+// given, and the mirror flag is the host's current setting. STATUS goes out at once, not on the 250 ms tick -- the
+// guest is waiting to start.
+void Net_CmdArmMatch(int seed, int difficulty);
+// Clears the armed match (host only). The guest's copy clears itself when the peer goes.
+void Net_CmdDisarmMatch();
+// The armed match's id as the guest sees it, 0 for none (also 0 on the host and when not connected). The battle
+// chunk polls this and acts on a new id.
+unsigned int Net_GetArmedId();
+// The armed match's fields, as the guest's battle setup reads them (call after a new Net_GetArmedId).
+void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror);
+
+// This side is in a battle with the given match id; 0 for none. STATUS carries it (the inBattle flag and the
+// battleMatch id), and it gates the STATE/FIRE/ABORT packets both ways: packets for another match are dropped.
+// The battle chunk calls Net_SetWhere(NET_WHERE_BATTLE) alongside, and back to where it was at the end.
+void Net_CmdSetInBattle(unsigned int matchId);
+
+// Sends this ship's state for the peer's puppet, throttled to 20 Hz inside the session (the battle loop may call
+// it every frame). Connected and in a battle only; the wind goes with it -- the two battles' wind random walks
+// diverge, and the puppet's drift is read against the sender's wind.
+void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB);
+// Sends "a broadside was started": the fire sequence (the sender's own counter, for the receiver to order by) and
+// the firing ship's state at the shot. No throttle -- a broadside is one packet.
+void Net_SendFire(unsigned int fireSeq, const NetShipState* s);
+// Calls the battle off (the ships too far apart, the peer leaving mid-battle). One packet; the receiver ends its
+// battle with the same message.
+void Net_SendAbort();
+
+// The peer's latest ship state, for the puppet: fills out and returns its age in ms, or -1 if none has arrived.
+// A puppet older than a second or two is stale -- the battle calls it off or snaps to the next state.
+int Net_GetPeerState(NetShipState* out);
+// Copies out the peer's FIRE packets not yet read, oldest first (at most max; the rest wait for the next call),
+// and consumes them. Returns how many were copied. The ring holds NET_FIRE_RX; a burst larger than that drops the
+// oldest (the battle polls every frame, so this takes a stalled frame, not a lost broadside).
+int Net_ReadPeerFires(NetFireRx* out, int max);
+// The match id the peer called off, 0 for none. One-shot: reading it clears it, so the battle's poll acts once.
+unsigned int Net_GetPeerAbort();
 
 // Copies the session out for the menu.
 void Net_GetView(NetView* v);
