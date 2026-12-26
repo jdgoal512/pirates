@@ -5421,3 +5421,22 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   size (her size-8 presence), the deck-crew cap, the prize-screen pose and the shipwright's button - all read
   DcSharedShipKind, and every gameplay table (PoS, speed row, collision, tier, oars, crew bar) keys on her kind or
   type, untouched. Her pedia picture is unchanged for now.
+
+## 2026-12-26: the Galleass's downwind band eased - the heavy warships' top, no frigate pace (DC)
+
+- The Galleass's 146-191 degree band (PoS columns 7-9) came in at a frigate's 7, the one sail stat she shared
+  with the Sol's row. The user, playing her, asked whether she should sit more with the brig line downwind and
+  have a profile of her own. Yes: columns 7-9 eased 7 -> 6 (GameGlobals.cpp), so her top is now the heavy
+  warships' 6 everywhere and her only sail edge over the War Galleon's row is the 56-degree column (3 against
+  its 2). What the ease removes is the overshoot: at a calm downwind she was 700 sail + 150 oars = 850, the
+  fastest hull on the map (the Carrack's 800 top); she is now 750, and a fresh-wind downwind run goes ~650
+  rather than ~750. The oars' side is untouched (s_galleassRowSpeed 150, DcGalleassRowSpeed): the battle's
+  calmest wind (4) still adds +112 to whatever the sails give, so her speed in light air is the oars', and
+  under sail she is what she reads as - the widest-turning, slowest-accelerating hull of the warships, a gun
+  platform (36) and a crew (280) that rows where the wind fails her. The history in her own pedia ("too slow
+  to keep the line of battle") finally matches how she sails.
+- Her pedia entry follows: the "runs with the frigate's own pace" clause is gone ("downwind she is no faster
+  than the great galleons"), regenerated through tools/assets/mkopedidc.py and pushed to the test install's
+  custom\. The stat block (Speed: Medium, Turning Radius: Wide) is unchanged and still reads true: Medium's
+  peers (the brig line) are 600 broad, exactly her top now; Wide's warship peers run handling 7-8, her 9 the
+  heaviest of any warship, and the Large Fluyt (9) is the Wide precedent.

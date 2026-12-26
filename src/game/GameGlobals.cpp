@@ -560,9 +560,9 @@ signed char g_pointsOfSail[9][16] = {
 #ifdef PIRATES_DC
     // Director's Cut: the Carrack (2004: the 10th row of the moved table): top 8, forward from 45 degrees off the wind.
     {   -1, -1,  2,  4,  6,  7,  8,  8,  8,  8,    8,  7,  6,  4,  2, -1 },  // carrack
-    // The Galleass: a carrack-like no-go zone upwind, a frigate's top speed in a narrow band (146-191 degrees off
-    // the wind) and nothing of the Sol's wide one - oars move her only where the wind fails her.
-    {   -1, -1,  1,  3,  4,  5,  6,  7,  7,  7,    6,  5,  4,  3,  1, -1 },  // galleass
+    // The Galleass: a carrack-like no-go zone upwind and the heavy warships' top speed - no band of her own;
+    // the oars are her speed where the wind fails her (DcGalleassRowSpeed), not a frigate's pace under sail.
+    {   -1, -1,  1,  3,  4,  5,  6,  6,  6,  6,    6,  5,  4,  3,  1, -1 },  // galleass
 #endif
 };
 int g_unusedSavedValue;
