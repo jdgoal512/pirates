@@ -9,6 +9,7 @@
 #include "audio/AudioControl.h"
 #include "audio/AudioScripts.h"
 #include "audio/GameAudio.h"
+#include "battle/ShipBattleCore.h"
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "game/GameGlobals.h"
@@ -33,6 +34,8 @@ enum {
     PVP_KEY_POLL_MS = 20,      // the address entry's key poll ...
     PVP_KEY_WAIT_MS = 250,     // ... and the wait a frame lasts (the cursor's blink)
     PVP_CURSOR_BLINK_MS = 250,
+    PVP_SPIN_MS = 250,         // the guest's lobby spin: the box times out this often (a STATUS's period) to check
+                               // for the host's armed match
 };
 
 static const char* const s_pvpCursor = "_";
@@ -77,6 +80,16 @@ static const char* PvpWhereText(int where)
     }
 }
 
+// The host's difficulty question, the simulator's own (battle/ShipBattleCore.cpp's "Select Difficulty"): three
+// options on the game's eDifficulty scale (0..2). Returns the difficulty, or -1 when the player cancels. The match
+// carries it to the guest, so both battles set up the same way.
+static int PvpAskDifficulty()
+{
+    g_textFormatter.SetText("PvP Battle.\nSelect Difficulty...\n Argh!\n Aaargh!!\n Aaaaaaaaaargh!\n");
+    return ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "outrun.pcx", 0, MESSAGE_BOX_NO_TIMEOUT, NULL, NULL, -1, 0,
+                          0);
+}
+
 // The LAN addresses as the box shows them: as many as fit, cut at a comma, " ..." after.
 static void PvpLanLine(const char* lanIps, char* out, int outLen)
 {
@@ -110,9 +123,16 @@ static void PvpBuildLobbyText(char* text, int textLen, const NetView& v)
         } else {
             snprintf(ping, sizeof ping, "measuring ...");
         }
-        snprintf(text, textLen,
-                 "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Back\n",
-                 v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+        if (v.isHost) {
+            // The host starts the battle (option 1); the guest waits for it (its spin picks the armed match up).
+            snprintf(text, textLen,
+                     "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Start Battle\n Back\n",
+                     v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+        } else {
+            snprintf(text, textLen,
+                     "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\nThe host starts the battle ...\n\n Leave\n Back\n",
+                     v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+        }
     } else if (v.mode == NET_MODE_HOSTING) {
         snprintf(text, textLen, "PvP Battle\n\n%s\nWaiting for a player to join ...\n\nLAN: %s\n\n Cancel Hosting\n Back\n",
                  v.status, lan);
@@ -255,6 +275,9 @@ void RunPvpMenu()
     Net_CmdSetDiscovery(true);
     LoadMenuFonts();
     int state = PVP_STATE_LOBBY;
+    // The armed match id the guest has last acted on: the host's STATUS carries its armed match, and the guest's
+    // copy is overwritten by every STATUS, so the guest acts on an id it has not played yet.
+    unsigned int lastArmed = 0;
     char text[2048];
     for (;;) {
         NetView v;
@@ -267,8 +290,22 @@ void RunPvpMenu()
         g_hudTextSize = PVP_MENU_TEXT_SIZE;
         g_textFormatter.SetText("%s", text);
         int width = (int)MeasureTextScaled(NULL, g_strBuffer);
-        int choice = ShowMessageBox(g_hudWidth / 2 - width / 2, PVP_MENU_Y | 1, "pauseMenuBG.dds", 0, g_msInMenu,
+        // The guest's connected lobby spins on the host's armed match: the box times out every PVP_SPIN_MS (a
+        // STATUS's period) instead of waiting for the player, so the loop can check for a new armed id between
+        // draws -- the ping keeps updating live too.
+        unsigned int timeoutMs = (v.mode == NET_MODE_CONNECTED && !v.isHost) ? PVP_SPIN_MS : (unsigned int)g_msInMenu;
+        int choice = ShowMessageBox(g_hudWidth / 2 - width / 2, PVP_MENU_Y | 1, "pauseMenuBG.dds", 0, timeoutMs,
                                     NULL, NULL, -1, false, false);
+        if (choice == MBR_TIMED_OUT && v.mode == NET_MODE_CONNECTED && !v.isHost) {
+            unsigned int id = Net_GetArmedId();
+            if (id != 0 && id != lastArmed) {
+                int seed = 0, difficulty = 0, mirror = 0;
+                Net_GetArmedMatch(&seed, &difficulty, &mirror);
+                lastArmed = id;
+                DoPvpBattle(id, seed, difficulty);
+            }
+            continue;
+        }
         if (state == PVP_STATE_JOIN) {
             if (choice >= 0 && choice < v.nFound) {
                 Net_CmdJoin(v.found[choice].addr);
@@ -282,7 +319,8 @@ void RunPvpMenu()
             continue;
         }
         // The lobby's options: idle offers host and join; hosting, joining and connected offer their one action and
-        // back. Anything else (back, Escape, the timeout) leaves the screen; the session stays as it was.
+        // back (connected's host also Start Battle). Anything else (back, Escape, the timeout) leaves the screen;
+        // the session stays as it was.
         bool back = false;
         if (choice == 0) {
             if (v.mode == NET_MODE_IDLE) {
@@ -290,6 +328,19 @@ void RunPvpMenu()
             } else {
                 Net_CmdLeave();
             }
+        } else if (v.mode == NET_MODE_CONNECTED && v.isHost && choice == 1) {
+            // The host's start: the difficulty question (the simulator's own), the armed match, and the battle. The
+            // guest picks the match up from its spin; DoPvpBattle disarms on the way out, so the next arm is a new
+            // id for both sides.
+            int difficulty = PvpAskDifficulty();
+            if (difficulty >= 0) {
+                int seed = (int)GetElapsedTimeMs();
+                unsigned int id = Net_CmdArmMatch(seed, difficulty);
+                if (id != 0) {
+                    DoPvpBattle(id, seed, difficulty);
+                }
+            }
+            continue;
         } else if (choice == 1 && v.mode == NET_MODE_IDLE) {
             state = PVP_STATE_JOIN;
         } else {

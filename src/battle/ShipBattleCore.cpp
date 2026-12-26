@@ -2911,9 +2911,11 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     Net_SetWhere(NET_WHERE_BATTLE);
     int result = DoShipBattleCore(0);
     // The battle is over. Tell the peer -- it ends its side with the same message -- and take this side out of the
-    // battle. The STATE/FIRE/ABORT packets are gated on the match id, so the abort goes before it is cleared.
+    // battle. The STATE/FIRE/ABORT packets are gated on the match id, so the abort goes before it is cleared. The
+    // disarm is the host's (a no-op on the guest): the armed match is spent, and the guest's spin waits for a new id.
     Net_SendAbort();
     Net_CmdSetInBattle(0);
+    Net_CmdDisarmMatch();
     Net_SetWhere(NET_WHERE_PVP_MENU);
     g_bPvpBattle = 0;
     g_pvpMatchSeed = 0;
