@@ -5470,3 +5470,21 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   untouched. Her pedia quotes no numbers and needed no change. Against the barque whose hull she draws, her row
   is now the barque's exactly except the 56 and 79 degree columns (4,5 against its 3,4); if she still reads as
   dominant on position, the next dial is the 79 column down to the barque's 4, to be judged after feeling 100.
+
+## 2026-12-26: the Galleass's oars settled at 125 - the tack floor (DC)
+
+- s_galleassRowSpeed 100 -> 125 (DcShips.cpp), between the 150 that read as too much and the 100 that read as
+  underwhelming. The user's sharpest observation drove it: the moment the oars matter most is turning over into
+  the wind. In battle the oars are added after the turn's speed penalty and the damage scaling (BattleCannon.cpp),
+  so they are a floor exactly when the turn has bled her; on the map her handling 9 is the slowest acceleration of
+  any warship (MoveShip.cpp's change/handling/6), so she is the last hull to recover a maneuver's speed - the oars
+  are her recovery. And through the no-go the sail term is negative (-100): at 150 the oars' +112 made the tack a
+  punch-through, at 100 the +75 left her net-negative and stalling in the no-go to restart from the slowest
+  acceleration afloat. A too-weak oar value does not just slow her in light air, it makes her headline maneuver
+  feel broken. At 125: +94 at the battle's calmest wind, +125 dead calm, the dead-calm beam reach (339) ties the
+  pinnace's (343) without beating it - the one dominance 150 had - and directly upwind in a dead calm she makes
+  +25, a quarter knot, stopped for any honest reading of her pedia's "directly upwind she is stopped, oars or no
+  oars" (at 150 that was +50, half a knot of headway into the wind, the one place the prose went false). The
+  practical deltas between the three values are small in absolute terms - 50 * (16 - wind)/16, at most half a
+  knot, nothing in a fresh breeze - but they concentrate exactly where she lives: the turns, the no-go, the
+  light air.
