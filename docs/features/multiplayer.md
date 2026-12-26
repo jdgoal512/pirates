@@ -174,15 +174,15 @@ Full 4-player multiplayer where each player:
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h) has packets for battle (STATE, FIRE), boarding (BOARD), and duels (DUEL*).
-Character appearance already rides JOIN/WELCOME (`characterId`, Phase 1's chunk). Still to add, when its phase needs
-it:
+The current wire format (NetProto.h, version 3) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+(DUEL*), and the character roster (ROSTER, CHOOSE). Character appearance rides JOIN/WELCOME (`characterId`, Phase
+1's chunk); the roster's join-time selection rides JOIN's device token and the ROSTER/CHOOSE pair (Phase 2's list
+chunk): the host offers its saved characters, and a first-time joiner - one whose token matched no slot and that
+made no character - takes one over or makes a new one. Still to add, when its phase needs it:
 
 - **Player position in overworld**: *not* in STATUS yet (an earlier revision of this doc claimed it was; it is
   not) — Phase 3's flagship presence needs it
 - **Player stats**: May need new packets or extend STATUS
-- **Character roster** (host-side saves, join-time selection): Phase 2's next chunk — a device token in JOIN, and
-  roster/list packets for the host's saved characters
 
 ### Authority Model
 
