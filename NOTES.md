@@ -5557,3 +5557,59 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   the battleMatch id, so the lobby and the peer's screen can see a battle under way.
 - Both gate configurations compile (with and without PIRATES_PVP); the chunk that drives this API - the seeded
   battle setup, the puppet, the FIRE effects, the call-offs - is the next commit.
+
+## 2026-12-26: the battle chunk and the menu's start - seeded setup, the puppet, FIRE/ABORT (branch `pvp`)
+
+- The battle itself is in. DoPvpBattle(matchId, seed, difficulty) (battle/ShipBattleCore.cpp) runs
+  DoShipBattleCore(0) under the armed match: it sets g_bPvpBattle and g_pvpMatchSeed, puts the session in
+  battle (Net_CmdSetInBattle, NET_WHERE_BATTLE), and on the way out sends the ABORT, takes this side out of
+  battle, disarms (host only, a no-op on the guest) and returns to NET_WHERE_PVP_MENU. The menu's host path
+  (PvpMenu.cpp): Start Battle on the connected lobby asks the simulator's own three-option difficulty question
+  (Argh! / Aaargh!! / Aaaaaaaaaargh!, 0..2), arms the match with a seed from the clock, and runs it. The guest's
+  connected lobby spins on the armed match instead: the box times out every 250 ms - a STATUS's period, and
+  ShowMessageBox ticks the session through RenderFrame - so the loop can check between draws, and it runs
+  DoPvpBattle when Net_GetArmedId shows an id it has not played yet (the guest's armed copy is overwritten by
+  every STATUS, so it tracks the last id it acted on). DoPvpBattle disarms on the way out, so the match is
+  spent and the next arm is a new id for both sides.
+- The setup is seeded and identical on both sides: srand(g_pvpMatchSeed) after BeginBattleScene - which reseeds
+  for its own models - and before the battle's first draw, so the enemy type roll, the nation, the crew and the
+  extra-crew draw are the same numbers on both PCs. The puppet's cosmetic fields are overwritten after those
+  draws, keeping the rand stream in step: Phase 1 mirrors the enemy to the player's sloop, under the peer's flag
+  (the enemy's real ship type and the peer's nation need a pre-battle handshake - a later chunk). What the
+  gameplay draws after the setup diverges, and the STATE packets settle it.
+- The puppet (side 1) is driven by the peer's STATE, not the ship AI: RunBattleShipAI is skipped for it,
+  MoveBattleShip dead-reckons it from the peer's last state (helm, turn, speed), and the frame's puppet-apply
+  closes the drift - position and heading lerp a quarter of the gap a frame, snapping past 50000 units (a rejoin,
+  or the two coming apart) - while the damage fields (hull, sail, crew, guns, loaded, shot) snap straight to what
+  the peer's PC owns. The puppet's local hull step-up and the difficulty speed scaling are skipped for it, and its
+  hull and sails show the damage the STATE carries. The wind rides the STATE too but is not applied to the puppet
+  tonight: the two battles' wind random walks diverge, and the 20 Hz snap corrects the drift (a later chunk reads
+  the puppet's drift against the sender's wind properly).
+- The damage model runs as the plumbing entry settled it: the player's own shots are effects only against the
+  puppet - the hit block's damage switch is skipped for side 0 under g_bPvpBattle, so the shooter's cannonballs
+  flash and impact but never write the puppet's hull - and FireCannon sends the player's started broadsides
+  (firstShot) as FIRE packets. The peer's broadsides arrive as FIRE packets; the battle spawns them from the
+  puppet (FireCannon(1, 0, -1, -1), which auto-targets this side's ship) and resolves the hits against it, so the
+  victim decides its own damage and its STATE carries the result home. A ship's hull is decided on exactly one
+  machine - the one that owns it.
+- The battle ends on the peer's ABORT (the mod's message), on the peer's state going stale past 4 s (they froze
+  or went away without leaving; the session would drop them at 6 s, which would leave the battle hanging over a
+  puppet stuck where it was), or on a sinking. No play-again question and no boarding melee in PvP: the ships
+  collide and part (the boarding counter never starts, so the capture and its own play-again dialog are
+  unreachable), BEC_PlayAgain is never set, and the battle's loop runs once. Both gate configurations compile.
+- Where the branches stand: `ultimate` @ 5a118805 (the Director's Cut's Galleass oars back to 150) and `pvp` @
+  7aaab8d0 diverged at 581af39e; the merge is the user's call and was not made overnight. The Windows branch of
+  the net and menu code is not compile-verifiable here (no MSVC on this machine); the first Windows build is the
+  real test, as with the menu chunk.
+- To test: two instances on one machine - host one, join the other to 127.0.0.1:27960 (LAN discovery finds it on
+  the same subnet, or the address is typed by hand). Cross-subnet - Windows and the tablet on different subnets -
+  needs the address typed by hand, because discovery is a same-subnet broadcast; on the tablet that runs through
+  the on-screen keyboard (TextEntryScope), which is the pad-only gap, and a WireGuard route between the two is
+  the plan for it.
+- Later chunks, flagged here so they are not lost: the enemy's real ship type and the peer's nation (a
+  pre-battle handshake; Phase 1 mirrors the sloop); the winner's victory screen on the peer - today the ABORT's
+  "opponent has left" stands in for it, and which message a side sees, the sinking's or the ABORT's, is a race on
+  the wire; the salvo size - one FIRE packet per broadside, so the victim spawns one cannonball per incoming
+  broadside, and salvos land small but symmetric; and the narrow race where the guest's session drops between the
+  host's arm and the guest's spin, leaving the host's puppet stateless - its battle would hang, and the 4 s stale
+  check does not cover "no state ever".
