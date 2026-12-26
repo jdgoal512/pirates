@@ -5488,3 +5488,18 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   practical deltas between the three values are small in absolute terms - 50 * (16 - wind)/16, at most half a
   knot, nothing in a fresh breeze - but they concentrate exactly where she lives: the turns, the no-go, the
   light air.
+
+## 2026-12-26: the Galleass's oars back to 150 - the tack wants them (DC)
+
+- s_galleassRowSpeed 125 -> 150 (DcShips.cpp), after feeling 100 and 125 on the tablet. The user's verdict: the
+  moment the oars earn their place is turning over into the wind, and that wants the full 150. The reasoning held
+  up through the tuning - the oars are added after the turn's speed penalty and the damage scaling, so they are a
+  floor exactly when a turn has bled her, and through the no-go the sail term is negative (-100) so the oars are
+  what carries her through the tack instead of stalling her to restart from the slowest acceleration afloat. At
+  125 the tack still punched but read soft; at 150 it reads right. The costs are known and accepted: a dead-calm
+  beam reach (364) edges the pinnace's (343) by a fifth of a knot, and directly upwind in a dead calm the oars'
+  +150 against the sail's -100 leaves her making half a knot of headway into the wind - the one place her pedia's
+  "directly upwind she is stopped, oars or no oars" is no longer literally true, a quarter knot at the battle's
+  calmest wind (4), where the oars give +112 against the -100. Half a knot is stopped for any honest reading, but
+  the prose now overstates the stop by that much; flagged to the user, who may soften "is stopped" to "all but
+  stopped" or leave it. The lateen row and everything else are unchanged.
