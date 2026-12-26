@@ -5529,8 +5529,9 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
 
 - The session now carries the battle chunk's packets, so the chunk itself is pure battle logic. The host arms a
   match - Net_CmdArmMatch(seed, difficulty): an id from the session's counter (0 skipped, the wire's 0 means none),
-  the seed and difficulty clamped 0..2, and the host's mirror flag - and STATUS goes out at once rather than on the
-  250 ms tick, the guest waiting to start. The guest polls Net_GetArmedId and acts on a new id; the peer going
+  the seed and the game's eDifficulty (0..4, not the mod's three), and the host's mirror flag - and STATUS goes out
+  at once rather than on the 250 ms tick, the guest waiting to start. The guest polls Net_GetArmedId and acts on a
+  new id; the peer going
   clears the armed match (net_reset_peer), as it clears the battle's receive side with it.
 - The damage model, settled here because the mod never mapped it (its hit resolution is one of the two things its
   notes say were never resolved, docs/prior/pvp_notes.md:35): **owner-authoritative**. Each side owns its own

@@ -75,7 +75,7 @@ struct NetShipState {
 struct NetMatchInfo {
     unsigned int id;        // 0 = none
     unsigned int seed;
-    int difficulty;         // 0..2: Argh! / Aaargh!! / Aaaaaaaaaargh!
+    int difficulty;         // 0..4: the game's eDifficulty (the mod's simulator had three of its own, 0..2)
     int mirror;             // 1 = both players get the same ship
 };
 

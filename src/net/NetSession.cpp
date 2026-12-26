@@ -630,7 +630,7 @@ void Net_CmdArmMatch(int seed, int difficulty)
     } while (s_net.matchCounter == 0); // the wire's 0 means no match
     s_net.armed.id = s_net.matchCounter;
     s_net.armed.seed = (unsigned int)seed;
-    s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 2 ? 2 : difficulty);
+    s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     s_net.armed.mirror = s_net.mirror;
     // Out now, not on the 250 ms tick: the guest is waiting to start its side of the match.
     net_send_status();

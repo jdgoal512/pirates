@@ -93,8 +93,8 @@ void Net_SetWhere(int where); // eNetWhere
 // difficulty give the same setup on two PCs). The armed match rides in STATUS; the guest acts on a new id. ---
 
 // Arms a match (host only, peer connected): the id comes from the session's counter, the seed and difficulty go as
-// given, and the mirror flag is the host's current setting. STATUS goes out at once, not on the 250 ms tick -- the
-// guest is waiting to start.
+// given (the difficulty on the game's eDifficulty scale, 0..4), and the mirror flag is the host's current setting.
+// STATUS goes out at once, not on the 250 ms tick -- the guest is waiting to start.
 void Net_CmdArmMatch(int seed, int difficulty);
 // Clears the armed match (host only). The guest's copy clears itself when the peer goes.
 void Net_CmdDisarmMatch();
