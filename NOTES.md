@@ -5613,3 +5613,53 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   broadside, and salvos land small but symmetric; and the narrow race where the guest's session drops between the
   host's arm and the guest's spin, leaving the host's puppet stateless - its battle would hang, and the 4 s stale
   check does not cover "no state ever".
+
+## 2026-12-26: the Windows test - the lobby's text fix, two net bugs, Escape in a net battle (branch `pvp`)
+
+- The lobby text, corrected: the entry above says the lobby's built text was "handed to SetText as \"%s\"". It was
+  not, and SetText could not have done that: g_textFormatter.SetText is the game's own formatter, not printf - its
+  format uses @ tokens, and a coincidental "%s" came out literally on screen, which the first headless Windows run
+  showed. RunPvpMenu now copies the built text straight into g_strBuffer (strncpy plus the terminator) and measures
+  it with MeasureTextScaled. The peer-name rule still holds for snprintf; nothing peer-supplied reaches a format
+  string.
+- Arm/disarm while connected: Net_CmdArmMatch and Net_CmdDisarmMatch were checking for NET_MODE_HOSTING, but the
+  menu calls them once the guest is connected (NET_MODE_CONNECTED, peer present). The box now also refreshes while
+  waiting: hosting, joining, a connected guest waiting for the arm, and the join list while it is empty each spin
+  with a 250 ms timeout (the status period) so the loop can see a login, the ping or a new armed id; the connected
+  host's box freezes once ping reads so its highlight persists. All the lobby boxes pass defaultOption -1.
+- The packet receive timeout, a real bug the Windows run exposed: Net_SessionTick took t = Net_NowMs() at the top,
+  then packet handling stamped s_net.lastRecv = Net_NowMs() later in the same tick. Whenever the clock ticked
+  between the two reads, the unsigned t - lastRecv wrapped to ~4 billion and the next check declared "Lost the
+  connection" - on the first run it dropped both sides right after the JOIN/WELCOME, and the guest's 500 ms join
+  retry reconnected at the 6 s mark. The test is now the signed difference, (int)(t - s_net.lastRecv) > 6000, the
+  same wrap-safe style Net_GetPeerState uses.
+- Escape in a PvP battle no longer opens the System Options pause menu: that menu blocks the battle loop, so this
+  side stops sending STATE and the peer's 4 s stale check calls the match off, and its Abandon/Quit Game entries
+  return past DoPvpBattle's ABORT and disarm. Escape in a net battle now sets BEC_Quit and leaves through
+  DoPvpBattle - ABORT to the peer, disarm, back to the PvP lobby. Single-player is unchanged.
+- A rematch in the same session read the previous battle's STATE: Net_CmdSetInBattle(non-zero) now clears the
+  battle receive side (peerStateAt, the fire ring, peerAbortMatch, the 20 Hz state throttle). Without that the
+  first frame of battle 2 had an age of 4-7 s and both sides got "Your opponent has gone away." at once.
+- The Windows test itself: `python build.py --dev -p x64` on .16, two instances in build\pvp\{host,guest}
+  launched detached via WMI (/headlesstest /script=host.txt|guest.txt, 6 s stagger). Walked the whole loop:
+  host Host A Game (hosting box refreshes, reports both LAN addresses) -> guest Play PvP -> Join A Game (LAN
+  discovery lists Incognito) -> pick host -> connected (ping 0-1 ms, host box freezes) -> host Start Battle ->
+  Argh! -> arm id 1 seed 33062 -> both sides enter the same seeded battle (Pirate Sloop 12 guns, crew 83 vs
+  Spanish Sloop, the mirror sloop under the peer's flag) -> state at 20 Hz with puppet ages 2-53 ms and the puppet
+  tracking the peer's ship -> host fires twice (FIRE seq 1-4) and guest spawns incoming broadsides on each
+  (rxFIRE 1-4) -> host Escape leaves battle 1 (ABORT, disarm id 1, lobby), guest gets "Your opponent has left the
+  battle.", Enter returns to lobby -> host starts battle 2 (arm id 2 seed 76558), guest's lobby sees the new id
+  and enters on its own -> both sync from frame one, both fire (host tx seq 5-6/rx guest seq 1-2, guest rx seq
+  5-6/tx seq 1-2), and the battle kept syncing for another ~3 minutes after the script ended. Build output
+  pirates64.exe + pdb copied to both run dirs; the exe is not in the repo.
+- Flagged for the user, not changed in the repo: .16 runs headless in session 0 with no logged-in display, so
+  stock d3d9 cannot create a device; the two test run dirs carry DXVK 3.2.1 plus dxvk.conf with
+  d3d9.enumerateByDisplays = False (test-only). The retail game on .16 would hit the same wall with no logged-in
+  display. A key pressed near a 250 ms spin timeout can be lost because ShowMessageBox calls FlushInput on entry
+  and exit - the test scripts avoid keys while the box spins; holding the highlight across spins would be a later
+  menu fix. The guest keeps LAN discovery broadcasting while connected and in battle (four DISCOVERs a second reach
+  the host); harmless noise, but Net_CmdSetDiscovery(false) on joining would stop it. The victory/winner screen is
+  still the ABORT's "opponent has left" on the peer, as the previous entry flagged; Escape exercises that path.
+- Both gate configurations still compile the same way; the Windows DIAG logging used for this run is local-only
+  and uncommitted (src/core/Remarks.cpp, CityEconomy.cpp, MainMenu.cpp, PvpMenu.cpp, NetSession.cpp,
+  ShipBattleCore.cpp, BattleCannon.cpp, HeadlessScript.cpp, WinMain.cpp).
