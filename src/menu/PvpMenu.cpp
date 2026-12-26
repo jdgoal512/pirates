@@ -14,6 +14,7 @@
 #include "core/TextFormat.h"
 #include "game/GameGlobals.h"
 #include "game/GameTypes.h"
+#include "game/PlayerAppearance.h"
 #include "input/Input.h"
 #include "menu/PauseMenu.h"
 #include "net/NetSession.h"
@@ -31,6 +32,7 @@ enum {
     PVP_MENU_TEXT_SIZE = 100,  // the main menu's text size (menu/MainMenu.cpp's MENU_TEXT_SIZE)
     PVP_MENU_Y = 70,           // the box's top, as the main menu's (| 1 draws the dialog frame around it)
     PVP_ADDR_MAX = 63,         // the address field's longest entry
+    PVP_NAME_MAX = NET_NAME_LEN - 1, // the name field's longest entry (the session's name keeps its terminator)
     PVP_KEY_POLL_MS = 20,      // the address entry's key poll ...
     PVP_KEY_WAIT_MS = 250,     // ... and the wait a frame lasts (the cursor's blink)
     PVP_CURSOR_BLINK_MS = 250,
@@ -49,15 +51,40 @@ enum ePvpScreenState {
     PVP_STATE_JOIN,
 };
 
-// The session's copy of who this player is: the name from the config, the flag from the allegiance (the wire's
-// flags are the four seafaring nations', 0..4; everyone else sails under the pirate flag), and the character the
-// signup sheet chose (menu/NewGame.cpp syncs it as it is cycled; this catches a career's too).
+// The character this player created in the lobby (Phase 2, docs/features/multiplayer.md): the PvP identity, in
+// place of the career's. It lives as long as the process -- re-entering the lobby keeps it, quitting the game
+// forgets it (nothing saves it yet).
+struct PvpIdentity {
+    bool created;
+    char name[NET_NAME_LEN];
+    int appearance; // ePlayerAppearance (game/PlayerAppearance.h)
+    int flag;       // nationality, the wire's 0..4
+};
+static PvpIdentity s_pvpIdentity = {false, "", PA_YourCharacter, NAT_Pirate};
+
+// The session's copy of who this player is: the lobby's created character when there is one, else the name from the
+// config, the flag from the allegiance (the wire's flags are the four seafaring nations', 0..4; everyone else sails
+// under the pirate flag), and the character the signup sheet chose (menu/NewGame.cpp syncs it as it is cycled; this
+// catches a loaded career's too).
 static void PvpSyncIdentity()
 {
+    if (s_pvpIdentity.created) {
+        Net_CmdSetName(s_pvpIdentity.name);
+        Net_CmdSetFlag(s_pvpIdentity.flag);
+        Net_CmdSetCharacterId((unsigned char)s_pvpIdentity.appearance);
+        return;
+    }
     Net_CmdSetName(g_playerName.text.m_chars);
     int allegiance = g_player.allegiance;
     Net_CmdSetFlag(allegiance >= NAT_Spanish && allegiance <= NAT_Pirate ? allegiance : NAT_Pirate);
     Net_CmdSetCharacterId((unsigned char)g_player.appearance);
+}
+
+// The character's name as the intro's tables call it ("yerself" for the created character), the pick clamped into
+// the pool.
+static const char* PvpCharacterName(int characterId)
+{
+    return g_playerAppearanceInfos[PlayerAppearanceValidate(characterId)].name;
 }
 
 static const char* PvpFlagName(int flag)
@@ -126,12 +153,14 @@ static void PvpBuildLobbyText(char* text, int textLen, const NetView& v)
         if (v.isHost) {
             // The host starts the battle (option 1); the guest waits for it (its spin picks the armed match up).
             snprintf(text, textLen,
-                     "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Start Battle\n Back\n",
-                     v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Start Battle\n Back\n",
+                     v.status, v.peerName, PvpCharacterName(v.peerCharacterId), PvpFlagName(v.peerFlag), v.peerAddr,
+                     ping, PvpWhereText(v.peerWhere));
         } else {
             snprintf(text, textLen,
-                     "PvP Battle\n\n%s\nPlayer: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\nThe host starts the battle ...\n\n Leave\n Back\n",
-                     v.status, v.peerName, PvpFlagName(v.peerFlag), v.peerAddr, ping, PvpWhereText(v.peerWhere));
+                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\nThe host starts the battle ...\n\n Leave\n Back\n",
+                     v.status, v.peerName, PvpCharacterName(v.peerCharacterId), PvpFlagName(v.peerFlag), v.peerAddr,
+                     ping, PvpWhereText(v.peerWhere));
         }
     } else if (v.mode == NET_MODE_HOSTING) {
         snprintf(text, textLen, "PvP Battle\n\n%s\nWaiting for a player to join ...\n\nLAN: %s\n\n Cancel Hosting\n Back\n",
@@ -139,9 +168,11 @@ static void PvpBuildLobbyText(char* text, int textLen, const NetView& v)
     } else if (v.mode == NET_MODE_JOINING) {
         snprintf(text, textLen, "PvP Battle\n\n%s\n\n Cancel\n Back\n", v.status);
     } else if (v.status[0] != '\0') {
-        snprintf(text, textLen, "PvP Battle\n\n%s\nYou: %s\n\n Host A Game\n Join A Game\n Back\n", v.status, v.myName);
+        snprintf(text, textLen, "PvP Battle\n\n%s\nYou: %s\n\n Host A Game\n Join A Game\n Create Character\n Back\n",
+                 v.status, v.myName);
     } else {
-        snprintf(text, textLen, "PvP Battle\n\nYou: %s\n\n Host A Game\n Join A Game\n Back\n", v.myName);
+        snprintf(text, textLen, "PvP Battle\n\nYou: %s\n\n Host A Game\n Join A Game\n Create Character\n Back\n",
+                 v.myName);
     }
 }
 
@@ -165,14 +196,15 @@ static void PvpBuildJoinText(char* text, int textLen, const NetView& v)
     snprintf(text, textLen, "Join A Game\n\nGames found on your network:\n%s\n Enter Address Manually\n Back\n", games);
 }
 
-// The address field, typed like the signup sheet's name (menu/NewGame.cpp's EnterPlayerName and EnterShipName): the
-// keyboard, or the on-screen one where there is one (ui/NamePicker.h's TextEntryScope). An address is a host or
-// host:port (net/NetSession.h's Net_CmdJoin); it takes letters, digits, dots and colons. The name grid stays away:
-// it has no cells for the dots and colons. Returns 1 with the address in addr, 0 when the player cancels.
-static int PvpEnterAddress(char* addr, int addrLen)
+// The text field, typed like the signup sheet's name (menu/NewGame.cpp's EnterPlayerName and EnterShipName): the
+// keyboard, or the on-screen one where there is one (ui/NamePicker.h's TextEntryScope). The name grid stays away:
+// it has no cells for the dots and colons an address needs. prompt is the field's label; addrChars takes the dots
+// and colons an address is (net/NetSession.h's Net_CmdJoin), a name takes letters, digits and spaces; initial
+// prefills the field. Returns 1 with the text in out, 0 when the player cancels.
+static int PvpEnterText(const char* prompt, bool addrChars, const char* initial, char* out, int outLen)
 {
     FlushInput();
-    String text;
+    String text(initial);
     bool cursorShown = true;
     int width = 0;
     int height = 0;
@@ -200,7 +232,7 @@ static int PvpEnterAddress(char* addr, int addrLen)
         PillarboxFrame();
 #endif
         g_hudTextSize = PVP_MENU_TEXT_SIZE;
-        g_textFormatter.SetText("Join address:  ");
+        g_textFormatter.SetText(prompt);
         int promptWidth = (int)MeasureTextScaled(NULL, g_strBuffer);
         int cursorWidth = (int)MeasureTextScaled(NULL, s_pvpCursor);
         int textHeight = (int)GetHudTextHeight(NULL, NULL);
@@ -249,14 +281,15 @@ static int PvpEnterAddress(char* addr, int addrLen)
                 text.TrimStart();
                 text.TrimEnd();
                 if (text.Length() != 0) {
-                    strcpy(addr, text.m_chars);
+                    strcpy(out, text.m_chars);
                     QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
                     return 1;
                 }
                 PlayMenuSound(MNS_Back);
                 key = 0;  // an empty field beeps and stays open, as the signup sheet's does
-            } else if ((key >= -128 && isalnum((unsigned char)key)) || key == '.' || key == ':') {
-                if ((int)text.Length() < PVP_ADDR_MAX) {
+            } else if ((key >= -128 && isalnum((unsigned char)key)) || (addrChars && (key == '.' || key == ':'))
+                       || (!addrChars && key == ' ')) {
+                if ((int)text.Length() < outLen - 1) {
                     text.AppendChar((char)key);
                     PlayMenuSound(MNS_ButtonClick);
                     cursorShown = true;
@@ -265,6 +298,148 @@ static int PvpEnterAddress(char* addr, int addrLen)
         }
     } while (key != MI_Enter && !g_bQuitting);
     return 0;
+}
+
+// The creation's cycler: the name is set for now, Left and Right pick the character (the signup sheet's pool,
+// game/PlayerAppearance.h), Up and Down the nation (the wire's five flags, 0..4). The box is drawn by hand --
+// ShowMessageBox cannot see the arrow keys -- over the menu's picture, the lobby's box's way. Returns 0 for back,
+// 1 for accept, 2 to retype the name.
+static int PvpCycleCharacter(const char* name, int* appearance, int* flag)
+{
+    FlushInput();
+    int width = 0;
+    int height = 0;
+    NiTexturePtr background = LoadInterfaceTexture("pauseMenuBG.dds", 0, 0, &width, &height);
+    if (width == DESIGN_WIDTH) {
+        height = DESIGN_HEIGHT;
+    } else if (width == 512) {
+        height = 384;
+    }
+    int key = 0;
+    do {
+        char nameLine[96], charLine[96], natLine[96];
+        snprintf(nameLine, sizeof nameLine, "Name: %s", name);
+        snprintf(charLine, sizeof charLine, "Character: %s  (Left/Right)", PvpCharacterName(*appearance));
+        snprintf(natLine, sizeof natLine, "Nation: %s  (Up/Down)", PvpFlagName(*flag));
+        const char* lines[] = {"PvP Battle",
+                               "",
+                               "Create Character",
+                               "",
+                               nameLine,
+                               charLine,
+                               natLine,
+                               "",
+                               "Enter: accept   Backspace: name   Escape: back"};
+        int nLines = (int)(sizeof lines / sizeof lines[0]);
+        // The box sizes to the widest line and shrinks until the lines fit the screen (the address field's way).
+        int size = PVP_MENU_TEXT_SIZE;
+        int widest = 0;
+        int totalHeight = 0;
+        for (;;) {
+            g_hudTextSize = size;
+            int textHeight = (int)GetHudTextHeight(NULL, NULL);
+            widest = 0;
+            for (int i = 0; i < nLines; i++) {
+                int w = (int)MeasureTextScaled(NULL, lines[i]);
+                if (w > widest) {
+                    widest = w;
+                }
+            }
+            totalHeight = nLines * (textHeight + 8) - 8;
+            if ((widest <= g_hudWidth - 48 && totalHeight <= g_hudHeight - 24) || size <= 50) {
+                break;
+            }
+            size = size * 9 / 10;
+        }
+        DrawHudQuad(background, 0, 0, width, height, 0, 0, g_hudWidth, g_hudHeight, s_pvpWhite, 0);
+#ifdef PIRATES_MODERN
+        // Widescreen: the 4:3 backdrop centred with black bars.
+        PillarboxFrame();
+#endif
+        g_hudTextSize = size;
+        int frameWidth = widest + 24;
+        int frameHeight = totalHeight + 24;
+        int frameX = g_hudWidth / 2 - frameWidth / 2;
+        int top = g_hudHeight / 2 - frameHeight / 2;
+        DrawDialogFrame(frameWidth, frameHeight, frameX, top);
+        int y = top + 12;
+        for (int i = 0; i < nLines; i++) {
+            DrawHudText(NULL, lines[i], frameX + 12, y, size, s_pvpWhite, HUD_ALIGN_LEFT, -1, 0);
+            y += (int)GetHudTextHeight(NULL, NULL) + 8;
+        }
+        RenderFrame(false, 0.0f, NULL);
+        int waitStartMs = (int)GetElapsedTimeMs();
+        while (!g_bQuitting) {
+            key = GetInput("Menu");
+            if (key != 0) {
+                break;
+            }
+            if ((int)(GetElapsedTimeMs() - waitStartMs) >= PVP_KEY_WAIT_MS) {
+                break;
+            }
+            Sleep(PVP_KEY_POLL_MS);
+        }
+        if (key >= INPUT_KEY_VIRTUAL) {
+            int vk = key - INPUT_KEY_VIRTUAL;
+            if (vk == VK_LEFT || vk == VK_RIGHT) {
+                int delta = vk == VK_LEFT ? -1 : 1;
+                *appearance = ((*appearance + delta) % PA_COUNT + PA_COUNT) % PA_COUNT;
+                PlayMenuSound(MNS_ButtonClick);
+            } else if (vk == VK_UP || vk == VK_DOWN) {
+                int delta = vk == VK_UP ? -1 : 1;
+                *flag = (*flag + delta + 5) % 5;
+                PlayMenuSound(MNS_ButtonClick);
+            }
+            key = 0;
+        } else if (key > 0 && key < INPUT_KEY_VIRTUAL) {
+            if (key == MI_Escape) {
+                PlayMenuSound(MNS_ButtonClick);
+                return 0;
+            } else if (key == MI_Enter) {
+                QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
+                return 1;
+            } else if (key == MI_Backspace) {
+                PlayMenuSound(MNS_ButtonClick);
+                return 2;
+            }
+        }
+    } while (!g_bQuitting);
+    return 0;
+}
+
+// Character creation for PvP (Phase 2, docs/features/multiplayer.md): the name first, then the cycler; the accept
+// writes the session's identity and syncs it, so the lobby's "You:" line and the peer's box carry it from there.
+// The battle's own ship stays the career's -- this is who the session says the player is, and it lives as long as
+// the process. Escape backs out without touching what the session already sends.
+static void PvpCreateCharacter(const char* currentName)
+{
+    char name[NET_NAME_LEN];
+    bool typed = false;
+    int appearance = s_pvpIdentity.created ? s_pvpIdentity.appearance : PlayerAppearanceValidate(g_player.appearance);
+    int flag = s_pvpIdentity.created
+                   ? s_pvpIdentity.flag
+                   : (g_player.allegiance >= NAT_Spanish && g_player.allegiance <= NAT_Pirate ? g_player.allegiance
+                                                                                              : NAT_Pirate);
+    for (;;) {
+        if (!PvpEnterText("PvP name:  ", false, typed ? name : currentName, name, sizeof name)) {
+            return;
+        }
+        typed = true;
+        int action = PvpCycleCharacter(name, &appearance, &flag);
+        if (action == 2) {
+            continue;  // retype the name, prefilled with what was typed
+        }
+        if (action == 0) {
+            return;
+        }
+        s_pvpIdentity.created = true;
+        strncpy(s_pvpIdentity.name, name, NET_NAME_LEN - 1);
+        s_pvpIdentity.name[NET_NAME_LEN - 1] = '\0';
+        s_pvpIdentity.appearance = appearance;
+        s_pvpIdentity.flag = flag;
+        PvpSyncIdentity();
+        return;
+    }
 }
 
 void RunPvpMenu()
@@ -322,16 +497,16 @@ void RunPvpMenu()
                 Net_CmdJoin(v.found[choice].addr);
             } else if (choice == v.nFound) {
                 char addr[PVP_ADDR_MAX + 1];
-                if (PvpEnterAddress(addr, sizeof addr)) {
+                if (PvpEnterText("Join address:  ", true, "", addr, sizeof addr)) {
                     Net_CmdJoin(addr);
                 }
             }
             state = PVP_STATE_LOBBY;
             continue;
         }
-        // The lobby's options: idle offers host and join; hosting, joining and connected offer their one action and
-        // back (connected's host also Start Battle). Anything else (back, Escape, the timeout) leaves the screen;
-        // the session stays as it was.
+        // The lobby's options: idle offers host, join and character creation; hosting, joining and connected offer
+        // their one action and back (connected's host also Start Battle). Anything else (back, Escape, the timeout)
+        // leaves the screen; the session stays as it was.
         bool back = false;
         if (choice == 0) {
             if (v.mode == NET_MODE_IDLE) {
@@ -354,6 +529,11 @@ void RunPvpMenu()
             continue;
         } else if (choice == 1 && v.mode == NET_MODE_IDLE) {
             state = PVP_STATE_JOIN;
+        } else if (choice == 2 && v.mode == NET_MODE_IDLE) {
+            // Character creation for PvP: a screen of its own; the accept updates the session's identity, and the
+            // next pass shows it in "You:".
+            PvpCreateCharacter(v.myName);
+            continue;
         } else {
             back = true;
         }
