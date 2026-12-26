@@ -92,7 +92,7 @@ Full 4-player multiplayer where each player:
    - Integrate with the character-model system from the signup sheet
 
 3. **Show other players' flagships in overworld**
-   - Player position sync (already in STATUS packet)
+   - Player position sync (not in STATUS yet — it has to be added; an earlier revision of this list said it was)
    - Ship rendering for remote players
    - Only flagship (not entire fleet)
 
@@ -174,23 +174,65 @@ Full 4-player multiplayer where each player:
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h) has packets for battle (STATE, FIRE), boarding (BOARD), and duels (DUEL*). For Phase 1, we need to extend it for:
+The current wire format (NetProto.h) has packets for battle (STATE, FIRE), boarding (BOARD), and duels (DUEL*).
+Character appearance already rides JOIN/WELCOME (`characterId`, Phase 1's chunk). Still to add, when its phase needs
+it:
 
-- **Character appearance**: Add to JOIN/WELCOME or create a new packet
-- **Player position in overworld**: Already in STATUS packet (`where` field)
+- **Player position in overworld**: *not* in STATUS yet (an earlier revision of this doc claimed it was; it is
+  not) — Phase 3's flagship presence needs it
 - **Player stats**: May need new packets or extend STATUS
+- **Character roster** (host-side saves, join-time selection): Phase 2's next chunk — a device token in JOIN, and
+  roster/list packets for the host's saved characters
 
 ### Authority Model
+
+The split that matters is **world state vs player state**:
+
+- **World state — shared, one truth**: city ownership and capture status, landmark *existence* (the wreck, the lost
+  city), AI ships and activity, era/year, world events. There is one of each, not one per player.
+- **Player state — individual, owner-authoritative**: character (name, appearance, nation, skills, stats,
+  inventory), flagship and fleet, position, gold, rank, reputation with each civ, quest progress, and *knowledge* —
+  which landmarks you've discovered, which rumors you've heard.
 
 For Phases 1-3, the authority model is simple:
 - **Host owns the world state** (cities, AI, events)
 - **Each player owns their own fleet** (but doesn't control it independently yet)
-- **Battle authority**: The challenging ship (or host?) runs the battle simulation
+- **Battle authority**: each side owns its own flagship and simulates its own battle (owner-authoritative, as
+  Phase 1's STATE sync does it); the host does not run the battle.
+
+Decisions (2026-12-26, user discussion), so Phase 4 doesn't rediscover them:
+- **Quests are individual** player state. Quest-specific things (the governor who gives it, the quest item, the
+  target) show only to that character, per viewer — which is how single-player already renders. Shared quest status
+  would have to reconcile against the host's save on every join ("all quest status pulled back to whoever started
+  hosting"); individual status avoids that entirely: joining loads your character with your quests, and the host's
+  world doesn't care.
+- **Landmarks split the same way**: existence is world state (shared), discovery is per-player knowledge (your map
+  shows what you found). Whether digging a treasure map is one-time-global or per-player is open; start
+  per-player (it is inventory-adjacent) and globalize only if double-digging ever matters.
+- **Reputation with civs is individual** player state: two players on one host can stand opposite with the same
+  governor. Rumors are per-player *knowledge* generated from what you observed — no sync problem.
+- **City capture is a world event** ("Jamaica: Spanish → Pirate, taken by player X"), and it cannot happen at all
+  in Phase 3 (no fleet control). It is Phase 4's.
+- **Who resolves a world-affecting action** (capture, quest turn-in, reputation change): the host. The actor sends
+  intent; the host's simulation runs it; the result broadcasts to all copies. Purely personal state — your ship's
+  movement, your battle damage — stays owner-authoritative. The alternative (actor resolves and broadcasts, every
+  copy trusts) lets a client claim "I captured it" and have it obey; that is fine for friends and broken the moment
+  anyone is malicious. The host can already cheat by omniscience — inherent to listen-server P2P, accepted — but
+  host-resolution at least keeps the world consistent.
+- **Divergence**: with world events broadcast by one source (the host) and applied to every copy, the copies do not
+  simulate world events independently, so event ordering and RNG cannot drift. What each client simulates locally is
+  only its own ship and its own viewer state.
 
 For Phase 4, the authority model becomes complex:
-- Who owns the world state?
-- Who resolves conflicts (two players in the same town)?
-- How is desync handled?
+- Who owns the world state? — the host, per above; open: what happens when the host leaves mid-session.
+- Who resolves conflicts (two players in the same town)? — the host, per above.
+- How is desync handled? — events from one source should not desync; open: a client that joins mid-session and its
+  catch-up.
+
+Phase 3 sidesteps all of the above deliberately: light overworld presence is each player seeing the peer's flagship
+on *their own* map — the worlds do not have to converge. No capture, no quests, no port interactions, no reputation;
+players sail and see each other, and city differences between copies are invisible because nobody acts on the world
+yet. All of it becomes live exactly when Phase 4 gives players fleet control and port interactions.
 
 ### Performance Considerations
 
