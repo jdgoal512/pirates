@@ -435,6 +435,7 @@
     <ClCompile Include="src\sneak\SneakDemo.cpp" />
     <ClCompile Include="src\sneak\SneakAroundTown.cpp" />
     <ClCompile Include="src\sneak\SneakDraw.cpp" />
+    <ClCompile Include="src\net\NetRoster.cpp" />
     <ClCompile Include="src\net\NetSession.cpp" />
     <ClCompile Include="src\net\NetSock.cpp" />
   </ItemGroup>
@@ -533,6 +534,7 @@
     <ClInclude Include="src\menu\PauseMenu.h" />
     <ClInclude Include="src\menu\PvpMenu.h" />
     <ClInclude Include="src\net\NetProto.h" />
+    <ClInclude Include="src\net\NetRoster.h" />
     <ClInclude Include="src\net\NetSession.h" />
     <ClInclude Include="src\net\NetSock.h" />
     <ClInclude Include="src\pedia\Pedia.h" />

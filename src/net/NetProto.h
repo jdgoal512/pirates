@@ -14,9 +14,10 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 1   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_PROTO_VERSION 2   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
+#define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it)
 
 enum eNetPacketType {
     PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
@@ -85,6 +86,11 @@ struct NetPktJoin {
     unsigned char duel; // 1 = the joiner can run the sword duel; 0 until the duel chunk lands (the byte stays,
                         // so the format does not change when it does)
     unsigned char characterId; // the player's chosen character model (0 = default, from the signup sheet)
+    char token[NET_TOKEN_LEN]; // the joiner's device token (net/NetRoster.cpp): the host's roster keys saved
+                               // characters by it, so a returning player is loaded instead of made anew
+    unsigned char flag;  // the joiner's nationality, 0..4 (the slot is complete at join, not only from STATUS)
+    unsigned char created; // 1 = the joiner made or chose this character this session, so this identity wins;
+                           // 0 = the joiner has none of its own and the host's saved slot is what it plays
 };
 
 struct NetPktWelcome {
@@ -92,6 +98,11 @@ struct NetPktWelcome {
     char name[NET_NAME_LEN];
     unsigned char duel; // 1 = the host can run the sword duel (as above)
     unsigned char characterId; // the host's chosen character model (0 = default)
+    // The identity the host assigned the joiner from its roster -- the saved slot's, or the joiner's own on a
+    // first join. The guest applies these over what it sent in JOIN, so the host's save is the authority.
+    char assignedName[NET_NAME_LEN];
+    unsigned char assignedCharacterId; // the assigned character model
+    unsigned char assignedFlag;        // the assigned nationality, 0..4
 };
 
 struct NetPktReject {

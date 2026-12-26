@@ -68,6 +68,9 @@ static PvpIdentity s_pvpIdentity = {false, "", PA_YourCharacter, NAT_Pirate};
 // catches a loaded career's too).
 static void PvpSyncIdentity()
 {
+    // JOIN carries this: a created character is what the joiner means to play, so the host's roster takes it;
+    // without one the host's saved slot for the device is what they play (net/NetRoster.cpp).
+    Net_CmdSetHasCharacter(s_pvpIdentity.created);
     if (s_pvpIdentity.created) {
         Net_CmdSetName(s_pvpIdentity.name);
         Net_CmdSetFlag(s_pvpIdentity.flag);
@@ -457,6 +460,18 @@ void RunPvpMenu()
     for (;;) {
         NetView v;
         Net_GetView(&v);
+        // The host's roster assigned this player a character (WELCOME carried it -- a returning player is loaded
+        // as themselves): make the lobby's copy of the identity match, so "You:" and any later sync carry what the
+        // host says the player is. Guarded on a mismatch, so it never clobbers a character made here.
+        if (v.myCharacterAssigned &&
+            (!s_pvpIdentity.created || strcmp(s_pvpIdentity.name, v.myName) != 0 ||
+             s_pvpIdentity.appearance != (int)v.myCharacterId || s_pvpIdentity.flag != v.myFlag)) {
+            s_pvpIdentity.created = true;
+            strncpy(s_pvpIdentity.name, v.myName, NET_NAME_LEN - 1);
+            s_pvpIdentity.name[NET_NAME_LEN - 1] = '\0';
+            s_pvpIdentity.appearance = v.myCharacterId;
+            s_pvpIdentity.flag = v.myFlag;
+        }
         if (state == PVP_STATE_JOIN) {
             PvpBuildJoinText(text, sizeof text, v);
         } else {

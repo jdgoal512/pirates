@@ -48,6 +48,8 @@ struct NetView {
     char status[200]; // the last notable event, plain ASCII ("You are hosting on UDP port 27960.")
     char myName[NET_NAME_LEN];
     unsigned char myCharacterId; // this player's chosen character model (0 = default)
+    int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (WELCOME carried it);
+                                 // the lobby syncs its copy of the identity from myName/myCharacterId/myFlag
     int peerPresent;
     char peerName[NET_NAME_LEN];
     unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
@@ -85,6 +87,10 @@ void Net_CmdSetMirror(int mirror);
 void Net_CmdSetDiscovery(bool on);
 // Sets this player's chosen character model (0 = default, from the signup sheet).
 void Net_CmdSetCharacterId(unsigned char characterId);
+// Whether this player made or chose their character this session (the lobby's Create Character). JOIN carries it:
+// a created character is what the joiner means to play, so the host's roster takes it; without one the host's saved
+// slot for the joiner's device is what they play.
+void Net_CmdSetHasCharacter(bool created);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
 

@@ -11,7 +11,25 @@
 
 #ifdef PIRATES_PVP
 
+#include "net/NetRoster.h"
 #include "net/NetSock.h"
+
+// WinSock defines s_net (WinSock2.h's BSD-compat macros: s_net = S_un.S_un_b.s_b1, plus s_host/s_impno/s_lh), and
+// it reaches this translation unit before this file compiles: the unity build merges NetRoster.cpp ahead of this
+// file, and its ini chain pulls <windows.h> in first. Undef the clobbering names here. (The old winsock.h defines
+// the same set; winsock2.h alone is enough to bring them.)
+#ifdef s_net
+#undef s_net
+#endif
+#ifdef s_host
+#undef s_host
+#endif
+#ifdef s_impno
+#undef s_impno
+#endif
+#ifdef s_lh
+#undef s_lh
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -22,8 +40,8 @@
 // wire. The asserts live here, not in the header, because the header is included by builds that never compile the
 // net code and cl 13.10 has no static_assert.
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
-static_assert(sizeof(NetPktJoin) == 42, "NetPktJoin");
-static_assert(sizeof(NetPktWelcome) == 42, "NetPktWelcome");
+static_assert(sizeof(NetPktJoin) == 61, "NetPktJoin");
+static_assert(sizeof(NetPktWelcome) == 68, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
 static_assert(sizeof(NetPktStatus) == 84, "NetPktStatus");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -41,6 +59,9 @@ struct NetSessionState {
     char myName[NET_NAME_LEN];
     char status[200];
     unsigned char myCharacterId; // the player's chosen character model (0 = default)
+    int myHasCharacter;          // 1 = the player made or chose their character this session (JOIN carries it)
+    int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (guest side, WELCOME)
+    int peerSlot;                // the host's roster slot its peer is, or -1 (in-use bookkeeping)
     NetSocket sock; // the session's socket; NET_INVALID_SOCKET when closed
     NetAddr peer;   // the peer's address while joining or connected
     char peerAddrText[64];
@@ -98,6 +119,9 @@ static void net_ensure_init()
     s_net.peerDuelOn = 1; // assume the peer can duel until the handshake says otherwise
     s_net.myCharacterId = 0; // default character until the player chooses
     s_net.peerCharacterId = 0; // assume default until the handshake says otherwise
+    s_net.myHasCharacter = 0;
+    s_net.myCharacterAssigned = 0;
+    s_net.peerSlot = -1;
     strcpy(s_net.myName, "Captain");
 }
 
@@ -142,6 +166,12 @@ static void net_reset_peer()
     s_net.peerFireHead = 0;
     s_net.peerFireCount = 0;
     s_net.peerAbortMatch = 0;
+    // The host's roster: the peer's slot is free again. (A host that leaves entirely need not clear it -- the next
+    // Net_RosterLoad loads every slot free, and in-use is runtime only, never written.)
+    if (s_net.isHost && s_net.peerSlot >= 0) {
+        Net_RosterSetInUse(s_net.peerSlot, 0);
+    }
+    s_net.peerSlot = -1;
 }
 
 static void net_close_socket()
@@ -228,8 +258,6 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
 
     if (s_net.isHost && h->type == PKT_JOIN && len >= (int)sizeof(NetPktJoin)) {
         const NetPktJoin* j = (const NetPktJoin*)buf;
-        char nm[NET_NAME_LEN];
-        snprintf(nm, sizeof nm, "%s", j->name);
         if (s_net.peerPresent && !fromPeer) {
             NetPktReject r;
             net_fill_hdr(&r.h, PKT_REJECT);
@@ -242,15 +270,41 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.peer = from;
         }
         s_net.peerDuelOn = j->duel;
-        s_net.peerCharacterId = j->characterId;
+        // The roster: the joiner's device token keys a saved character. A slot already there is loaded as itself
+        // (the host's save is the authority) unless the joiner made its character this session, when the joiner's
+        // identity takes the slot; a token with no slot is made from what the joiner brought. The assigned identity
+        // rides the WELCOME so the guest plays what the host says it is.
+        int slot = Net_RosterAssign(j->token, j->name, j->characterId, j->flag, j->created);
+        const char* assignedName = j->name;
+        int assignedCharacterId = j->characterId;
+        int assignedFlag = j->flag;
+        if (slot >= 0) {
+            s_net.peerSlot = slot;
+            Net_RosterSetInUse(slot, 1);
+            NetRosterSlot rs;
+            Net_RosterGet(slot, &rs);
+            assignedName = rs.name;
+            assignedCharacterId = rs.characterId;
+            assignedFlag = rs.flag;
+        } else {
+            s_net.peerSlot = -1; // the roster is full: the guest plays what it brought, unsaved
+        }
+        // The host's view of the peer is the assigned identity -- the same one the WELCOME carries -- so a
+        // returning player is displayed as the character the roster loaded, not what its machine proposed in
+        // JOIN (STATUS carries no character id, so JOIN is the only place this could be set).
+        s_net.peerCharacterId = (unsigned char)assignedCharacterId;
+        s_net.peerFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
         NetPktWelcome w;
         memset(&w, 0, sizeof w);
         net_fill_hdr(&w.h, PKT_WELCOME);
         snprintf(w.name, sizeof w.name, "%s", s_net.myName);
         w.duel = (unsigned char)s_duelOn;
         w.characterId = s_net.myCharacterId;
+        snprintf(w.assignedName, sizeof w.assignedName, "%s", assignedName);
+        w.assignedCharacterId = (unsigned char)assignedCharacterId;
+        w.assignedFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
         net_send_to(from, &w, sizeof w);
-        net_peer_connected(nm);
+        net_peer_connected(assignedName);
         return;
     }
     if (!fromPeer)
@@ -265,6 +319,13 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             snprintf(nm, sizeof nm, "%s", w->name);
             s_net.peerDuelOn = w->duel;
             s_net.peerCharacterId = w->characterId;
+            // The host's roster assigned this player a character -- the saved slot's, or the joiner's own on a
+            // first join. It is what they play, over what this machine proposed in JOIN; the lobby syncs its copy
+            // of the identity from the view.
+            snprintf(s_net.myName, sizeof s_net.myName, "%s", w->assignedName);
+            s_net.myCharacterId = w->assignedCharacterId;
+            s_net.myFlag = w->assignedFlag <= 4 ? w->assignedFlag : 4;
+            s_net.myCharacterAssigned = 1;
             net_peer_connected(nm);
         }
         break;
@@ -381,6 +442,9 @@ static void net_host(int port)
     s_net.mode = NET_MODE_HOSTING;
     s_net.isHost = 1;
     s_net.port = port;
+    // The host is the save authority for the characters on it: load its roster (every slot free -- nobody is
+    // connected at start) so a returning player is recognised by device token.
+    Net_RosterLoad();
     net_collect_lan_ips();
     net_event("You are hosting on UDP port %d.", s_net.port);
 }
@@ -532,6 +596,9 @@ void Net_SessionTick()
         snprintf(j.name, sizeof j.name, "%s", s_net.myName);
         j.duel = (unsigned char)s_duelOn;
         j.characterId = s_net.myCharacterId;
+        snprintf(j.token, sizeof j.token, "%s", Net_TokenGet());
+        j.flag = (unsigned char)s_net.myFlag;
+        j.created = (unsigned char)(s_net.myHasCharacter ? 1 : 0);
         net_send_to(s_net.peer, &j, sizeof j);
         s_net.lastJoinSent = t;
         if (t - s_net.joinStarted > 10000) {
@@ -613,6 +680,12 @@ void Net_CmdSetCharacterId(unsigned char characterId)
 {
     net_ensure_init();
     s_net.myCharacterId = characterId;
+}
+
+void Net_CmdSetHasCharacter(bool created)
+{
+    net_ensure_init();
+    s_net.myHasCharacter = created ? 1 : 0;
 }
 
 // The state send's throttle, ms: the mod's battle STATE went at 20 Hz, and so does ours.
@@ -770,6 +843,7 @@ void Net_GetView(NetView* v)
     snprintf(v->status, sizeof v->status, "%s", s_net.status);
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);
     v->myCharacterId = s_net.myCharacterId;
+    v->myCharacterAssigned = s_net.myCharacterAssigned;
     v->peerPresent = s_net.peerPresent;
     snprintf(v->peerName, sizeof v->peerName, "%s", s_net.peerName);
     v->peerCharacterId = s_net.peerCharacterId;
