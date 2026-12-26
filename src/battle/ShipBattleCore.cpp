@@ -2683,6 +2683,17 @@ int DoShipBattleCore(int forReal)
                                    0);
                     g_battleEndCode = BEC_Quit;
                 }
+                // The peer's state has gone stale -- they froze, crashed or went away without leaving (the session
+                // would drop the quiet peer at 6 s, but that leaves this battle hanging over a puppet stuck where it
+                // was). Call it off, as the ABORT does. -1 (no state yet) does not count: the battle has only just
+                // started and the first STATE is on its way.
+                else if (pvpPeerAge > 4000) {
+                    g_textFormatter.SetText("Your opponent has gone away.\n");
+                    WordWrap(32, 0);
+                    ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0,
+                                   0);
+                    g_battleEndCode = BEC_Quit;
+                }
                 NetShipState own;
                 memset(&own, 0, sizeof own);
                 BattleShip& player = g_battleShips[0];
