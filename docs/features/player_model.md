@@ -63,10 +63,12 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   walk-then-stand). The camera frames once, on the first frame, so a walking character would drift out of the slot;
   the preview holds the animation's still frame instead - 3s in, past the walk and before the head turns - for a
   static stand, arms at the sides, head in line with the hips, facing east. The camera stands east of it, so the face
-  is in view, and the model is yawed about 40 degrees for a three-quarter view. The sign-on wait (event 1002) is
-  static too but holds the turn's end pose, head twisted over the shoulder. The camera's side, the model's yaw, the
-  held frame and the light's turn and tilt are tunable constants at the top of the block, for the eye. Cycling the
-  pick reloads the preview; where it is not there (no texture, a failed load) the fixed portrait stands in.
+  is in view, raised above the character's middle and tipped down to look back at it - a portrait taken at or above
+  eye level - and the model is yawed about 35 degrees for a three-quarter view. The sign-on wait (event 1002) is
+  static too but holds the turn's end pose, head twisted over the shoulder. The camera's side and rise, the model's
+  yaw, the held frame and the light's turn and tilt are tunable constants at the top of the block, for the eye.
+  Cycling the pick reloads the preview; where it is not there (no texture, a failed load) the fixed portrait stands
+  in.
 - **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
   `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
   nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
@@ -95,8 +97,9 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   the longest names); whether the row reads well above the portrait, and what the name should say ("yerself"
   included), is the user's call after the tablet check. The preview's framing, light, pose and the character's facing
   are likewise the user's eyes: the constants at the top of the block in `menu/NewGame.cpp` (`s_signupPreviewFov`,
-  `s_signupPreviewFit`, `s_signupPreviewCameraSide`, `s_signupPreviewModelYaw`, `s_signupPreviewAnimation`,
-  `s_signupPreviewHoldMs`, `s_signupPreviewLightTurn`, `s_signupPreviewLightTilt`) are where they are tuned.
+  `s_signupPreviewFit`, `s_signupPreviewCameraSide`, `s_signupPreviewCameraRise`, `s_signupPreviewModelYaw`,
+  `s_signupPreviewAnimation`, `s_signupPreviewHoldMs`, `s_signupPreviewLightTurn`, `s_signupPreviewLightTilt`)
+  are where they are tuned.
 - **The governor's T-pose and the victory scene's missing model.** Both appear only with a chosen appearance (the
   duels and the tavern check out). The governor (`pc_govm.kfm`) loads with `SMF_BACKGROUND` and no
   `SMF_LOAD_ANIMATIONS`, so its animations defer to the lazy `GetAnimation` -> `LoadAnimations(this, 1, code)` path,

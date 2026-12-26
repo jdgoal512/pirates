@@ -1,6 +1,7 @@
 #include "menu/NewGame.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <new>
 
 #include "audio/AudioControl.h"
@@ -180,7 +181,12 @@ static const float s_signupPreviewFit = 0.9f;
 // positive here, so a positive yaw turns the east-facing character toward the south, its own right. Both are for the
 // eye.
 static const int s_signupPreviewCameraSide = 1;
-static const float s_signupPreviewModelYaw = 40.0f;
+static const float s_signupPreviewModelYaw = 35.0f;
+// How far the camera stands above the character's middle, world units. It looks back down at the character from
+// there, so this is also its angle down: 0 is a level shot at waist height (a shot from the ground). The character's
+// eyes sit ~70 units up and the bound's centre -- where the camera stood before -- ~35, half its height, so a rise
+// of ~35 is eye level and 40 just above it. For the eye.
+static const float s_signupPreviewCameraRise = 40.0f;
 // The sun's turn and tilt, degrees, in CreateSceneLights' convention (turn about z, tilt about y; a negative tilt
 // is down): the portrait's own light, off the scene's.
 static const float s_signupPreviewLightTurn = 0.0f;
@@ -314,12 +320,15 @@ static void FrameSignupPreviewCamera() {
         offset = NiPoint3(0.0f, -distance, 0.0f);  // stands south of the character, looking north
         break;
     }
-    NiMatrix3 rotation = basis;
-    if (heading != 0.0f) {
-        NiMatrix3 turn;
-        turn.MakeYRotation(heading * s_signupPreviewDegToRad);
-        rotation = basis * turn;
-    }
+    // Stand above the character's middle and tip the view down to look back at it, so the shot is taken at or above
+    // eye level rather than level with its waist. The pitch is a MakeZRotation about the camera's own right axis (a
+    // positive angle looks down), by the angle that brings the centre back into view.
+    offset.z += s_signupPreviewCameraRise;
+    NiMatrix3 turn;
+    turn.MakeYRotation(heading * s_signupPreviewDegToRad);
+    NiMatrix3 pitch;
+    pitch.MakeZRotation(atan2(s_signupPreviewCameraRise, distance));
+    NiMatrix3 rotation = basis * turn * pitch;
     s_signupPreviewCamera->SetTranslate(center + offset);
     s_signupPreviewCamera->SetRotate(rotation);
     AnimateCamera(s_signupPreviewCamera, 0.0f);
