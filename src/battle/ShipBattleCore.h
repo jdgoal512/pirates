@@ -88,4 +88,21 @@ __forceinline int PlunderSceneLight()
 // question is cancelled, 0 when the battle ended in a boarding, else g_battleEndCode.
 int DoShipBattleCore(int forReal);
 
+// The PvP battle (Phase 1; net/NetSession.h). g_bPvpBattle is set by DoPvpBattle while a net battle runs: the battle
+// loop then seeds its setup from g_pvpMatchSeed, drives the enemy ship (side 1) from the peer's STATE packets instead
+// of the ship AI, sends its own ship's state and broadsides, and resolves the peer's broadsides against its own ship.
+// Damage is owner-authoritative -- each ship's hull and crew are decided on the PC that owns it, and the peer's STATE
+// carries the result back (NetSession.h's NetFireRx). The non-PvP build never sets either, so the battle runs as it
+// always has.
+extern int g_bPvpBattle;
+extern int g_pvpMatchSeed;
+
+#ifdef PIRATES_PVP
+// Runs the PvP battle for an armed match: matchId is the id Net_CmdArmMatch (host) or Net_GetArmedId (guest) gave,
+// seed seeds the setup (both sides draw the same numbers from it) and difficulty is the game's eDifficulty scale,
+// 0..4. Both sides run it for the same match. Puts the session in and out of battle around DoShipBattleCore and tells
+// the peer the battle is over on the way out. Returns DoShipBattleCore's result, or -1 when there is no session.
+int DoPvpBattle(unsigned int matchId, int seed, int difficulty);
+#endif
+
 #endif
