@@ -623,7 +623,8 @@ enum {
 unsigned int Net_CmdArmMatch(int seed, int difficulty)
 {
     net_ensure_init();
-    if (s_net.mode != NET_MODE_HOSTING || !s_net.peerPresent)
+    // A connected host with its peer (the mode reads CONNECTED once the guest has joined).
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent)
         return 0;
     do {
         s_net.matchCounter++;
@@ -641,7 +642,8 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty)
 void Net_CmdDisarmMatch()
 {
     net_ensure_init();
-    if (s_net.mode != NET_MODE_HOSTING)
+    // The host's, while its peer is connected: the guest picks the disarm up from STATUS.
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
         return;
     s_net.armed.id = 0;
     net_send_status();

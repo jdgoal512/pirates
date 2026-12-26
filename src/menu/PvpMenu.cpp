@@ -288,21 +288,32 @@ void RunPvpMenu()
             PvpBuildLobbyText(text, sizeof text, v);
         }
         g_hudTextSize = PVP_MENU_TEXT_SIZE;
-        g_textFormatter.SetText("%s", text);
+        // ShowMessageBox reads its text from g_strBuffer; copy the lobby's in as it is. TextFormatter::SetText is
+        // not for this: its format is the game's @ tokens, and the text here carries a peer's name and address.
+        strncpy(g_strBuffer, text, sizeof(g_strBuffer) - 1);
+        g_strBuffer[sizeof(g_strBuffer) - 1] = '\0';
         int width = (int)MeasureTextScaled(NULL, g_strBuffer);
-        // The guest's connected lobby spins on the host's armed match: the box times out every PVP_SPIN_MS (a
-        // STATUS's period) instead of waiting for the player, so the loop can check for a new armed id between
-        // draws -- the ping keeps updating live too.
-        unsigned int timeoutMs = (v.mode == NET_MODE_CONNECTED && !v.isHost) ? PVP_SPIN_MS : (unsigned int)g_msInMenu;
+        // The box spins while the session is in a state the player is waiting through: hosting for a join, joining
+        // for the welcome, the connected guest watching for the host's armed match (it checks for a new armed id
+        // each spin, and the ping reads live), the host's first moments connected until the ping reads, and the
+        // join screen while the network has found no games yet (so the list fills in by itself). Each spin rebuilds
+        // the text, so the screen follows the session on its own; the connected host's box then stays put, so its
+        // choices keep the player's highlight.
+        bool spin = v.mode == NET_MODE_HOSTING || v.mode == NET_MODE_JOINING
+                    || (v.mode == NET_MODE_CONNECTED && (!v.isHost || v.pingMs < 0))
+                    || (state == PVP_STATE_JOIN && v.mode == NET_MODE_IDLE && v.nFound == 0);
+        unsigned int timeoutMs = spin ? PVP_SPIN_MS : (unsigned int)g_msInMenu;
         int choice = ShowMessageBox(g_hudWidth / 2 - width / 2, PVP_MENU_Y | 1, "pauseMenuBG.dds", 0, timeoutMs,
                                     NULL, NULL, -1, false, false);
-        if (choice == MBR_TIMED_OUT && v.mode == NET_MODE_CONNECTED && !v.isHost) {
-            unsigned int id = Net_GetArmedId();
-            if (id != 0 && id != lastArmed) {
-                int seed = 0, difficulty = 0, mirror = 0;
-                Net_GetArmedMatch(&seed, &difficulty, &mirror);
-                lastArmed = id;
-                DoPvpBattle(id, seed, difficulty);
+        if (choice == MBR_TIMED_OUT && spin) {
+            if (v.mode == NET_MODE_CONNECTED && !v.isHost) {
+                unsigned int id = Net_GetArmedId();
+                if (id != 0 && id != lastArmed) {
+                    int seed = 0, difficulty = 0, mirror = 0;
+                    Net_GetArmedMatch(&seed, &difficulty, &mirror);
+                    lastArmed = id;
+                    DoPvpBattle(id, seed, difficulty);
+                }
             }
             continue;
         }
