@@ -36,8 +36,10 @@ struct NetView {
     int port;
     char status[200]; // the last notable event, plain ASCII ("You are hosting on UDP port 27960.")
     char myName[NET_NAME_LEN];
+    unsigned char myCharacterId; // this player's chosen character model (0 = default)
     int peerPresent;
     char peerName[NET_NAME_LEN];
+    unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
     char peerAddr[64]; // ip:port
     int peerWhere;      // eNetWhere
     int peerInBattle;
@@ -70,6 +72,8 @@ void Net_CmdSetFlag(int flag);  // nationality, 0..4
 void Net_CmdSetMirror(int mirror);
 // Turns LAN discovery on or off (the guest side's list of games to join).
 void Net_CmdSetDiscovery(bool on);
+// Sets this player's chosen character model (0 = default, from the signup sheet).
+void Net_CmdSetCharacterId(unsigned char characterId);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
 

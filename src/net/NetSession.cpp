@@ -22,8 +22,8 @@
 // wire. The asserts live here, not in the header, because the header is included by builds that never compile the
 // net code and cl 13.10 has no static_assert.
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
-static_assert(sizeof(NetPktJoin) == 41, "NetPktJoin");
-static_assert(sizeof(NetPktWelcome) == 41, "NetPktWelcome");
+static_assert(sizeof(NetPktJoin) == 42, "NetPktJoin");
+static_assert(sizeof(NetPktWelcome) == 42, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
 static_assert(sizeof(NetPktStatus) == 84, "NetPktStatus");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -40,11 +40,13 @@ struct NetSessionState {
     int mode, isHost, port;
     char myName[NET_NAME_LEN];
     char status[200];
+    unsigned char myCharacterId; // the player's chosen character model (0 = default)
     NetSocket sock; // the session's socket; NET_INVALID_SOCKET when closed
     NetAddr peer;   // the peer's address while joining or connected
     char peerAddrText[64];
     int peerPresent;
     char peerName[NET_NAME_LEN];
+    unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
     int peerWhere, peerInBattle;
     int peerDuelOn; // the peer's sword-duel capability (exchanged in JOIN/WELCOME); 1 until known
     unsigned int peerBattleMatch;
@@ -82,6 +84,8 @@ static void net_ensure_init()
     s_net.discSock = NET_INVALID_SOCKET;
     s_net.pingMs = -1;
     s_net.peerDuelOn = 1; // assume the peer can duel until the handshake says otherwise
+    s_net.myCharacterId = 0; // default character until the player chooses
+    s_net.peerCharacterId = 0; // assume default until the handshake says otherwise
     strcpy(s_net.myName, "Captain");
 }
 
@@ -221,11 +225,13 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.peer = from;
         }
         s_net.peerDuelOn = j->duel;
+        s_net.peerCharacterId = j->characterId;
         NetPktWelcome w;
         memset(&w, 0, sizeof w);
         net_fill_hdr(&w.h, PKT_WELCOME);
         snprintf(w.name, sizeof w.name, "%s", s_net.myName);
         w.duel = (unsigned char)s_duelOn;
+        w.characterId = s_net.myCharacterId;
         net_send_to(from, &w, sizeof w);
         net_peer_connected(nm);
         return;
@@ -241,6 +247,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             char nm[NET_NAME_LEN];
             snprintf(nm, sizeof nm, "%s", w->name);
             s_net.peerDuelOn = w->duel;
+            s_net.peerCharacterId = w->characterId;
             net_peer_connected(nm);
         }
         break;
@@ -474,6 +481,7 @@ void Net_SessionTick()
         net_fill_hdr(&j.h, PKT_JOIN);
         snprintf(j.name, sizeof j.name, "%s", s_net.myName);
         j.duel = (unsigned char)s_duelOn;
+        j.characterId = s_net.myCharacterId;
         net_send_to(s_net.peer, &j, sizeof j);
         s_net.lastJoinSent = t;
         if (t - s_net.joinStarted > 10000) {
@@ -551,6 +559,12 @@ void Net_SetWhere(int where)
     s_net.myWhere = where;
 }
 
+void Net_CmdSetCharacterId(unsigned char characterId)
+{
+    net_ensure_init();
+    s_net.myCharacterId = characterId;
+}
+
 void Net_GetView(NetView* v)
 {
     net_ensure_init();
@@ -560,8 +574,10 @@ void Net_GetView(NetView* v)
     v->port = s_net.port;
     snprintf(v->status, sizeof v->status, "%s", s_net.status);
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);
+    v->myCharacterId = s_net.myCharacterId;
     v->peerPresent = s_net.peerPresent;
     snprintf(v->peerName, sizeof v->peerName, "%s", s_net.peerName);
+    v->peerCharacterId = s_net.peerCharacterId;
     snprintf(v->peerAddr, sizeof v->peerAddr, "%s", s_net.peerAddrText);
     v->peerWhere = s_net.peerWhere;
     v->peerInBattle = s_net.peerInBattle;

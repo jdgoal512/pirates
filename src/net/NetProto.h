@@ -84,12 +84,14 @@ struct NetPktJoin {
     char name[NET_NAME_LEN];
     unsigned char duel; // 1 = the joiner can run the sword duel; 0 until the duel chunk lands (the byte stays,
                         // so the format does not change when it does)
+    unsigned char characterId; // the player's chosen character model (0 = default, from the signup sheet)
 };
 
 struct NetPktWelcome {
     NetPktHdr h;
     char name[NET_NAME_LEN];
     unsigned char duel; // 1 = the host can run the sword duel (as above)
+    unsigned char characterId; // the host's chosen character model (0 = default)
 };
 
 struct NetPktReject {
