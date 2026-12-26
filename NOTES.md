@@ -5456,3 +5456,17 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   other rows model role and hull family, not rig (the square frigate beats the lateen barque downwind, 7 against
   5) - a lone exception, tried at the user's request. Her pedia needed no change: "directly upwind she is
   stopped" and "downwind she is no faster than the great galleons" both still read true at 5 against their 6.
+
+## 2026-12-26: the Galleass's oars toned to 100 - the light-air advantage, not a sprint (DC)
+
+- s_galleassRowSpeed 150 -> 100 (DcShips.cpp). The user, playing her after the lateen row, found she does
+  especially well in the angles others do poorly in and becomes unstoppable once she gets control of the
+  positioning; the map's wind scaling is half of why (MoveShip.cpp's handling formula cuts her sail speed in
+  light air while the oars' bonus is a fixed additive). At 150 the oars were loud in that gap: +112 at the
+  battle's calmest wind (4), +150 in a dead calm, which put a dead-calm run at 750 and a light-air beam reach
+  well past her station. At 100: +75 at battle wind 4, +50 at wind 8, and a dead-calm run of 500 + 100 = 600,
+  exactly the brig line's top and never past it. She still moves where the wind fails her - the identity - but
+  the oars are an advantage and not a sprint. The taper (s_galleassRowWindMax 16) and the hull-damage fade are
+  untouched. Her pedia quotes no numbers and needed no change. Against the barque whose hull she draws, her row
+  is now the barque's exactly except the 56 and 79 degree columns (4,5 against its 3,4); if she still reads as
+  dominant on position, the next dial is the 79 column down to the barque's 4, to be judged after feeling 100.
