@@ -152,7 +152,7 @@ static const int s_signupContinueZ = -10;
 // arrow buttons (the quest pages' and the options' sails and flags use the same); the name between them says who the
 // player will be. Positions in the sheet's 640 x 480 units, as the rest of the sheet.
 static const int s_signupAppearanceLeftX = 36;
-static const int s_signupAppearanceRightX = 200;
+static const int s_signupAppearanceRightX = 160;
 static const int s_signupAppearanceY = 17;
 static const int s_signupAppearanceNameX = 118;
 static const int s_signupAppearanceNameY = 6;
