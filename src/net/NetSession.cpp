@@ -114,6 +114,13 @@ struct NetSessionState {
     int peerFireHead;  // the ring's next write slot
     int peerFireCount; // unread entries, up to NET_FIRE_RX
     unsigned int peerAbortMatch; // the match the peer called off (0 = none); Net_GetPeerAbort clears it
+    // The duel chunk's handshake (Phase 2b): the guest's combat slice (host side, from its DUELREQ) and the duel
+    // start (guest side, from DUELSTART). The duel is host-authoritative; the input/state streaming (PKT_DUELIN /
+    // PKT_DUELSTATE) lands with the duel sync.
+    NetDuelSlice peerDuelSlice; // the guest's combat slice (host side)
+    int peerDuelSliceValid;     // 1 once the guest's DUELREQ has arrived
+    NetDuelArgs duelStart;      // the duel's setup (guest side, from DUELSTART)
+    unsigned int duelStartId;   // the match id of the duel start received (guest side), 0 = none
     char lanIps[160];
     unsigned int lanAddrs[8]; // this machine's LAN addresses, in network order
     int nLan;
@@ -192,6 +199,9 @@ static void net_reset_peer()
     s_net.peerFireHead = 0;
     s_net.peerFireCount = 0;
     s_net.peerAbortMatch = 0;
+    // The duel handshake goes with the peer: the guest's slice and any duel start it sent are stale.
+    s_net.peerDuelSliceValid = 0;
+    s_net.duelStartId = 0;
     // The host's roster: the peer's slot is free again. (A host that leaves entirely need not clear it -- the next
     // Net_RosterLoad loads every slot free, and in-use is runtime only, never written.)
     if (s_net.isHost && s_net.peerSlot >= 0) {
@@ -542,8 +552,31 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                 s_net.peerAbortMatch = p->match;
         }
         break;
+    case PKT_DUELREQ:
+        // The guest's combat slice, sent once it is in the battle (the duel chunk), so the host has it ready for the
+        // duel the boarding forces. Only this side's match; a repeat for the same match just refreshes the slice.
+        if (len >= (int)sizeof(NetPktDuelReq) && s_net.isHost && s_net.inBattleMatch != 0) {
+            const NetPktDuelReq* p = (const NetPktDuelReq*)buf;
+            if (p->match == s_net.inBattleMatch) {
+                s_net.peerDuelSlice = p->slice;
+                s_net.peerDuelSliceValid = 1;
+            }
+        }
+        break;
+    case PKT_DUELSTART:
+        // The host's duel setup, sent when the boarding forces the duel (the duel chunk). The guest acts on a new
+        // match id -- it remembers the id it last acted on, so this only needs to carry the current one.
+        if (len >= (int)sizeof(NetPktDuelStart) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+            const NetPktDuelStart* p = (const NetPktDuelStart*)buf;
+            if (p->match != 0) {
+                s_net.duelStart = p->a;
+                s_net.duelStartId = p->match;
+            }
+        }
+        break;
     default:
-        // PKT_BOARD / PKT_DUEL*: the wire format is in NetProto.h; the boarding and duel chunks handle them.
+        // PKT_BOARD and the duel sync's PKT_DUELIN / PKT_DUELSTATE: the wire format is in NetProto.h; the duel sync
+        // chunk handles them.
         break;
     }
 }
@@ -998,6 +1031,58 @@ unsigned int Net_GetPeerAbort()
     unsigned int match = s_net.peerAbortMatch;
     s_net.peerAbortMatch = 0; // one-shot: the battle polls every frame and acts once
     return match;
+}
+
+// --- The duel chunk's handshake (Phase 2b). The session carries the combat slice and the duel setup; the game code
+// fills and reads them (it owns g_player and the battle's ships, as it owns the ship state Net_SendState sends). ---
+
+void Net_SendDuelReq(unsigned int match, const NetDuelSlice* slice)
+{
+    net_ensure_init();
+    // The guest's, for the battle it is in. The host keeps the slice for the duel the boarding forces.
+    if (!slice || s_net.isHost || s_net.mode != NET_MODE_CONNECTED || match == 0)
+        return;
+    NetPktDuelReq p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELREQ);
+    p.match = match;
+    p.slice = *slice;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+int Net_GetPeerDuelSlice(NetDuelSlice* out)
+{
+    net_ensure_init();
+    if (!s_net.peerDuelSliceValid)
+        return 0;
+    if (out)
+        *out = s_net.peerDuelSlice;
+    return 1;
+}
+
+int Net_CmdStartDuel(const NetDuelArgs* args)
+{
+    net_ensure_init();
+    // The host's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates it both ways.
+    if (!args || !s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent || s_net.inBattleMatch == 0)
+        return 0;
+    NetPktDuelStart p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELSTART);
+    p.match = s_net.inBattleMatch;
+    p.a = *args;
+    net_send_to(s_net.peer, &p, sizeof p);
+    return 1;
+}
+
+unsigned int Net_GetDuelStart(NetDuelArgs* out)
+{
+    net_ensure_init();
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
+        return 0;
+    if (out)
+        *out = s_net.duelStart;
+    return s_net.duelStartId;
 }
 
 void Net_GetView(NetView* v)

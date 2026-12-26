@@ -148,6 +148,26 @@ int Net_ReadPeerFires(NetFireRx* out, int max);
 // The match id the peer called off, 0 for none. One-shot: reading it clears it, so the battle's poll acts once.
 unsigned int Net_GetPeerAbort();
 
+// --- The duel chunk's plumbing (Phase 2b: boarding → sword duel). The duel is host-authoritative (decided
+// 2026-12-26): the host runs both fighters and streams their state; the guest sends inputs and renders. The combat
+// slice is what the duel reads from g_player beyond the handshake's appearance/name/nation (docs/features/multiplayer.md
+// Phase 2b task 1); the game code fills it and passes it in -- the session never touches g_player, as it never
+// touches the battle's ships either (Net_SendState takes the ship state the battle reads). ---
+
+// The guest's combat slice, sent as a DUELREQ (guest side) once it is in the battle, so the host has it ready when
+// the boarding forces the duel. The host stores it and reads it back with Net_GetPeerDuelSlice.
+void Net_SendDuelReq(unsigned int match, const NetDuelSlice* slice);
+// The peer's duel slice the host received (host side); fills out and returns 1 if one has arrived, 0 if not.
+int Net_GetPeerDuelSlice(NetDuelSlice* out);
+// Starts the duel (host only, peer connected): the host's battle code fills args -- both combat slices (its own from
+// g_player, the guest's from Net_GetPeerDuelSlice), the seed, the stage, and the crew/level/nation of each -- and
+// this sends it as a DUELSTART, out now rather than on the tick. Returns 1 if sent, 0 if it could not.
+int Net_CmdStartDuel(const NetDuelArgs* args);
+// The duel start the guest received (guest side): fills out and returns its match id, 0 for none. The guest's battle
+// acts on a new id (as it does on a new Net_GetArmedId); it remembers the id it last acted on, so this does not
+// clear. A new id means "the boarding forced a duel -- leave the battle and join it."
+unsigned int Net_GetDuelStart(NetDuelArgs* out);
+
 // Copies the session out for the menu.
 void Net_GetView(NetView* v);
 
