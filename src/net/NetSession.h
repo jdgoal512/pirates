@@ -107,7 +107,8 @@ void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror);
 
 // This side is in a battle with the given match id; 0 for none. STATUS carries it (the inBattle flag and the
 // battleMatch id), and it gates the STATE/FIRE/ABORT packets both ways: packets for another match are dropped.
-// The battle chunk calls Net_SetWhere(NET_WHERE_BATTLE) alongside, and back to where it was at the end.
+// A non-zero id starts the match from a clean receive side (the last match's state, unread fires and call-off
+// cleared). The battle chunk calls Net_SetWhere(NET_WHERE_BATTLE) alongside, and back to where it was at the end.
 void Net_CmdSetInBattle(unsigned int matchId);
 
 // Sends this ship's state for the peer's puppet, throttled to 20 Hz inside the session (the battle loop may call

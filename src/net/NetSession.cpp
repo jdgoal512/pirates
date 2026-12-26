@@ -540,7 +540,7 @@ void Net_SessionTick()
         }
     }
     if (s_net.mode == NET_MODE_CONNECTED) {
-        if (t - s_net.lastRecv > 6000) {
+        if ((int)(t - s_net.lastRecv) > 6000) {
             net_event("Lost the connection to %s.", s_net.peerName);
             if (s_net.isHost) {
                 net_reset_peer();
@@ -670,6 +670,15 @@ void Net_CmdSetInBattle(unsigned int matchId)
 {
     net_ensure_init();
     s_net.inBattleMatch = matchId;
+    if (matchId != 0) {
+        // A new match starts from a clean receive side: the last battle's STATE, unread FIREs and call-off would
+        // otherwise read as this one's (the stale-state check fired on the very first frame of a rematch).
+        s_net.peerStateAt = 0;
+        s_net.peerFireHead = 0;
+        s_net.peerFireCount = 0;
+        s_net.peerAbortMatch = 0;
+        s_net.lastStateSent = 0;
+    }
 }
 
 void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB)

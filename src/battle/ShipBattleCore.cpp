@@ -2546,6 +2546,15 @@ int DoShipBattleCore(int forReal)
                         }
                         break;
                     case BIN_Escape:
+#ifdef PIRATES_PVP
+                        // No pause menu in a net battle: it freezes this side's STATE (the peer's puppet goes stale and
+                        // their side calls the match off), and its quit paths return past DoPvpBattle's ABORT and
+                        // disarm. Escape leaves the match instead, which is what the peer's ABORT does here.
+                        if (g_bPvpBattle) {
+                            g_battleEndCode = BEC_Quit;
+                            break;
+                        }
+#endif
                         g_pPauseMenu->Run(PMP_Options, false, false, true);
                         for (int side = 0; side < BATTLE_SIDES; side++) {
                             for (int slot = 0; slot < BATTLE_MODEL_SLOTS; slot++) {
