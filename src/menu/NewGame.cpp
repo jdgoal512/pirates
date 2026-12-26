@@ -174,22 +174,26 @@ static const int s_signupPreviewHeight = 512;
 static const float s_signupPreviewFov = 35.0f;
 static const float s_signupPreviewFit = 0.9f;
 // Which way the camera stands around the +z-up character: 0 south of it looking north, 1 east looking west, 2 north
-// looking south, 3 west looking east. The idle pose played below faces west-northwest -- about 160 degrees from +x,
-// read off the pack's s1_idle .kf -- so side 3 (west) looks at the face in a ~20-degree three-quarter view. The
-// character's own yaw, degrees, turns the model and its lights together (a turntable's light) to square it to the
-// camera; MakeZRotation is clockwise-positive here, so squaring this pose to due west wants a negative yaw. Both
-// are for the eye.
-static const int s_signupPreviewCameraSide = 3;
-static const float s_signupPreviewModelYaw = 0.0f;
+// looking south, 3 west looking east. The stand held below faces east -- a few degrees from +x, read off the pack's
+// interactive_intro_s1 .kf -- so side 1 (east) looks at the face. The character's own yaw, degrees, turns the model
+// and its lights together (a turntable's light) off dead-on for a three-quarter view; MakeZRotation is clockwise-
+// positive here, so a positive yaw turns the east-facing character toward the south, its own right. Both are for the
+// eye.
+static const int s_signupPreviewCameraSide = 1;
+static const float s_signupPreviewModelYaw = 40.0f;
 // The sun's turn and tilt, degrees, in CreateSceneLights' convention (turn about z, tilt about y; a negative tilt
 // is down): the portrait's own light, off the scene's.
 static const float s_signupPreviewLightTurn = 0.0f;
 static const float s_signupPreviewLightTilt = -45.0f;
-// The pose the preview plays: the sign-on wait, event 1002 of the player's manifests (IntroScene's
-// s_introAnimSignOnWait) -- the character stands still facing west-northwest, about 160 degrees from +x, which the
-// camera above looks at. The sign-on turn (event 1001) sweeps 180 degrees and snaps back when looped, so it shows
-// the face only part of the time; the wait's t=0 and end poses are the same, so its loop is seamless.
-static const int s_signupPreviewAnimation = 1002;
+// The pose the preview holds: the player's neutral stand, event 1000 of the manifests -- interactive_intro_s1, a
+// walk-then-stand. Its still frame is the neutral stand -- arms at the sides, head in line with the hips, facing
+// east. The sign-on wait (event 1002) is also static, but holds the turn's end pose with the head twisted ~100
+// degrees over the shoulder, so it is not used here.
+static const int s_signupPreviewAnimation = 1000;
+// Milliseconds into the animation the preview holds. s1 walks for its first ~2s and then stands; the camera frames
+// once, on the first frame, so a walking character would drift out of the slot -- holding the still frame (3s in,
+// past the walk and before the head turns to look around) keeps it centered and neutral. For the eye.
+static const float s_signupPreviewHoldMs = 3000.0f;
 static const float s_signupPreviewDegToRad = 3.14159265358979323846f / 180.0f;
 
 static NiNodePtr s_signupPreviewRoot;
@@ -329,10 +333,13 @@ static void RenderSignupPreview() {
     if (s_signupPreviewModel == NULL || s_signupPreviewTexture == NULL) {
         return;
     }
-    s_signupPreviewAnimMs += (float)g_elapsedScaledInputLogTimeMs;
+    // Held, not played: s1 (event 1000) is a walk-then-stand and the camera frames once, on the first frame, so a
+    // walking character would drift out of the slot. Holding s1's still frame (s_signupPreviewHoldMs) gives the
+    // static neutral stand; to play the walk instead, advance this by g_elapsedScaledInputLogTimeMs.
+    s_signupPreviewAnimMs = s_signupPreviewHoldMs;
     // The pack's .nif bakes a ~90-degree yaw into the model root, which would show the character side-on. The scene
-    // draw and DrawHudModel reset the root to identity for the same reason; an animation that poses the root still
-    // wins, as in game -- the wait's KF poses the root, so the facing comes from the animation, not the baked yaw.
+    // draw and DrawHudModel reset the root to identity for the same reason. The s1 .kf keys the root identity and
+    // poses the hips and limbs, so the east-facing stand comes from the animation, not the baked yaw.
     s_signupPreviewModel->GetRoot()->SetRotate(NiMatrix3::IDENTITY);
     s_signupPreviewModel->SetAnimationTime(s_signupPreviewAnimation, s_signupPreviewAnimMs);
     s_signupPreviewRoot->Update(0.0f, true);
