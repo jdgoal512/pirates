@@ -45,10 +45,12 @@ static const unsigned int s_pvpWhite = 0xffffffff;
 static const unsigned int s_pvpPromptColour = 0xffffff80;
 
 // What the lobby is showing: the session's own modes, plus the join sub-screen (the LAN's games to pick from, or the
-// address typed by hand).
+// address typed by hand), plus the roster pick (the list chunk: the host's saved characters, when the joiner's device
+// token matched no slot and it made no character).
 enum ePvpScreenState {
     PVP_STATE_LOBBY = 0,
     PVP_STATE_JOIN,
+    PVP_STATE_CHOOSE,
 };
 
 // The character this player created in the lobby (Phase 2, docs/features/multiplayer.md): the PvP identity, in
@@ -197,6 +199,32 @@ static void PvpBuildJoinText(char* text, int textLen, const NetView& v)
         }
     }
     snprintf(text, textLen, "Join A Game\n\nGames found on your network:\n%s\n Enter Address Manually\n Back\n", games);
+}
+
+// The roster pick (the list chunk): the host's saved characters as options, then a new character while a slot is
+// free, then back. The host offered this roster because this joiner's device token matched no slot and it made no
+// character; the pick decides who it plays. Once the pick is made (chooseSlot), the host's answer is waited through
+// and Cancel backs out.
+static void PvpBuildChooseText(char* text, int textLen, const NetView& v)
+{
+    if (v.chooseSlot != -2) {
+        snprintf(text, textLen, "PvP Battle\n\n%s\nWaiting for the host ...\n\n Cancel\n", v.status);
+        return;
+    }
+    char lines[1536];
+    int n = 0;
+    for (int i = 0; i < v.rosterCount; i++) {
+        n += snprintf(lines + n, sizeof lines - (unsigned)n, " %s  (%s, %s)\n", v.roster[i].name,
+                      PvpCharacterName(v.roster[i].characterId), PvpFlagName(v.roster[i].flag));
+        if (n >= (int)sizeof lines - 1) {
+            break;
+        }
+    }
+    if (v.rosterFree > 0) {
+        n += snprintf(lines + n, sizeof lines - (unsigned)n, " New Character\n");
+    }
+    snprintf(text, textLen,
+             "PvP Battle\n\nThe host has these saved characters:\n%s\n Back\n", lines);
 }
 
 // The text field, typed like the signup sheet's name (menu/NewGame.cpp's EnterPlayerName and EnterShipName): the
@@ -472,8 +500,18 @@ void RunPvpMenu()
             s_pvpIdentity.appearance = v.myCharacterId;
             s_pvpIdentity.flag = v.myFlag;
         }
+        // The roster pick (the list chunk): while the host has offered its roster and this joiner is still joining,
+        // the pick screen takes the lobby's place; once the host answers (WELCOME) or the pick is backed out of, the
+        // lobby's screens do.
+        if (v.selecting && v.mode == NET_MODE_JOINING) {
+            state = PVP_STATE_CHOOSE;
+        } else if (state == PVP_STATE_CHOOSE) {
+            state = PVP_STATE_LOBBY;
+        }
         if (state == PVP_STATE_JOIN) {
             PvpBuildJoinText(text, sizeof text, v);
+        } else if (state == PVP_STATE_CHOOSE) {
+            PvpBuildChooseText(text, sizeof text, v);
         } else {
             PvpBuildLobbyText(text, sizeof text, v);
         }
@@ -485,11 +523,14 @@ void RunPvpMenu()
         int width = (int)MeasureTextScaled(NULL, g_strBuffer);
         // The box spins while the session is in a state the player is waiting through: hosting for a join, joining
         // for the welcome, the connected guest watching for the host's armed match (it checks for a new armed id
-        // each spin, and the ping reads live), the host's first moments connected until the ping reads, and the
-        // join screen while the network has found no games yet (so the list fills in by itself). Each spin rebuilds
-        // the text, so the screen follows the session on its own; the connected host's box then stays put, so its
-        // choices keep the player's highlight.
-        bool spin = v.mode == NET_MODE_HOSTING || v.mode == NET_MODE_JOINING
+        // each spin, and the ping reads live), the host's first moments connected until the ping reads, the join
+        // screen while the network has found no games yet (so the list fills in by itself), and the roster pick
+        // while the host's answer is waited through. Each spin rebuilds the text, so the screen follows the
+        // session on its own; the connected host's box then stays put, so its choices keep the player's highlight.
+        // The pick's browsing is the exception, the join list's way once the games are found: its box stays put so
+        // the highlight the player sets survives to the enter (a spin's rebuild takes it away).
+        bool spin = v.mode == NET_MODE_HOSTING
+                    || (v.mode == NET_MODE_JOINING && !(state == PVP_STATE_CHOOSE && v.chooseSlot == -2))
                     || (v.mode == NET_MODE_CONNECTED && (!v.isHost || v.pingMs < 0))
                     || (state == PVP_STATE_JOIN && v.mode == NET_MODE_IDLE && v.nFound == 0);
         unsigned int timeoutMs = spin ? PVP_SPIN_MS : (unsigned int)g_msInMenu;
@@ -517,6 +558,28 @@ void RunPvpMenu()
                 }
             }
             state = PVP_STATE_LOBBY;
+            continue;
+        }
+        // The roster pick (the list chunk): a saved character to take over, a new one while a slot is free, or back.
+        // The pick itself is the session's -- Net_CmdChoose starts the CHOOSE going out until the host's WELCOME --
+        // and backing out leaves, which ends the host's wait at once.
+        if (state == PVP_STATE_CHOOSE) {
+            if (v.chooseSlot != -2) {
+                // The pick is made and the host's answer is on its way: Cancel backs out, the spin's timeouts pass.
+                if (choice == 0) {
+                    Net_CmdLeave();
+                    state = PVP_STATE_LOBBY;
+                }
+                continue;
+            }
+            if (choice >= 0 && choice < v.rosterCount) {
+                Net_CmdChoose(choice);
+            } else if (choice == v.rosterCount && v.rosterFree > 0) {
+                Net_CmdChoose(-1);
+            } else {
+                Net_CmdLeave();
+                state = PVP_STATE_LOBBY;
+            }
             continue;
         }
         // The lobby's options: idle offers host, join and character creation; hosting, joining and connected offer

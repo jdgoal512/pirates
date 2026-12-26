@@ -4,14 +4,12 @@
 // The host's saved characters (Phase 2, docs/features/multiplayer.md): in a serverless PvP game the host is the
 // save authority for the characters that play on it. Each saved character is a slot keyed by the device token the
 // player's machine generated (this header's Net_TokenGet), so a player who comes back is loaded as themselves
-// instead of being made anew; a player with no token match is offered the roster (the list chunk). The roster lives
-// in PvpRoster.ini beside the game's saves -- never in a career save, so joining a game never touches the client's
-// own single-player data. Host side only: the guest sends its token in JOIN (net/NetSession.cpp) and never reads
-// the roster.
+// instead of being made anew; a player with no token match is offered the roster over PKT_ROSTER and picks a slot
+// or makes a new one (net/NetSession.cpp's JOIN/CHOOSE handlers). The roster lives in PvpRoster.ini beside the
+// game's saves -- never in a career save, so joining a game never touches the client's own single-player data.
+// Host side only: the guest sends its token in JOIN (net/NetSession.cpp) and never reads the roster.
 
-#include "net/NetProto.h"
-
-#define NET_ROSTER_MAX 8 // how many characters the host's roster holds
+#include "net/NetProto.h" // NET_ROSTER_MAX, the entry bound the roster and the wire packet share
 
 // One saved character: the device token it belongs to and the identity. inUse is runtime only (its player is
 // connected right now) and is never written to the file -- a roster loaded at start has nobody connected.

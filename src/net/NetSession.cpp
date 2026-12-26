@@ -42,6 +42,9 @@
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 61, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 68, "NetPktWelcome");
+static_assert(sizeof(NetRosterEntry) == 27, "NetRosterEntry");
+static_assert(sizeof(NetPktRoster) == 240, "NetPktRoster");
+static_assert(sizeof(NetPktChoose) == 20, "NetPktChoose");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
 static_assert(sizeof(NetPktStatus) == 84, "NetPktStatus");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -62,6 +65,17 @@ struct NetSessionState {
     int myHasCharacter;          // 1 = the player made or chose their character this session (JOIN carries it)
     int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (guest side, WELCOME)
     int peerSlot;                // the host's roster slot its peer is, or -1 (in-use bookkeeping)
+    // The roster's list/selection (the list chunk): the guest's pick screen, and the host's wait for its pick.
+    int selecting;               // 1 = the host offered its roster; the guest is picking a character (guest side)
+    int chooseSlot;              // the guest's pick: a roster slot (0..), -1 make new, -2 none yet (guest side)
+    unsigned int lastChooseSent, chooseStarted; // the CHOOSE retransmit's throttle and its timeout's start
+    int peerAwaitingChoose;      // 1 = the host sent a ROSTER and waits for the peer's CHOOSE (host side)
+    unsigned int chooseLastSeen; // when the host last heard from the awaiting peer (its silence deadline)
+    char pendingName[NET_NAME_LEN];      // the awaiting joiner's JOIN identity, for "make a new character"
+    unsigned char pendingCharId, pendingFlag;
+    char pendingToken[NET_TOKEN_LEN];
+    int rosterCount, rosterFree;                   // the roster copy the guest's pick screen shows
+    NetRosterEntry roster[NET_ROSTER_MAX];
     NetSocket sock; // the session's socket; NET_INVALID_SOCKET when closed
     NetAddr peer;   // the peer's address while joining or connected
     char peerAddrText[64];
@@ -122,6 +136,9 @@ static void net_ensure_init()
     s_net.myHasCharacter = 0;
     s_net.myCharacterAssigned = 0;
     s_net.peerSlot = -1;
+    s_net.selecting = 0;
+    s_net.chooseSlot = -2;
+    s_net.peerAwaitingChoose = 0;
     strcpy(s_net.myName, "Captain");
 }
 
@@ -172,6 +189,10 @@ static void net_reset_peer()
         Net_RosterSetInUse(s_net.peerSlot, 0);
     }
     s_net.peerSlot = -1;
+    // The roster's list/selection ends with the peer: the guest stops picking, the host stops waiting.
+    s_net.selecting = 0;
+    s_net.chooseSlot = -2;
+    s_net.peerAwaitingChoose = 0;
 }
 
 static void net_close_socket()
@@ -223,6 +244,28 @@ static void net_peer_connected(const char* name)
     }
 }
 
+// Finishes a join the host has assigned an identity to (either path: the roster loaded/made one at JOIN, or the
+// joiner's pick resolved it): the host's view of the peer is the assigned identity -- the same one the WELCOME
+// carries -- so a returning or taken-over player is displayed as the character they play, not what their machine
+// proposed in JOIN (STATUS carries no character id, so JOIN is the only place this could be set). Then the WELCOME
+// and the peer is connected. The slot's in-use bookkeeping is the caller's (it knows the slot).
+static void net_welcome(const NetAddr& to, const char* assignedName, int assignedCharacterId, int assignedFlag)
+{
+    s_net.peerCharacterId = (unsigned char)assignedCharacterId;
+    s_net.peerFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
+    NetPktWelcome w;
+    memset(&w, 0, sizeof w);
+    net_fill_hdr(&w.h, PKT_WELCOME);
+    snprintf(w.name, sizeof w.name, "%s", s_net.myName);
+    w.duel = (unsigned char)s_duelOn;
+    w.characterId = s_net.myCharacterId;
+    snprintf(w.assignedName, sizeof w.assignedName, "%s", assignedName);
+    w.assignedCharacterId = (unsigned char)assignedCharacterId;
+    w.assignedFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
+    net_send_to(to, &w, sizeof w);
+    net_peer_connected(assignedName);
+}
+
 static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& from)
 {
     if (len < (int)sizeof(NetPktHdr))
@@ -230,8 +273,12 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
     const NetPktHdr* h = (const NetPktHdr*)buf;
     if (h->magic != NET_MAGIC)
         return;
-    bool fromPeer = (s_net.mode == NET_MODE_CONNECTED || s_net.mode == NET_MODE_JOINING) && from.ip == s_net.peer.ip &&
-                    from.port == s_net.peer.port;
+    // "From the peer this side is dealing with": connected, or joining, or the host waiting for a joiner's roster
+    // pick (the list chunk) -- that joiner is the peer even though the session is still hosting, so its re-sent
+    // JOINs keep the wait alive instead of resetting it, and its CHOOSE is heard.
+    bool fromPeer = (s_net.mode == NET_MODE_CONNECTED || s_net.mode == NET_MODE_JOINING ||
+                     (s_net.isHost && s_net.peerAwaitingChoose)) &&
+                    from.ip == s_net.peer.ip && from.port == s_net.peer.port;
 
     if (h->proto != NET_PROTO_VERSION) {
         // The mod checked a text_sha hash of the game's text here, for interoperating across its builds; ours is
@@ -270,10 +317,38 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.peer = from;
         }
         s_net.peerDuelOn = j->duel;
-        // The roster: the joiner's device token keys a saved character. A slot already there is loaded as itself
-        // (the host's save is the authority) unless the joiner made its character this session, when the joiner's
-        // identity takes the slot; a token with no slot is made from what the joiner brought. The assigned identity
-        // rides the WELCOME so the guest plays what the host says it is.
+        // The roster: the joiner's device token keys a saved character. A token that matches a slot is loaded as
+        // itself (the host's save is the authority) unless the joiner made its character this session, when the
+        // joiner's identity takes the slot; a token with no slot and a character made this session is made from what
+        // the joiner brought. A token with no slot and no character made this session is offered the roster instead
+        // (the list chunk): the joiner picks a saved character to take over, or makes a new one, and the CHOOSE
+        // resolves it. The assigned identity rides the WELCOME so the guest plays what the host says it is.
+        if (Net_RosterFind(j->token) < 0 && !j->created) {
+            // Offer the roster and wait for the pick. The joiner's JOIN identity is kept for "make a new character";
+            // its JOINs re-sent every 500 ms while it picks re-offer the roster and keep the wait alive.
+            snprintf(s_net.pendingName, sizeof s_net.pendingName, "%s", j->name);
+            s_net.pendingCharId = j->characterId;
+            s_net.pendingFlag = j->flag;
+            snprintf(s_net.pendingToken, sizeof s_net.pendingToken, "%s", j->token);
+            NetPktRoster r;
+            memset(&r, 0, sizeof r);
+            net_fill_hdr(&r.h, PKT_ROSTER);
+            r.count = Net_RosterCount();
+            r.free = NET_ROSTER_MAX - r.count;
+            for (int i = 0; i < r.count; i++) {
+                NetRosterSlot rs;
+                Net_RosterGet(i, &rs);
+                snprintf(r.e[i].name, sizeof r.e[i].name, "%s", rs.name);
+                r.e[i].characterId = rs.characterId;
+                r.e[i].flag = rs.flag;
+                r.e[i].inUse = (unsigned char)rs.inUse;
+            }
+            net_send_to(from, &r, sizeof r);
+            s_net.peerAwaitingChoose = 1;
+            s_net.chooseLastSeen = Net_NowMs();
+            net_event("Waiting for the player to choose a character ...");
+            return;
+        }
         int slot = Net_RosterAssign(j->token, j->name, j->characterId, j->flag, j->created);
         const char* assignedName = j->name;
         int assignedCharacterId = j->characterId;
@@ -289,22 +364,53 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         } else {
             s_net.peerSlot = -1; // the roster is full: the guest plays what it brought, unsaved
         }
-        // The host's view of the peer is the assigned identity -- the same one the WELCOME carries -- so a
-        // returning player is displayed as the character the roster loaded, not what its machine proposed in
-        // JOIN (STATUS carries no character id, so JOIN is the only place this could be set).
-        s_net.peerCharacterId = (unsigned char)assignedCharacterId;
-        s_net.peerFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
-        NetPktWelcome w;
-        memset(&w, 0, sizeof w);
-        net_fill_hdr(&w.h, PKT_WELCOME);
-        snprintf(w.name, sizeof w.name, "%s", s_net.myName);
-        w.duel = (unsigned char)s_duelOn;
-        w.characterId = s_net.myCharacterId;
-        snprintf(w.assignedName, sizeof w.assignedName, "%s", assignedName);
-        w.assignedCharacterId = (unsigned char)assignedCharacterId;
-        w.assignedFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
-        net_send_to(from, &w, sizeof w);
-        net_peer_connected(assignedName);
+        net_welcome(from, assignedName, assignedCharacterId, assignedFlag);
+        return;
+    }
+    if (s_net.isHost && h->type == PKT_CHOOSE && len >= (int)sizeof(NetPktChoose)) {
+        // The joiner's roster pick, answering the ROSTER this host offered (the list chunk). A stray or repeated
+        // CHOOSE -- the guest re-sends it every 500 ms until the WELCOME -- is ignored once the wait is over.
+        if (!fromPeer || !s_net.peerAwaitingChoose)
+            return;
+        int slot = ((const NetPktChoose*)buf)->slot;
+        const char* assignedName = s_net.pendingName;
+        int assignedCharacterId = s_net.pendingCharId;
+        int assignedFlag = s_net.pendingFlag;
+        int chosenSlot = -1;
+        if (slot >= 0 && slot < Net_RosterCount()) {
+            NetRosterSlot rs;
+            Net_RosterGet(slot, &rs);
+            if (!rs.inUse) {
+                // Take over the saved character: the host's save is the authority, and the slot keeps its owner's
+                // token -- this joiner plays the character, it does not claim it.
+                chosenSlot = slot;
+                assignedName = rs.name;
+                assignedCharacterId = rs.characterId;
+                assignedFlag = rs.flag;
+            }
+        }
+        if (chosenSlot < 0) {
+            // Make a new character from the JOIN identity kept when the roster was offered (the pick's -1), or play
+            // on unsaved if the roster is full.
+            int made = Net_RosterAssign(s_net.pendingToken, s_net.pendingName, s_net.pendingCharId, s_net.pendingFlag,
+                                        1);
+            if (made >= 0) {
+                chosenSlot = made;
+                NetRosterSlot rs;
+                Net_RosterGet(made, &rs);
+                assignedName = rs.name;
+                assignedCharacterId = rs.characterId;
+                assignedFlag = rs.flag;
+            }
+        }
+        if (chosenSlot >= 0) {
+            s_net.peerSlot = chosenSlot;
+            Net_RosterSetInUse(chosenSlot, 1);
+        } else {
+            s_net.peerSlot = -1; // the roster is full: the guest plays what it brought, unsaved
+        }
+        s_net.peerAwaitingChoose = 0;
+        net_welcome(from, assignedName, assignedCharacterId, assignedFlag);
         return;
     }
     if (!fromPeer)
@@ -326,7 +432,26 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.myCharacterId = w->assignedCharacterId;
             s_net.myFlag = w->assignedFlag <= 4 ? w->assignedFlag : 4;
             s_net.myCharacterAssigned = 1;
+            // The pick is done -- the host assigned a character (the saved slot's, the taken-over one, or the new
+            // one). The selection ends; a peer lost later restarts the join from a clean JOIN, not a stale pick.
+            s_net.selecting = 0;
+            s_net.chooseSlot = -2;
             net_peer_connected(nm);
+        }
+        break;
+    case PKT_ROSTER:
+        // The host offered its roster (this joiner's token matched no slot and it made no character): copy it for
+        // the pick screen and start selecting. The guest's JOIN keeps going out while no pick is made (the tick
+        // re-sends it), which re-offers and keeps the host's wait alive; joinStarted restarts so the join's own
+        // timeout does not fire while the player picks.
+        if (!s_net.isHost && len >= (int)sizeof(NetPktRoster)) {
+            const NetPktRoster* r = (const NetPktRoster*)buf;
+            s_net.rosterCount = r->count < 0 ? 0 : (r->count < NET_ROSTER_MAX ? r->count : NET_ROSTER_MAX);
+            s_net.rosterFree = r->free;
+            for (int i = 0; i < NET_ROSTER_MAX; i++)
+                s_net.roster[i] = r->e[i];
+            s_net.selecting = 1;
+            s_net.joinStarted = Net_NowMs();
         }
         break;
     case PKT_REJECT:
@@ -418,7 +543,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
 // timeout and the shutdown use it without.
 static void net_do_leave(int notify)
 {
-    if (notify && s_net.mode == NET_MODE_CONNECTED) {
+    // A LEAVE goes out when connected -- and when a guest backs out of the roster pick (the list chunk), so the
+    // host's wait for the pick ends at once instead of running out its deadline.
+    if (notify && (s_net.mode == NET_MODE_CONNECTED || (s_net.mode == NET_MODE_JOINING && s_net.selecting))) {
         NetPktHdr lv;
         net_fill_hdr(&lv, PKT_LEAVE);
         for (int i = 0; i < 3; i++)
@@ -589,7 +716,10 @@ void Net_SessionTick()
         }
     }
     net_discovery_tick(t);
-    if (s_net.mode == NET_MODE_JOINING && t - s_net.lastJoinSent > 500) {
+    // The guest's JOIN, re-sent every 500 ms until the host answers -- with a WELCOME (the automatic path) or with
+    // a ROSTER to pick from (the list chunk). While the roster is being picked from (selecting, no pick made yet)
+    // the JOINs keep going: they re-offer the roster and keep the host's wait for the pick alive.
+    if (s_net.mode == NET_MODE_JOINING && s_net.chooseSlot == -2 && t - s_net.lastJoinSent > 500) {
         NetPktJoin j;
         memset(&j, 0, sizeof j);
         net_fill_hdr(&j.h, PKT_JOIN);
@@ -605,6 +735,26 @@ void Net_SessionTick()
             net_event("No answer from %s.", s_net.peerAddrText);
             net_do_leave(0);
         }
+    }
+    // The guest's pick, re-sent every 500 ms until the host answers it with a WELCOME (the list chunk). The join
+    // timeout gave way to this one once a pick was made.
+    if (s_net.mode == NET_MODE_JOINING && s_net.chooseSlot != -2 && t - s_net.lastChooseSent > 500) {
+        NetPktChoose c;
+        memset(&c, 0, sizeof c);
+        net_fill_hdr(&c.h, PKT_CHOOSE);
+        c.slot = s_net.chooseSlot;
+        net_send_to(s_net.peer, &c, sizeof c);
+        s_net.lastChooseSent = t;
+        if (t - s_net.chooseStarted > 10000) {
+            net_event("No answer from %s.", s_net.peerAddrText);
+            net_do_leave(0);
+        }
+    }
+    // The host's wait for a pick: the peer went quiet (its JOINs and CHOOSEs stopped) -- give it up and wait for the
+    // next joiner. The guest's own pick timeout catches the other direction (the host gone).
+    if (s_net.isHost && s_net.peerAwaitingChoose && (int)(t - s_net.chooseLastSeen) > 15000) {
+        net_event("The player never chose a character.");
+        net_reset_peer();
     }
     if (s_net.mode == NET_MODE_CONNECTED) {
         if ((int)(t - s_net.lastRecv) > 6000) {
@@ -686,6 +836,14 @@ void Net_CmdSetHasCharacter(bool created)
 {
     net_ensure_init();
     s_net.myHasCharacter = created ? 1 : 0;
+}
+
+void Net_CmdChoose(int slot)
+{
+    net_ensure_init();
+    s_net.chooseSlot = slot;
+    s_net.chooseStarted = Net_NowMs();
+    s_net.lastChooseSent = 0; // so the CHOOSE goes out on this frame's tick
 }
 
 // The state send's throttle, ms: the mod's battle STATE went at 20 Hz, and so does ours.
@@ -844,6 +1002,12 @@ void Net_GetView(NetView* v)
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);
     v->myCharacterId = s_net.myCharacterId;
     v->myCharacterAssigned = s_net.myCharacterAssigned;
+    v->selecting = s_net.selecting;
+    v->chooseSlot = s_net.chooseSlot;
+    v->rosterCount = s_net.rosterCount;
+    v->rosterFree = s_net.rosterFree;
+    for (int i = 0; i < NET_ROSTER_MAX; i++)
+        v->roster[i] = s_net.roster[i];
     v->peerPresent = s_net.peerPresent;
     snprintf(v->peerName, sizeof v->peerName, "%s", s_net.peerName);
     v->peerCharacterId = s_net.peerCharacterId;

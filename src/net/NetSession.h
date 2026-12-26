@@ -50,6 +50,12 @@ struct NetView {
     unsigned char myCharacterId; // this player's chosen character model (0 = default)
     int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (WELCOME carried it);
                                  // the lobby syncs its copy of the identity from myName/myCharacterId/myFlag
+    int selecting;               // 1 = the host offered its roster (this joiner's token matched no slot and it made
+                                 // no character); the guest is picking one on the pick screen (the list chunk)
+    int chooseSlot;              // the guest's pick: a roster slot (0..), -1 to make a new character, -2 = none yet
+    int rosterCount;             // the offered roster's saved characters ...
+    int rosterFree;              // ... and the free slots left for a new one
+    NetRosterEntry roster[NET_ROSTER_MAX]; // the offered roster, for the guest's pick screen
     int peerPresent;
     char peerName[NET_NAME_LEN];
     unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
@@ -91,6 +97,10 @@ void Net_CmdSetCharacterId(unsigned char characterId);
 // a created character is what the joiner means to play, so the host's roster takes it; without one the host's saved
 // slot for the joiner's device is what they play.
 void Net_CmdSetHasCharacter(bool created);
+// The guest's roster pick (the list chunk): take over a saved character (slot 0..), or -1 to make a new one from the
+// JOIN's identity the host kept. Only meaningful while the host has offered its roster (the view's selecting); it
+// starts the CHOOSE going out every 500 ms until the host answers with a WELCOME.
+void Net_CmdChoose(int slot);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
 

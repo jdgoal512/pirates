@@ -14,10 +14,12 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 2   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_PROTO_VERSION 3   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
 #define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it)
+#define NET_ROSTER_MAX 8 // how many characters the host's roster holds (net/NetRoster.cpp); the roster packet's
+                         // entry count is the same bound, so the wire and the roster share it
 
 enum eNetPacketType {
     PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
@@ -36,6 +38,8 @@ enum eNetPacketType {
     PKT_DUELFR,
     PKT_DUELEND,
     PKT_ABORT,       // the battle was called off (too far apart; the battle chunk)
+    PKT_ROSTER,      // host -> guest: the host's saved characters, offered when the joiner's token matched no slot
+    PKT_CHOOSE,      // guest -> host: the roster slot the joiner picked (-1 makes a new character from its JOIN)
 };
 
 enum eNetReject {
@@ -103,6 +107,35 @@ struct NetPktWelcome {
     char assignedName[NET_NAME_LEN];
     unsigned char assignedCharacterId; // the assigned character model
     unsigned char assignedFlag;        // the assigned nationality, 0..4
+};
+
+// One saved character the host offers (the list chunk). The roster is compact, so the entries PKT_ROSTER carries are
+// all saved characters; the free slots ride in the packet's count, not as entries. inUse is runtime only -- the slot's
+// player is connected now -- and is never true at a join, but it rides along so the pick screen can mark a slot if it
+// ever is.
+struct NetRosterEntry {
+    char name[NET_NAME_LEN];
+    unsigned char characterId; // ePlayerAppearance (game/PlayerAppearance.h)
+    unsigned char flag;        // nationality, the wire's 0..4
+    unsigned char inUse;       // 1 = its player is connected now
+};
+
+// The host offers its roster when a joiner's device token matched no saved slot and the joiner made no character this
+// session (JOIN's created): the joiner picks a saved character to take over, or makes a new one (PKT_CHOOSE's -1).
+// A token that matched a slot, or a joiner that created a character, is assigned without being asked (NetSession's
+// JOIN handler).
+struct NetPktRoster {
+    NetPktHdr h;
+    int count; // saved characters offered; the first `count` entries are theirs
+    int free;  // free slots left (NET_ROSTER_MAX - count), for the "make a new character" option
+    NetRosterEntry e[NET_ROSTER_MAX];
+};
+
+// The joiner's pick: a roster slot to take over (0..count-1), or -1 to make a new character from the JOIN's identity
+// (the host keeps that identity from the JOIN it is answering).
+struct NetPktChoose {
+    NetPktHdr h;
+    int slot;
 };
 
 struct NetPktReject {
