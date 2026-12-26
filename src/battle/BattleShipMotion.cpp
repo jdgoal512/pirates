@@ -169,8 +169,9 @@ bool DrawBowFroth(SceneModel* model, int side, int slot)
     int y = (int)froth.y;
     int x = (int)froth.x;
 #ifdef PIRATES_DC
-    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8).
-    int kind = DcSharedShipKind(ship.type);
+    // Director's Cut: the Carrack has the treasure galleon's froth (2004: helpers C8); the Galleass the barque's,
+    // her hull being the barque's (DcFrothShipKind).
+    int kind = DcFrothShipKind(ship.type);
     DrawModelAt(&g_bowFrothModel, x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1, g_currentScaledInputLogTimeMs,
                  (int)(scale * g_bowFrothScales[kind] * 100.0f));
     DrawModelAt(&g_sideFrothModels[kind], x, y, z, ship.heading - ANGLE_HALF_TURN, 0, 0, -1,

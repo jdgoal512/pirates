@@ -16,6 +16,7 @@
 #include "core/TextWrap.h"
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
+#include "game/PlayerAppearance.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
 #include "menu/MainMenu.h"
@@ -95,6 +96,12 @@ static const int s_introCityHiddenTries = 10000;
 #endif
 
 static const int INTRO_TABLE_COUNT = 4;
+#ifdef PIRATES_DC
+// The gamepad's d-pad goes to the tables only.
+static bool IntroTableRegion(int id) {
+    return id < INTRO_TABLE_COUNT;
+}
+#endif
 
 // The scene PlayIntroTavernShot set up, which DrawIntroTavernScene draws.
 static IntroTavernScene* s_pIntroScene;
@@ -395,6 +402,11 @@ struct IntroTable {
 
 void PlayIntroTavern()
 {
+#ifdef PIRATES_DC
+    // The signup sheet's arrows choose the appearance (docs/features/player_model.md); it starts at the
+    // character the player creates. The reset also clears a previous career's pick before the scene's models load.
+    g_player.appearance = PA_YourCharacter;
+#endif
     IntroTavernScene scene;
     LoadIntroTavernScene(&scene);
     PushWorldLightsOff();
@@ -413,6 +425,16 @@ void PlayIntroTavern()
     }
     PopCamera();
     RunSignupSheet();
+#ifdef PIRATES_DC
+    // The sheet's arrows may have chosen the appearance (docs/features/player_model.md): the tavern's player
+    // model reloads on the chosen one, the scene's manifest keeping its animations.
+    if (g_player.appearance != PA_YourCharacter) {
+        scene.player->Unload();
+        scene.player = LoadCharacterModel(g_spActorRoot, "intro_player_character.kfm", 0, 0, 0, 0,
+                                          s_introWhite, 0, 0, 0, 0, 0);
+        scene.player->m_shadowPoint = GetNodePosition(scene.tavern, "shadow_01");
+    }
+#endif
     if (scene.camera == NULL) {
         PopCamera();
     } else {
@@ -550,7 +572,13 @@ void PlayIntroTavern()
         // Right keep the original's round.
         if (IsLastInputGamepad() && (key == INPUT_KEY_VIRTUAL + VK_LEFT || key == INPUT_KEY_VIRTUAL + VK_RIGHT
                                      || key == INPUT_KEY_VIRTUAL + VK_UP || key == INPUT_KEY_VIRTUAL + VK_DOWN)) {
-            int toward = selected != -1 ? FindRegionToward(selected, key, NULL) : 0;
+            int toward = selected != -1
+#ifdef PIRATES_DC
+                             ? FindRegionToward(selected, key, IntroTableRegion)
+#else
+                             ? FindRegionToward(selected, key, NULL)
+#endif
+                             : 0;
             if (toward != -1 && toward != selected) {
                 QueuePlayOrResume2D(&g_menuHighlightSound, S2D_Generic_IFMouseOver, -1, -1, -1, -1.0f, -1);
                 selected = toward;

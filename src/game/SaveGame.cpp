@@ -12,6 +12,7 @@
 #include "game/CityQueries.h"
 #include "game/GameGlobals.h"
 #include "game/GameState.h"
+#include "game/PlayerAppearance.h"
 #include "game/ShipSpawn.h"
 #include "platform/MovieAndGamepad.h"
 #include "quest/Missions.h"
@@ -392,6 +393,9 @@ bool LoadOrSaveGameCore(int mode) {
             g_player.promotions[nation] &= 0xff;
         }
     }
+    // The appearance pick lives in reserved space (docs/features/player_model.md): a save of the old format holds
+    // whatever the byte was, and so does one a build without the feature wrote.
+    g_player.appearance = (char)PlayerAppearanceValidate(g_player.appearance);
 #ifdef PIRATES_MODERN
     ok &= LoadOrSaveExtension();
 #endif

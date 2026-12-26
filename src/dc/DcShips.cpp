@@ -18,6 +18,17 @@ int DcSharedShipKind(int type)
     return type == ST_Carrack || type == ST_Galleass ? ST_TradeGalleon : type % SHIP_KINDS;
 }
 
+int DcFrothShipKind(int type)
+{
+    if (type == ST_Galleass) {
+        // Her hull is the barque's actor, so her froth is the barque's: the side froth model (the barque's own
+        // fx_ship_sidefroth_barque.nif) and the scales read for kind 3. While her feature is off she is the
+        // treasure galleon's, as DcShipKind makes her hull.
+        return IsDcEnabled(DC_Galleass) ? ST_CoastalBarque : ST_TradeGalleon;
+    }
+    return DcSharedShipKind(type);
+}
+
 int DcShipTier(int type)
 {
     if (type == ST_Carrack) {
@@ -56,11 +67,11 @@ int DcShipTypeCount()
 }
 
 // The Galleass's oars: the light-air speed they give, the wind at which they give out, and the hull damage that
-// fades them. Kept low, the oars are a light-air advantage and not a faster hull; the taper keeps them from
+// fades them. The oars are a light-air advantage and not a faster hull; the taper keeps them from
 // carrying her upwind in a fresh breeze, where the point-of-sail no-go zone stops her instead. The hull's damage
 // fades the bonus linearly to nothing as she reaches the wreck point (hull damage 100, where she is stopped anyway);
 // sail damage does not touch it - the oars do not care for torn canvas.
-static const int s_galleassRowSpeed = 50;
+static const int s_galleassRowSpeed = 200;
 static const int s_galleassRowWindMax = 16;
 
 int DcGalleassRowSpeed(int wind, int hullDamage)

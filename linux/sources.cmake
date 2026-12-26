@@ -518,6 +518,7 @@ set(GAME_SOURCES
   src/game/GameGlobals.cpp
   src/game/GameObjects.cpp
   src/game/GameState.cpp
+  src/game/PlayerAppearance.cpp
   src/game/MonthlyUpdate.cpp
   src/dc/DcWorld.cpp
   src/dc/DcTavern.cpp
