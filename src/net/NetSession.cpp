@@ -52,6 +52,15 @@ static_assert(sizeof(NetPktFire) == 84, "NetPktFire");
 static_assert(sizeof(NetPktAnnounce) == 48, "NetPktAnnounce");
 static_assert(sizeof(NetShipState) == 60, "NetShipState");
 static_assert(sizeof(NetMatchInfo) == 16, "NetMatchInfo");
+static_assert(sizeof(NetDuelSlice) == 8, "NetDuelSlice");
+static_assert(sizeof(NetDuelArgs) == 48, "NetDuelArgs");
+static_assert(sizeof(NetPktDuelReq) == 28, "NetPktDuelReq");
+static_assert(sizeof(NetPktDuelStart) == 68, "NetPktDuelStart");
+static_assert(sizeof(NetPktDuelWpn) == 24, "NetPktDuelWpn");
+static_assert(sizeof(NetDuelFighterState) == 26, "NetDuelFighterState");
+static_assert(sizeof(NetPktDuelIn) == 28, "NetPktDuelIn");
+static_assert(sizeof(NetPktDuelState) == 76, "NetPktDuelState");
+static_assert(sizeof(NetPktDuelEnd) == 36, "NetPktDuelEnd");
 
 // The sword duel's capability byte, exchanged in JOIN/WELCOME. The duel chunk sets this from the duel setting;
 // until then this side says it cannot duel.

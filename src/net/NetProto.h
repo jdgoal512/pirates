@@ -6,15 +6,17 @@
 // This port is ours-to-ours only: the mod's text_sha compatibility hash is replaced by NET_PROTO_VERSION below,
 // and the mod's hook machinery, STUN probe, pvp.ini and window-title code are not part of this port at all.
 //
-// NetSession handles the handshake, STATUS/ping, LEAVE and discovery packets. The STATE, FIRE, BOARD and DUEL
-// packets are defined here so the format is complete and stable from the start; the battle and duel chunks fill
-// them in (their fields mirror the mod's, so nothing here has to change when they land).
+// NetSession handles the handshake, STATUS/ping, LEAVE and discovery packets. The STATE and FIRE packets are defined
+// here so the format is complete and stable from the start; the battle chunk fills them in (their fields mirror the
+// mod's). The duel packets are the duel chunk's: reshaped (2026-12-26) from the mod's lockstep design to a
+// host-authoritative one -- the host runs both fighters and streams their state, the guest sends inputs -- with the
+// combat slice the duel reads (docs/features/multiplayer.md Phase 2b).
 //
 // The fields are plain C types, as the rest of src/ is (the sizes the wire promises are pinned by the
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 3   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_PROTO_VERSION 4   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
 #define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it)
@@ -32,14 +34,17 @@ enum eNetPacketType {
     PKT_DISCOVER,    // guest -> broadcast: is anybody hosting?
     PKT_ANNOUNCE,    // host -> the guest that asked: the game's name, players, port
     PKT_BOARD,       // the boarding verdict of a melee (the boarding chunk)
-    PKT_DUELREQ,     // the sword duel at boarding, in lockstep (the duel chunk)
-    PKT_DUELSTART,
-    PKT_DUELWPN,
-    PKT_DUELFR,
-    PKT_DUELEND,
+    PKT_DUELREQ,     // guest -> host: it asks to duel at the boarding, carrying its combat slice (the duel chunk)
+    PKT_DUELSTART,   // host -> guest: the duel's whole setup -- both combat slices, the seed, the stage
+    PKT_DUELWPN,     // the weapon each fighter picks before the steel
+    PKT_DUELFR,      // reserved: the lockstep frame packet this was. The duel is host-authoritative now; PKT_DUELIN
+                     // and PKT_DUELSTATE (below) replaced it, and this value is never sent
+    PKT_DUELEND,     // host -> guest: the duel's outcome
     PKT_ABORT,       // the battle was called off (too far apart; the battle chunk)
     PKT_ROSTER,      // host -> guest: the host's saved characters, offered when the joiner's token matched no slot
     PKT_CHOOSE,      // guest -> host: the roster slot the joiner picked (-1 makes a new character from its JOIN)
+    PKT_DUELIN,      // guest -> host: one tick's input -- the move and the queued move (the duel chunk)
+    PKT_DUELSTATE,   // host -> guest: both fighters' state for one tick, for the guest to render (the duel chunk)
 };
 
 enum eNetReject {
@@ -180,18 +185,38 @@ struct NetPktFire {
     NetShipState s; // the firing ship's state at the shot
 };
 
-// The sword duel at boarding (the duel chunk): both PCs run the game's duel in lockstep -- same arguments, same
-// random numbers, a fixed time step and the same key events per frame. Seen from the host: host = fighter 0
-// (left), guest = fighter 1.
+// The sword duel at boarding (the duel chunk), host-authoritative (decided 2026-12-26, docs/features/multiplayer.md
+// Phase 2b): the host runs the game's duel for both fighters at its fixed 32 Hz tick and streams their state; the
+// guest sends only its inputs and renders what the host sends. Seen from the host: host = fighter 0 (left), guest =
+// fighter 1. No cross-machine determinism is required, so there is no divergence hash and no restart-on-desync.
+
+// The combat slice: what the duel reads from g_player beyond the appearance/name/nation the handshake carries (the
+// data-dependency scoping, Phase 2b task 1). Option A -- the guest sends its live slice at the duel request, the
+// host reads its own; persisting it with the character is the per-player g_player refactor's, not this chunk's.
+struct NetDuelSlice {
+    unsigned char pistols;      // specialItems[IT_Pistols]: the intro, the boarding reach, the speed
+    unsigned char armour;       // specialItems[IT_Armor]
+    unsigned char fencingShirt; // specialItems[IT_FencingShirt]
+    unsigned char swords;       // specialItems[IT_Swords]
+    unsigned char fencingSkill; // the fencing skill (PS_Fencing), 0/1
+    unsigned char rank;         // promotions[nation], the tavern stage's level bump
+    unsigned char level;        // the duel level
+    unsigned char appearance;   // ePlayerAppearance, the character model (the handshake carries it too)
+};
+
 struct NetDuelArgs {
     unsigned int seed;
-    int hostCrew, hostLvl, guestCrew, guestLvl, guestNat;
-    unsigned char player[16]; // the player character bytes the duel reads
+    int stage;             // eDuelStage; a boarding duel is a ship deck
+    int hostCrew, hostLvl, guestCrew, guestLvl;
+    int hostNat, guestNat; // the two nations; the host sets both (each side's own also rides the handshake)
+    NetDuelSlice host;     // the host's combat slice, read from its own g_player
+    NetDuelSlice guest;    // the guest's combat slice, which its PKT_DUELREQ carried
 };
 
 struct NetPktDuelReq {
     NetPktHdr h;
     unsigned int match;
+    NetDuelSlice slice; // the guest's combat slice, so the host can run the duel with it (Option A: live at the duel)
 };
 
 struct NetPktDuelStart {
@@ -206,19 +231,33 @@ struct NetPktDuelWpn {
     int weapon;
 };
 
-#define NET_DUEL_RECS 16
-struct NetDuelRec {
-    short ev;
-    unsigned short pad;
-    unsigned int hash; // the hash of the duel's state after this event, to catch a divergence
+// One fighter's state for one tick -- enough for the guest to draw it without simulating (the duel chunk).
+struct NetDuelFighterState {
+    short move;         // eDuelingSkill / DUEL_MOVE_*, -1 for none
+    short anim;         // eDuelAnim
+    int animTime;
+    int deckPos;
+    int x, y;           // world position, for the render
+    unsigned int flags; // eDuelFighterFlags
+    short crew;
 };
 
-struct NetPktDuelFr {
+// The guest's input for one tick (guest -> host). The duel is host-authoritative: the guest sends only what its own
+// fighter did; the host applies it to the simulation it runs.
+struct NetPktDuelIn {
     NetPktHdr h;
     unsigned int match;
-    int last; // the last frame number in r[]
-    int n;
-    NetDuelRec r[NET_DUEL_RECS];
+    int tick;
+    short move;
+    short queuedMove; // the move asked for while another runs, -1 for none
+};
+
+// The host's per-tick state of both fighters (host -> guest); the guest renders these and runs no simulation.
+struct NetPktDuelState {
+    NetPktHdr h;
+    unsigned int match;
+    int tick;
+    NetDuelFighterState f[2]; // fighter 0 the host, fighter 1 the guest
 };
 
 struct NetPktDuelEnd {
