@@ -154,11 +154,12 @@ static const int s_signupContinueZ = -10;
 static const int s_signupAppearanceLeftX = 36;
 static const int s_signupAppearanceRightX = 160;
 static const int s_signupAppearanceY = 17;
-static const int s_signupAppearanceNameX = 118;
+static const int s_signupAppearanceNameX = 98;
 static const int s_signupAppearanceNameY = 6;
 static const int s_signupAppearanceNameSize = 40;
-// The widest the character's name is drawn before it is drawn smaller (the arrows keep clear of it).
-static const int s_signupAppearanceNameMaxWidth = 120;
+// The widest the character's name is drawn before it is drawn smaller (the arrows keep clear of it): the gap
+// between the arrows' inner edges, less a margin each side.
+static const int s_signupAppearanceNameMaxWidth = 80;
 
 // The portrait's live preview (docs/features/player_model.md): the character the picker is on, posed and rendered
 // offscreen to a texture every frame, in the portrait slot instead of the sheet's static portrait. The model is
