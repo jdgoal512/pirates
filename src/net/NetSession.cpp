@@ -620,11 +620,11 @@ enum {
     NET_STATE_INTERVAL_MS = 50,
 };
 
-void Net_CmdArmMatch(int seed, int difficulty)
+unsigned int Net_CmdArmMatch(int seed, int difficulty)
 {
     net_ensure_init();
     if (s_net.mode != NET_MODE_HOSTING || !s_net.peerPresent)
-        return;
+        return 0;
     do {
         s_net.matchCounter++;
     } while (s_net.matchCounter == 0); // the wire's 0 means no match
@@ -635,6 +635,7 @@ void Net_CmdArmMatch(int seed, int difficulty)
     // Out now, not on the 250 ms tick: the guest is waiting to start its side of the match.
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
+    return s_net.armed.id;
 }
 
 void Net_CmdDisarmMatch()

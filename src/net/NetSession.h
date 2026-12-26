@@ -94,8 +94,9 @@ void Net_SetWhere(int where); // eNetWhere
 
 // Arms a match (host only, peer connected): the id comes from the session's counter, the seed and difficulty go as
 // given (the difficulty on the game's eDifficulty scale, 0..4), and the mirror flag is the host's current setting.
-// STATUS goes out at once, not on the 250 ms tick -- the guest is waiting to start.
-void Net_CmdArmMatch(int seed, int difficulty);
+// STATUS goes out at once, not on the 250 ms tick -- the guest is waiting to start. Returns the armed match's id,
+// or 0 when it could not (not hosting, or no peer): the battle chunk runs the match under the id it gets back.
+unsigned int Net_CmdArmMatch(int seed, int difficulty);
 // Clears the armed match (host only). The guest's copy clears itself when the peer goes.
 void Net_CmdDisarmMatch();
 // The armed match's id as the guest sees it, 0 for none (also 0 on the host and when not connected). The battle
