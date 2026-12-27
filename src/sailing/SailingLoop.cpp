@@ -54,6 +54,9 @@
 #include "ui/CareerScreen.h"
 #include "ui/MessageBox.h"
 #include "ui/PadGlyphs.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 
 // g_nearestTownDistance is in these units of the rough distance (med units).
 static const int s_sailingLandDistanceUnit = 20;
@@ -517,6 +520,16 @@ void PlayCareer(int quickStart)
             g_textFormatter.SetText("time: @NUM ms", g_sailingFrameMs);
             DrawHudText(NULL, g_strBuffer, 4, 4, g_hudTextSize, (unsigned int)-1, HUD_ALIGN_LEFT, -1, 0);
         }
+#ifdef PIRATES_PVP
+        // Phase 3 overworld presence (docs/features/multiplayer.md): feed the session the flagship's position, ship
+        // type and heading as we sail, so STATUS carries them to the peer and the peer's map can draw our flagship
+        // sailing. Net_SetWhere marks this side as in the overworld. The session sends only while a peer is connected,
+        // and the peer acts on it only while its where says NET_WHERE_OVERWORLD, so a solo sail just stores them;
+        // Net_SetPresence is a plain store, so feeding it every frame keeps the value fresh with no extra traffic.
+        // (Drawing the peer's flagship on this map is the overworld render -- the next Phase 3 piece.)
+        Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading);
+        Net_SetWhere(NET_WHERE_OVERWORLD);
+#endif
         UpdateSeaLife(&g_unusedSeaLifeArg);
 #ifdef PIRATES_MODERN
         // The camera and the flagship are placed before the frame is drawn, not after: the original drew them as the
