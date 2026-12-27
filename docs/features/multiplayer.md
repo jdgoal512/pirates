@@ -385,13 +385,17 @@ committed. What is actually left, in order:
 3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
    attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
    option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
-4. **g_difficulty follows the match — decided (2026-12-27), not built yet**: DoPvpBattle sets g_difficulty from the
-   match and never restores it, so the defender's world difficulty becomes the attacker's after an overworld battle
-   (the lobby path already did this; pre-existing). The decision: save g_difficulty on DoPvpBattle entry and restore
-   it on exit — the battle still runs at the match's difficulty on both sides (required; both simulate from the
-   shared seed), but each side's world returns to its own afterwards. Difficulty stays world-level and is not part
-   of the per-player `g_player` refactor: a character is identity (name, appearance, flag), the world is the unit of
-   difficulty. The fix covers the lobby path too (its 0–2 question leaves the defender there the same way).
+4. **Difficulty is a single world value — decided (2026-12-27), built**: there is no separate per-battle difficulty.
+   A match arms at the world's (`g_difficulty`) difficulty of the side that starts it: the lobby's "Start Battle"
+   now does this directly (the host's per-battle difficulty question, `PvpAskDifficulty`, is removed), and the
+   overworld attack already armed at the attacker's world difficulty. `DoPvpBattle` saves `g_difficulty` on entry
+   and restores it on exit, so a battle runs at the match's difficulty on both sides (required; both simulate from
+   the shared seed) but never permanently changes either side's world value — the non-arming side's world returns to
+   its own afterwards. Difficulty stays world-level and is not part of the per-player `g_player` refactor: a
+   character is identity (name, appearance, flag), the world is the unit of difficulty. In the lobby, where no career
+   is loaded, the host's `g_difficulty` is a menu default (Apprentice after the main menu; Journeyman once Set Sail's
+   `PlayCareer(1)` has run) — the decided direction (item 12) roots the session in the host's save, replacing these
+   defaults with a real, chosen value.
 
 **Phase 2 tail (small; still open):**
 
@@ -412,6 +416,18 @@ committed. What is actually left, in order:
 10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
+12. **The session is rooted in save files — decided (2026-12-27), not built**: the host loads an existing save or
+    creates a new one (signup sheet) before hosting; the host's character, world and difficulty come from that save,
+    and the host's world difficulty governs the session. At join the guest **literally loads one of their own career
+    saves** and the character info (name, appearance, skills, stats) crosses into the session — identity travels,
+    difficulty does not: the guest's career difficulty does not travel, the host's governs. This reverses the
+    deliberate "career saves never enter PvP / joining never touches single-player data" rule (NOTES 2026-12-26); it
+    takes that entry's "if that door ever opens" branch. World convergence stays Phase 4: now the guest is in their
+    own world (Phase 3), eventually the guest adopts the host's ("host owns world state"). Entangled with item 8 —
+    the per-player `g_player` refactor, which should still NOT move difficulty into the character. Open questions
+    before building: sequencing (host-save half first, the foundation?), what the guest's save load carries (identity
+    only, or also skills/stats/inventory/gold), the fate of the roster/device-token character model (replace or
+    coexist), and whether battles now run at the host's save difficulty.
 
 ## References
 

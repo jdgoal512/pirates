@@ -112,16 +112,6 @@ static const char* PvpWhereText(int where)
     }
 }
 
-// The host's difficulty question, the simulator's own (battle/ShipBattleCore.cpp's "Select Difficulty"): three
-// options on the game's eDifficulty scale (0..2). Returns the difficulty, or -1 when the player cancels. The match
-// carries it to the guest, so both battles set up the same way.
-static int PvpAskDifficulty()
-{
-    g_textFormatter.SetText("PvP Battle.\nSelect Difficulty...\n Argh!\n Aaargh!!\n Aaaaaaaaaargh!\n");
-    return ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "outrun.pcx", 0, MESSAGE_BOX_NO_TIMEOUT, NULL, NULL, -1, 0,
-                          0);
-}
-
 // The LAN addresses as the box shows them: as many as fit, cut at a comma, " ..." after.
 static void PvpLanLine(const char* lanIps, char* out, int outLen)
 {
@@ -594,16 +584,14 @@ int RunPvpMenu()
                 Net_CmdLeave();
             }
         } else if (v.mode == NET_MODE_CONNECTED && v.isHost && choice == 1) {
-            // The host's start: the difficulty question (the simulator's own), the armed match, and the battle. The
-            // guest picks the match up from its spin; DoPvpBattle disarms on the way out, so the next arm is a new
-            // id for both sides.
-            int difficulty = PvpAskDifficulty();
-            if (difficulty >= 0) {
-                int seed = (int)GetElapsedTimeMs();
-                unsigned int id = Net_CmdArmMatch(seed, difficulty);
-                if (id != 0) {
-                    DoPvpBattle(id, seed, difficulty);
-                }
+            // The host's start: the armed match at this side's world difficulty -- no per-battle question; the world
+            // value is the difficulty (the overworld attack arms the same way) -- and the battle. The guest picks the
+            // match up from its spin; DoPvpBattle disarms on the way out, so the next arm is a new id for both sides.
+            int difficulty = g_difficulty;
+            int seed = (int)GetElapsedTimeMs();
+            unsigned int id = Net_CmdArmMatch(seed, difficulty);
+            if (id != 0) {
+                DoPvpBattle(id, seed, difficulty);
             }
             continue;
         } else if (v.mode == NET_MODE_CONNECTED && choice == (v.isHost ? 2 : 1)) {

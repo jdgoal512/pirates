@@ -3065,6 +3065,11 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
         return -1;  // no session, or no match to run: nothing to do
     }
     // The match carries the difficulty (the simulator's question is skipped); the setup seeds from the match's seed.
+    // The world keeps its own difficulty across the battle: save it here and restore on the way out, so a PvP battle
+    // runs at the match's difficulty but never changes either side's world value. The lobby and the overworld attack
+    // both arm at the arming side's world difficulty, so that side's restore is a no-op and the other side's world
+    // returns to its own.
+    int savedDifficulty = g_difficulty;
     g_difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     g_pvpMatchSeed = seed;
     g_bPvpBattle = 1;
@@ -3096,6 +3101,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     g_bPvpBattle = 0;
     s_bPvpBattleHost = 0;
     g_pvpMatchSeed = 0;
+    g_difficulty = savedDifficulty;  // the world returns to its own difficulty (a battle never changes it)
     return result;
 }
 #endif
