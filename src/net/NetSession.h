@@ -63,6 +63,12 @@ struct NetView {
     int peerWhere;      // eNetWhere
     int peerInBattle;
     unsigned int peerBattleMatch; // the match the peer is in, 0 = none
+    // Overworld presence (Phase 3): the peer's flagship, valid only while peerWhere == NET_WHERE_OVERWORLD. The
+    // peer's sailing code sets it (Net_SetPresence) and STATUS carries it; the overworld draws the peer's flagship
+    // on it. NetRemotePlayer -- the 4-player foundation -- reads these too when its phase lands.
+    int peerXPosHi, peerYPosHi; // the peer's flagship position (hi-res)
+    int peerShipType;           // the peer's flagship ship type
+    int peerHeading;            // the peer's flagship heading (binary angle)
     int pingMs;               // the round trip to the peer, smoothed; -1 until measured
     int mirror;               // the host's mirror setting, echoed in STATUS
     NetMatchInfo armed;       // the match the host started that this side has not played yet (id 0 = none)
@@ -103,6 +109,12 @@ void Net_CmdSetHasCharacter(bool created);
 void Net_CmdChoose(int slot);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
+// This side's overworld presence (Phase 3): the sailing code feeds the flagship's position, ship type and heading
+// (the Ship's own fields) as it sails; STATUS carries them while Net_SetWhere says NET_WHERE_OVERWORLD, and the
+// peer's overworld draws the flagship on them. The session never reads g_ships itself, as it never reads g_player
+// (Net_SendState takes the battle's ship state the same way); the caller passes it. Cheap -- a store; the send is
+// the 250 ms STATUS, so calling it every frame keeps the value fresh without extra traffic.
+void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading);
 
 // --- The battle chunk's plumbing (Phase 1: battle PvP). Two battles, one match: the host arms a match with a seed
 // and a difficulty, and both sides run the identical battle setup from it (the mod verified the same srand(seed) and

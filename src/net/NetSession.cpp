@@ -46,7 +46,7 @@ static_assert(sizeof(NetRosterEntry) == 27, "NetRosterEntry");
 static_assert(sizeof(NetPktRoster) == 240, "NetPktRoster");
 static_assert(sizeof(NetPktChoose) == 20, "NetPktChoose");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 84, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 100, "NetPktStatus");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
 static_assert(sizeof(NetPktFire) == 84, "NetPktFire");
 static_assert(sizeof(NetPktAnnounce) == 48, "NetPktAnnounce");
@@ -92,6 +92,9 @@ struct NetSessionState {
     char peerName[NET_NAME_LEN];
     unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
     int peerWhere, peerInBattle;
+    // The peer's overworld presence (Phase 3), from its STATUS while peerWhere == NET_WHERE_OVERWORLD: the flagship
+    // the peer's map draws sailing. Cleared with the peer (net_reset_peer).
+    int peerXPosHi, peerYPosHi, peerShipType, peerHeading;
     int peerDuelOn; // the peer's sword-duel capability (exchanged in JOIN/WELCOME); 1 until known
     unsigned int peerBattleMatch;
     unsigned int lastRecv, joinStarted, lastJoinSent, lastStatusSent;
@@ -99,6 +102,9 @@ struct NetSessionState {
     int pingMs;
     unsigned int seq;
     int myWhere;
+    // This side's overworld presence (Phase 3), set by the sailing code via Net_SetPresence and carried by STATUS
+    // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
+    int myXPosHi, myYPosHi, myShipType, myHeading;
     int mirror;
     unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
     int myFlag, peerFlag;
@@ -202,6 +208,7 @@ static void net_reset_peer()
     s_net.peerWhere = s_net.peerInBattle = 0;
     s_net.peerDuelOn = 1;
     s_net.peerBattleMatch = 0;
+    s_net.peerXPosHi = s_net.peerYPosHi = s_net.peerShipType = s_net.peerHeading = 0;
     s_net.pingMs = -1;
     s_net.peerSentMs = 0;
     // The peer is gone or being replaced: any armed match is stale for both sides' purposes, and the battle's
@@ -262,6 +269,12 @@ static void net_send_status()
         p.mirror = s_net.mirror;
     }
     // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
+    // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. Only the receiver acts
+    // on it while the where says NET_WHERE_OVERWORLD; otherwise it rides along unused.
+    p.xPosHi = s_net.myXPosHi;
+    p.yPosHi = s_net.myYPosHi;
+    p.shipType = s_net.myShipType;
+    p.heading = (unsigned int)s_net.myHeading;
     net_send_to(s_net.peer, &p, sizeof p);
 }
 
@@ -521,6 +534,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.peerFlag = p->flag <= 4 ? p->flag : 4;
             s_net.peerInBattle = p->inBattle;
             s_net.peerBattleMatch = p->battleMatch;
+            s_net.peerXPosHi = p->xPosHi;
+            s_net.peerYPosHi = p->yPosHi;
+            s_net.peerShipType = p->shipType;
+            s_net.peerHeading = (int)p->heading;
             s_net.peerSentMs = h->sender_ms;
             s_net.peerSentAt = now;
             if (p->echoMs) {
@@ -934,6 +951,15 @@ void Net_SetWhere(int where)
     s_net.myWhere = where;
 }
 
+void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading)
+{
+    net_ensure_init();
+    s_net.myXPosHi = xPosHi;
+    s_net.myYPosHi = yPosHi;
+    s_net.myShipType = shipType;
+    s_net.myHeading = heading;
+}
+
 void Net_CmdSetCharacterId(unsigned char characterId)
 {
     net_ensure_init();
@@ -1273,6 +1299,10 @@ void Net_GetView(NetView* v)
     v->peerWhere = s_net.peerWhere;
     v->peerInBattle = s_net.peerInBattle;
     v->peerBattleMatch = s_net.peerBattleMatch;
+    v->peerXPosHi = s_net.peerXPosHi;
+    v->peerYPosHi = s_net.peerYPosHi;
+    v->peerShipType = s_net.peerShipType;
+    v->peerHeading = s_net.peerHeading;
     v->pingMs = s_net.pingMs;
     v->mirror = s_net.mirror;
     v->armed = s_net.armed;
