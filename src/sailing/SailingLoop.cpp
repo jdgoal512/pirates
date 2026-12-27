@@ -56,6 +56,7 @@
 #include "ui/PadGlyphs.h"
 #ifdef PIRATES_PVP
 #include "net/NetSession.h"
+#include "battle/ShipBattleCore.h"
 #endif
 
 // g_nearestTownDistance is in these units of the rough distance (med units).
@@ -225,6 +226,11 @@ static const int s_bombardFavorChance = 3;
 static const int s_attackPromptRange = 150;
 static const int s_attackPromptSpread = 1000000;
 static const int s_attackPromptMaxShips = 32;
+#ifdef PIRATES_PVP
+// The peer's flagship as an attack candidate (the overworld attack): it is not a Ship -- it rides in STATUS -- so it
+// joins the "which ship shall we attack" list under this sentinel index, which the choice handler recognises.
+static const int s_pvpPeerCandidate = -2;
+#endif
 static const int s_changeFlagshipPromptFrames = 4;
 // The view toggle ('v'): the fog of the close view, and the camera's near plane of each view.
 static const int s_closeViewFogPercent = 40;
@@ -240,6 +246,20 @@ static const int s_sailingMasterTicks = 500;
 // The click actions of g_hudClickAction.
 static const int s_hudClickAttack = 1;
 static const int s_hudClickFlagship = 4;
+
+#ifdef PIRATES_PVP
+// The peer's flagship is an attack candidate (the overworld attack): present, in the overworld, and within the
+// attack prompt's range -- the same rough-distance units as g_nearestShipDistance. It is not a Ship -- it rides in
+// STATUS -- so the check stands apart from the nearest-ship search.
+static bool pvp_peer_in_attack_range()
+{
+    NetView v;
+    Net_GetView(&v);
+    return v.mode == NET_MODE_CONNECTED && v.peerPresent && v.peerWhere == NET_WHERE_OVERWORLD
+           && GetRoughDistanceFromComponents(g_ships[0].xPosHi - v.peerXPosHi, g_ships[0].yPosHi - v.peerYPosHi)
+                  * 2 / 1000 / 10 / g_mapViewScale < s_attackPromptRange;
+}
+#endif
 
 static __forceinline int ShowSailingMessage()
 {
@@ -529,6 +549,24 @@ void PlayCareer(int quickStart)
         // (Drawing the peer's flagship on this map is the overworld render -- the next Phase 3 piece.)
         Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading);
         Net_SetWhere(NET_WHERE_OVERWORLD);
+        // The overworld attack (Phase 4's first step): the defending side is pulled into the match the peer armed --
+        // no prompt, the peer chose this side's flagship. A new id this side has not fought (Net_GetArmedId filters
+        // the spent one): run it under the match's own seed and difficulty. DoPvpBattle notes the match and disarms
+        // on the way out, so the next poll only acts on a new attack. Held while paused or ashore -- the pull-in is
+        // a sea battle, and the match stays armed until this side is back at the helm.
+        if (!(g_gameFlags & (GF_Paused | GF_InLandingParty))) {
+            unsigned int armedId = Net_GetArmedId();
+            if (armedId != 0) {
+                int seed = 0, difficulty = 0, mirror = 0;
+                Net_GetArmedMatch(&seed, &difficulty, &mirror);
+                DoPvpBattle(armedId, seed, difficulty);
+                if (g_lastSailingEventFrame < g_sailingFrameCount) {
+                    g_lastSailingEventFrame = g_sailingFrameCount;
+                }
+                g_transientMessageLife = 0;
+                memset(g_mapShots, 0, sizeof(g_mapShots));
+            }
+        }
 #endif
         UpdateSeaLife(&g_unusedSeaLifeArg);
 #ifdef PIRATES_MODERN
@@ -905,27 +943,52 @@ void PlayCareer(int quickStart)
             if (g_lastSailingEventFrame < g_sailingFrameCount) {
                 g_lastSailingEventFrame = g_sailingFrameCount;
             }
-            if (g_nearestShipDistance < s_attackPromptRange && (g_ships[g_nearestShip].flags & SF_InView)
+            if ((g_nearestShipDistance < s_attackPromptRange && (g_ships[g_nearestShip].flags & SF_InView)
+#ifdef PIRATES_PVP
+                 || pvp_peer_in_attack_range()
+#endif
+                )
                 && !(g_gameFlags & GF_InLandingParty)) {
                 int candidates[s_attackPromptMaxShips];
                 int count = 0;
-                int nearest = GetRoughDistanceFromComponents(g_ships[0].xPosHi - g_ships[g_nearestShip].xPosHi,
-                                                             g_ships[0].yPosHi - g_ships[g_nearestShip].yPosHi);
-                for (int i = FLEET_SIZE; i < SHIP_COUNT; i++) {
-                    if (IsShipApproachable(i)
-                        && (GetRoughDistanceFromComponents(g_ships[i].xPosHi - g_ships[0].xPosHi,
-                                                           g_ships[i].yPosHi - g_ships[0].yPosHi)
-                                < nearest + s_attackPromptSpread
-                            || i == g_nearestShip)) {
-#ifdef PIRATES_BUGFIX
-                        // The list has room for s_attackPromptMaxShips; the original writes past it.
-                        if (count == s_attackPromptMaxShips) {
-                            break;
-                        }
+                // The nearest ship is offered only while one is truly in view and in range -- the gate may have been
+                // opened by the peer alone, and g_nearestShip rides the nearest-ship search.
+                bool shipPrompt = g_nearestShipDistance < s_attackPromptRange
+                                  && (g_ships[g_nearestShip].flags & SF_InView);
+#ifdef PIRATES_PVP
+                NetView peerView;
+                Net_GetView(&peerView);
+                bool peerCandidate = peerView.mode == NET_MODE_CONNECTED && peerView.peerPresent
+                                     && peerView.peerWhere == NET_WHERE_OVERWORLD
+                                     && GetRoughDistanceFromComponents(g_ships[0].xPosHi - peerView.peerXPosHi,
+                                                                       g_ships[0].yPosHi - peerView.peerYPosHi)
+                                            * 2 / 1000 / 10 / g_mapViewScale < s_attackPromptRange;
 #endif
-                        candidates[count++] = i;
+                if (shipPrompt) {
+                    int nearest = GetRoughDistanceFromComponents(g_ships[0].xPosHi - g_ships[g_nearestShip].xPosHi,
+                                                                 g_ships[0].yPosHi - g_ships[g_nearestShip].yPosHi);
+                    for (int i = FLEET_SIZE; i < SHIP_COUNT; i++) {
+                        if (IsShipApproachable(i)
+                            && (GetRoughDistanceFromComponents(g_ships[i].xPosHi - g_ships[0].xPosHi,
+                                                               g_ships[i].yPosHi - g_ships[0].yPosHi)
+                                    < nearest + s_attackPromptSpread
+                                || i == g_nearestShip)) {
+#ifdef PIRATES_BUGFIX
+                            // The list has room for s_attackPromptMaxShips; the original writes past it.
+                            if (count == s_attackPromptMaxShips) {
+                                break;
+                            }
+#endif
+                            candidates[count++] = i;
+                        }
                     }
                 }
+#ifdef PIRATES_PVP
+                // The peer's flagship joins the list (the sentinel stands in for it; it is not a Ship).
+                if (peerCandidate && count < s_attackPromptMaxShips) {
+                    candidates[count++] = s_pvpPeerCandidate;
+                }
+#endif
                 if (count >= 1) {
                     int cannons = g_player.stock[GT_Cannons];
                     if (cannons < 0) {
@@ -941,6 +1004,19 @@ void PlayCareer(int quickStart)
                                       (int)g_ships[0].crewCount);
                     for (int j = 0; j < count; j++) {
                         int i = candidates[j];
+#ifdef PIRATES_PVP
+                        if (i == s_pvpPeerCandidate) {
+                            // The peer's flagship: not a Ship, so no GetShipName -- its name rides STATUS. It takes
+                            // the same global the AI path fills (so the platform-conditional va_arg ABI of @SHIPNAME
+                            // stays identical), gender 0 and plural 0 as the DC precedent sets, and marks itself.
+                            g_sTmpShipName.text = peerView.peerName;
+                            g_sTmpShipName.gender = 0;
+                            g_sTmpShipName.plural = 0;
+                            g_textFormatter.AppendText(" @NATIONALITY @SHIPTYPE '@SHIPNAME' (peer)\n",
+                                                 (int)peerView.peerFlag, (int)peerView.peerShipType, g_sTmpShipName);
+                            continue;
+                        }
+#endif
                         GetShipName(i);
                         g_textFormatter.AppendText(" @NATIONALITY @SHIPTYPE '@SHIPNAME'", (int)g_ships[i].nation,
                                              (int)g_ships[i].type, g_sTmpShipName);
@@ -965,6 +1041,26 @@ void PlayCareer(int quickStart)
                                                        MESSAGE_BOX_NO_TIMEOUT, NULL, NULL, -1, false, false);
                     if (choice != -1) {
                         if (choice < count) {
+#ifdef PIRATES_PVP
+                            if (candidates[choice] == s_pvpPeerCandidate) {
+                                // The overworld attack: arm a match with the peer -- the seed off the clock and this
+                                // side's difficulty (the world's; no per-attack prompt) -- then run the match under
+                                // the id it gets back, as the lobby's Start Battle does. The peer's loop (its sailing
+                                // poll, or its lobby spin) picks the same id up from STATUS and runs it too;
+                                // DoPvpBattle notes the match and disarms on the way out. A 0 id (the peer went
+                                // between the prompt and the pick) fights nothing.
+                                int seed = (int)GetElapsedTimeMs();
+                                unsigned int matchId = Net_CmdArmMatch(seed, g_difficulty);
+                                if (matchId != 0) {
+                                    DoPvpBattle(matchId, seed, g_difficulty);
+                                    if (g_lastSailingEventFrame < g_sailingFrameCount) {
+                                        g_lastSailingEventFrame = g_sailingFrameCount;
+                                    }
+                                    g_transientMessageLife = 0;
+                                    memset(g_mapShots, 0, sizeof(g_mapShots));
+                                }
+                            } else
+#endif
                             if (candidates[choice] != -1) {
                                 DoShipBattle(candidates[choice]);
                                 if (g_lastSailingEventFrame < g_sailingFrameCount) {

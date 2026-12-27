@@ -71,7 +71,7 @@ struct NetView {
     int peerHeading;            // the peer's flagship heading (binary angle)
     int pingMs;               // the round trip to the peer, smoothed; -1 until measured
     int mirror;               // the host's mirror setting, echoed in STATUS
-    NetMatchInfo armed;       // the match the host started that this side has not played yet (id 0 = none)
+    NetMatchInfo armed;       // this side's armed match -- the side that armed runs it at once (id 0 = none)
     int myFlag, peerFlag;     // nationality: 0 Spanish, 1 English, 2 French, 3 Dutch, 4 Pirate
     char lanIps[160];         // this machine's LAN addresses, comma separated
     int nFound;
@@ -116,22 +116,34 @@ void Net_SetWhere(int where); // eNetWhere
 // the 250 ms STATUS, so calling it every frame keeps the value fresh without extra traffic.
 void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading);
 
-// --- The battle chunk's plumbing (Phase 1: battle PvP). Two battles, one match: the host arms a match with a seed
-// and a difficulty, and both sides run the identical battle setup from it (the mod verified the same srand(seed) and
-// difficulty give the same setup on two PCs). The armed match rides in STATUS; the guest acts on a new id. ---
+// --- The battle chunk's plumbing (Phase 1: battle PvP; the overworld attack, Phase 4's first step). Two battles, one
+// match: one side arms a match with a seed and a difficulty, and both sides run the identical battle setup from it
+// (the mod verified the same srand(seed) and difficulty give the same setup on two PCs). The armed match rides in
+// STATUS. Either side may arm -- the lobby's Start Battle (the host) and the overworld attack (whichever player picks
+// the peer's flagship) -- so the side that arms runs the match at once under the id it gets back, and the peer's loop
+// (the lobby's spin, or the sailing loop's poll) picks the same id up from STATUS and runs it too. ---
 
-// Arms a match (host only, peer connected): the id comes from the session's counter, the seed and difficulty go as
-// given (the difficulty on the game's eDifficulty scale, 0..4), and the mirror flag is the host's current setting.
-// STATUS goes out at once, not on the 250 ms tick -- the guest is waiting to start. Returns the armed match's id,
-// or 0 when it could not (not hosting, or no peer): the battle chunk runs the match under the id it gets back.
+// Arms a match (either side, peer connected): the id comes from this side's counter with this side's half of the id
+// space set (the host's ids keep the top bit clear, the guest's set it), so the two sides' ids never collide. A
+// both-attack-at-once pair runs two matches the battle's match-id gate keeps apart -- each side drops the other's
+// packets, so nothing desyncs on mismatched seeds -- and each ends by the players' own hand; the poll then converges
+// the pair onto the peer's armed match. The seed and difficulty go as given (the difficulty on the game's
+// eDifficulty scale, 0..4), and the mirror flag is this side's current setting. STATUS goes out at once, not on the
+// 250 ms tick -- the peer is waiting to start. Returns the armed match's id, or 0 when it could not (no peer): the
+// battle chunk runs the match under the id it gets back.
 unsigned int Net_CmdArmMatch(int seed, int difficulty);
-// Clears the armed match (host only). The guest's copy clears itself when the peer goes.
+// Clears this side's armed match (the side that armed; a no-op when it armed nothing). The peer's copy clears itself
+// when the peer goes.
 void Net_CmdDisarmMatch();
-// The armed match's id as the guest sees it, 0 for none (also 0 on the host and when not connected). The battle
-// chunk polls this and acts on a new id.
+// The peer's armed match's id, 0 for none (also 0 when not connected, or when it is the match this side just fought
+// -- the re-entry guard). The defending side's loop polls this and acts on a new id.
 unsigned int Net_GetArmedId();
-// The armed match's fields, as the guest's battle setup reads them (call after a new Net_GetArmedId).
+// The armed match's fields, as the defending side's battle setup reads them (call after a new Net_GetArmedId).
 void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror);
+// Notes the match this side has fought (the battle chunk calls it on the way in): Net_GetArmedId then filters it out
+// of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's disarm is
+// still in flight. The filter clears with the peer (a new peer's ids start over).
+void Net_NoteFoughtMatch(unsigned int matchId);
 
 // This side is in a battle with the given match id; 0 for none. STATUS carries it (the inBattle flag and the
 // battleMatch id), and it gates the STATE/FIRE/ABORT packets both ways: packets for another match are dropped.

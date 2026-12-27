@@ -3070,6 +3070,10 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     g_bPvpBattle = 1;
     s_bPvpBattleHost = v.isHost;
     Net_CmdSetInBattle(matchId);
+    // This side has fought this match: the poll (this side's overworld poll, or the guest's lobby spin) filters it
+    // out of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's
+    // disarming STATUS is still in flight.
+    Net_NoteFoughtMatch(matchId);
     // The guest's combat slice for the duel the boarding forces: it goes out now, so the host holds it ready (the
     // call is a no-op on the host). A duel start still pending from a past battle is stale here -- mark it seen, so
     // the poll only acts on this battle's.
@@ -3081,10 +3085,13 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     int result = DoShipBattleCore(0);
     // The battle is over. Tell the peer -- it ends its side with the same message -- and take this side out of the
     // battle. The STATE/FIRE/ABORT packets are gated on the match id, so the abort goes before it is cleared. The
-    // disarm is the host's (a no-op on the guest): the armed match is spent, and the guest's spin waits for a new id.
+    // disarm clears this side's armed match (the side that armed; a no-op on the side that was pulled in): the match
+    // is spent, and the peer's poll waits for a new id.
     Net_SendAbort();
     Net_CmdSetInBattle(0);
     Net_CmdDisarmMatch();
+    // Back to the lobby's where; an overworld battle's sailing loop puts this side back to NET_WHERE_OVERWORLD on
+    // its next frame (the presence feed), so the peer stops seeing this side as sitting in the menu.
     Net_SetWhere(NET_WHERE_PVP_MENU);
     g_bPvpBattle = 0;
     s_bPvpBattleHost = 0;

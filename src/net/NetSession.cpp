@@ -108,8 +108,12 @@ struct NetSessionState {
     int mirror;
     unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
     int myFlag, peerFlag;
-    NetMatchInfo armed; // the host's started match, as the guest sees it
-    unsigned int matchCounter; // the ids the host gives armed matches; the wire's 0 means none
+    NetMatchInfo armed;     // this side's armed match (the side that armed runs it at once); id 0 = none
+    NetMatchInfo peerArmed; // the peer's armed match, from its STATUS; the defending side's poll acts on a new id
+    unsigned int lastFoughtMatch; // the match this side fought: Net_GetArmedId filters it out of the peer's armed id
+                                  // (the peer's disarm may not have arrived yet, and a spent match must not re-enter).
+    unsigned int matchCounter; // this side's ids for armed matches, in this side's half of the id space (the host's
+                               // keep the top bit clear, the guest's set it); the wire's 0 means none
     // The battle chunk's receive side: the peer's latest STATE (the puppet's target), a ring of the peer's FIRE
     // packets (the incoming broadsides, oldest first), and the match the peer called off. The battle loop polls
     // all three every frame; the ring's overflow drops the oldest.
@@ -215,6 +219,10 @@ static void net_reset_peer()
     // receive side (the puppet's last state, the incoming broadsides, the call-off) goes with it. The battle
     // chunk owns inBattleMatch: it notices the peer gone through Net_GetView and ends the battle itself.
     memset(&s_net.armed, 0, sizeof s_net.armed);
+    memset(&s_net.peerArmed, 0, sizeof s_net.peerArmed);
+    // A new peer's match ids start over, so the fought-match filter -- which keeps a poll from re-entering a spent
+    // match -- must not carry over to it either.
+    s_net.lastFoughtMatch = 0;
     s_net.peerStateAt = 0;
     s_net.peerFireHead = 0;
     s_net.peerFireCount = 0;
@@ -549,8 +557,11 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             }
             if (!s_net.isHost) {
                 s_net.mirror = p->mirror;
-                s_net.armed = p->armed; // the battle chunk acts on a new armed.id
             }
+            // The peer's armed match, either direction: the defending side's poll (the overworld attack, or the
+            // guest's lobby spin) acts on a new id. This side's own armed match is left alone -- the host keeps its
+            // own while a guest's attack arrives, and the same the other way round.
+            s_net.peerArmed = p->armed;
         }
         break;
     case PKT_STATE:
@@ -988,17 +999,21 @@ enum {
 unsigned int Net_CmdArmMatch(int seed, int difficulty)
 {
     net_ensure_init();
-    // A connected host with its peer (the mode reads CONNECTED once the guest has joined).
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent)
+    // Either side, with its peer (the mode reads CONNECTED once the guest has joined). The lobby's Start Battle is
+    // the host's; the overworld attack is whichever player picks the peer's flagship.
+    if (s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent)
         return 0;
     do {
         s_net.matchCounter++;
     } while (s_net.matchCounter == 0); // the wire's 0 means no match
-    s_net.armed.id = s_net.matchCounter;
+    // This side's half of the id space (the host's ids keep the top bit clear, the guest's set it), so the two
+    // sides' ids never collide: a both-attack-at-once pair runs two matches the battle's match-id gate keeps apart
+    // (nothing desyncs on mismatched seeds), each ending by the players' own hand; the poll then converges them.
+    s_net.armed.id = s_net.matchCounter | (s_net.isHost ? 0u : 0x80000000u);
     s_net.armed.seed = (unsigned int)seed;
     s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     s_net.armed.mirror = s_net.mirror;
-    // Out now, not on the 250 ms tick: the guest is waiting to start its side of the match.
+    // Out now, not on the 250 ms tick: the peer is waiting to start its side of the match.
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
     return s_net.armed.id;
@@ -1007,9 +1022,12 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty)
 void Net_CmdDisarmMatch()
 {
     net_ensure_init();
-    // The host's, while its peer is connected: the guest picks the disarm up from STATUS.
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
+    // This side's armed match (the side that armed): the peer's copy clears from the next STATUS. A no-op when this
+    // side armed nothing -- the defending side's DoPvpBattle disarms too, having armed no match of its own.
+    if (s_net.mode != NET_MODE_CONNECTED)
         return;
+    if (s_net.armed.id == 0)
+        return; // nothing armed: no change, so no STATUS needed
     s_net.armed.id = 0;
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
@@ -1018,17 +1036,29 @@ void Net_CmdDisarmMatch()
 unsigned int Net_GetArmedId()
 {
     net_ensure_init();
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
+    if (s_net.mode != NET_MODE_CONNECTED)
         return 0;
-    return s_net.armed.id;
+    // The peer's armed match -- unless it is the one this side just fought: the peer's disarm may not have arrived
+    // yet, and the poll must not re-enter a spent match.
+    if (s_net.peerArmed.id == s_net.lastFoughtMatch)
+        return 0;
+    return s_net.peerArmed.id;
 }
 
 void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror)
 {
     net_ensure_init();
-    *seed = (int)s_net.armed.seed;
-    *difficulty = s_net.armed.difficulty;
-    *mirror = s_net.armed.mirror;
+    *seed = (int)s_net.peerArmed.seed;
+    *difficulty = s_net.peerArmed.difficulty;
+    *mirror = s_net.peerArmed.mirror;
+}
+
+void Net_NoteFoughtMatch(unsigned int matchId)
+{
+    net_ensure_init();
+    // The match this side has fought: Net_GetArmedId filters it out of the peer's armed id, so a poll after the
+    // battle does not re-enter the spent match while the peer's disarm is still in flight.
+    s_net.lastFoughtMatch = matchId;
 }
 
 void Net_CmdSetInBattle(unsigned int matchId)
