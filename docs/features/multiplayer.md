@@ -246,6 +246,8 @@ sailing on it — but don't control fleets independently.
 3. **Full state synchronization**
    - Every state change syncs: player positions, fleets, battles, towns, missions
    - Authority model: who controls world state?
+   - Difficulty stays world-level: if career characters ever join the PvP roster, their identity travels but their
+     career difficulty does not — the roster carries name, appearance and flag only, and the host's world governs.
 
 4. **Player names in the world** — the name showing up in the sea map like the great pirates (a Requested Expansion
    item); presence carries no name yet and the entry path applies appearance only. Pairs with peer character
@@ -383,9 +385,13 @@ committed. What is actually left, in order:
 3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
    attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
    option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
-4. **g_difficulty follows the match** — DoPvpBattle sets g_difficulty from the match and never restores it, so the
-   defender's world difficulty becomes the attacker's after an overworld battle (the lobby path already did this;
-   pre-existing, not changed). Decide whether to restore the defender's own difficulty on exit.
+4. **g_difficulty follows the match — decided (2026-12-27), not built yet**: DoPvpBattle sets g_difficulty from the
+   match and never restores it, so the defender's world difficulty becomes the attacker's after an overworld battle
+   (the lobby path already did this; pre-existing). The decision: save g_difficulty on DoPvpBattle entry and restore
+   it on exit — the battle still runs at the match's difficulty on both sides (required; both simulate from the
+   shared seed), but each side's world returns to its own afterwards. Difficulty stays world-level and is not part
+   of the per-player `g_player` refactor: a character is identity (name, appearance, flag), the world is the unit of
+   difficulty. The fix covers the lobby path too (its 0–2 question leaves the defender there the same way).
 
 **Phase 2 tail (small; still open):**
 
