@@ -2882,8 +2882,8 @@ int DoShipBattleCore(int forReal)
         // The boarding duel (Phase 2b): the duel the boarding forces, fought out on deck as the real ship battle's
         // melee does -- EndBattleScene, then the duel, then the outcome maps to the battle's. The host reaches this
         // block from its boarding trigger (DUELSTART goes out with the duel's setup); the guest from its battle
-        // loop's poll (the setup came with the DUELSTART). The duel runs local on each side for now; the
-        // host-authoritative input/state streaming (PKT_DUELIN / PKT_DUELSTATE) is the next chunk.
+        // loop's poll (the setup came with the DUELSTART). The host-authoritative sync below (PKT_DUELIN /
+        // PKT_DUELSTATE) makes the host run the duel and the guest render it.
         {
             EndBattleScene();
             NetDuelArgs args;
@@ -2910,10 +2910,17 @@ int DoShipBattleCore(int forReal)
                 args = s_pvpDuelStartArgs;  // the host's setup, from the DUELSTART the poll took
             }
             // This side's fighter is the duel's fighter 0 (the engine reads this side's g_player for it); the peer's
-            // is fighter 1, from the args. The opponent's model is the peer's nation's for now (the skins, Phase 2b
-            // task 4, give it the peer's character).
+            // is fighter 1. The skins (Phase 2b task 4): fighter 0 fights as this side's session character
+            // (g_player.appearance, which the duel's appearance override reads) and fighter 1 as the peer's
+            // (g_duelOpponentAppearance, which the duel swaps into the opponent model's path) -- both machines then
+            // draw each fighter from the same .kfm. No character on either side (0) leaves both as before: the
+            // player model and the nation's default opponent.
             // The duel sync (Phase 2b task 3): the host runs both fighters and streams their state, the guest
             // renders the host's and sends its own input. The flags tell Duel() which side of that it is.
+            NetView pvpView;
+            Net_GetView(&pvpView);
+            g_player.appearance = (char)pvpView.myCharacterId;
+            g_duelOpponentAppearance = pvpView.peerCharacterId;
             g_duelNetHost = s_bPvpBattleHost != 0;
             g_duelNetGuest = s_bPvpBattleHost == 0;
             DuelOutcome outcome;
@@ -2925,6 +2932,7 @@ int DoShipBattleCore(int forReal)
                      s_bPvpBattleHost ? args.guestNat : args.hostNat, (eVillain)-1, g_battleEnemyShip, NULL, NULL);
             g_duelNetHost = false;
             g_duelNetGuest = false;
+            g_duelOpponentAppearance = 0;
             g_battleShips[0].crewCount = fought->playerCrew;
             g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
             if (fought->wonLost == DO_Won) {

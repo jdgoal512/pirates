@@ -403,6 +403,14 @@ extension:
     return name;
 }
 
+#ifdef PIRATES_PVP
+// The stage's manifest name for the duel's skins (Phase 2b task 4): the part after "_duel_" in the player's duel
+// manifest, without its extension -- what LoadDuelStage's appearance override takes as its stage. Captured there
+// before the override rewrites g_strBuffer, so the peer character's manifest resolves for the same stage; read by
+// the opponent skin in Duel(). Career duels never set g_duelOpponentAppearance, so they never read it.
+static char s_duelStageName[64];
+#endif
+
 void LoadDuelStage(int nation, SceneModelPtr* props, char* winCamera, char* loseCamera)
 {
     switch (g_player.specialItems[IT_Armor]) {
@@ -471,6 +479,19 @@ void LoadDuelStage(int nation, SceneModelPtr* props, char* winCamera, char* lose
         }
         break;
     }
+#ifdef PIRATES_PVP
+    // The skins' stage: taken the same way the appearance override below takes it, before that override rewrites
+    // g_strBuffer into the character's own manifest.
+    strcpy(s_duelStageName, "");
+    const char* stageMark = strstr(g_strBuffer, "_duel_");
+    if (stageMark != NULL) {
+        strcpy(s_duelStageName, stageMark + strlen("_duel_"));
+        char* ext = strstr(s_duelStageName, ".kfm");
+        if (ext != NULL) {
+            *ext = '\0';
+        }
+    }
+#endif
 #ifdef PIRATES_DC
     // A chosen appearance fights as that character (docs/features/player_model.md): the character's own duel
     // manifest for the stage where the packs hold one, else the player's duel manifest, its model overridden at
@@ -771,11 +792,25 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
     g_duelSwordModel = -1;
     opponentModel = GetDuelOpponentModel(nation, opponentCrew, g_duelOpponentLevel, villain, pirateCaptain,
                                          options != NULL ? options->bVictoryScene : false);
-    fighters[1] = new SceneModel(g_spCutsceneRoot, opponentModel.m_chars, 0, 0, 0, 0, -1, 0, 0, 0, 0);
     StartDuelSounds(g_duelIntro, g_duelLocation, nation, g_bDuelUberVillain);
     char winCamera[128];
     char loseCamera[128];
     LoadDuelStage(nation, props, winCamera, loseCamera);
+#ifdef PIRATES_PVP
+    // The skins (Phase 2b task 4, docs/features/multiplayer.md): fighter 1 is the peer's character when the session
+    // chose one and the packs hold its manifest for this stage -- then both machines simulate and draw it from the
+    // same .kfm, which is what removes the anim-set mismatch the guest's validation catches against. LoadDuelStage
+    // captured the stage above, before its appearance override rewrites g_strBuffer. GetDuelOpponentModel ran for
+    // its side effects (the uber-villain flags LoadDuelStage reads, the weapon, the surrender); with no peer
+    // character, or no manifest for the stage, the nation's default stands, as before.
+    if (g_duelOpponentAppearance > 0) {
+        String skin;
+        if (PlayerAppearanceDuelManifest(g_duelOpponentAppearance, s_duelStageName, &skin)) {
+            opponentModel = skin;
+        }
+    }
+#endif
+    fighters[1] = new SceneModel(g_spCutsceneRoot, opponentModel.m_chars, 0, 0, 0, 0, -1, 0, 0, 0, 0);
     fighters[0] = LoadCharacterModel(g_spCutsceneRoot, g_strBuffer, 0, 0, 0, 0, -1, 1, 0, 0, 0, 0);
     crewCounts[0] = new SceneModel(g_spInterfaceRoot, "Crewcount_01.nif", 0, 0, 0, 0, -1, 0, 0, 0, 0);
     crewCounts[1] = new SceneModel(g_spInterfaceRoot, "Crewcount_02.nif", 0, 0, 0, 0, -1, 0, 0, 0, 0);

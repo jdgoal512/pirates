@@ -895,6 +895,7 @@ bool g_duelTwoPlayers;
 #ifdef PIRATES_PVP
 bool g_duelNetHost;
 bool g_duelNetGuest;
+int g_duelOpponentAppearance;
 #endif
 int g_duelAnimResults[DUEL_ANIM_RESULT_COUNT];
 int g_duelIntro;

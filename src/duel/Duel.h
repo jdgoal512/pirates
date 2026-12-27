@@ -91,6 +91,11 @@ extern bool g_duelTwoPlayers;           // debug: fighter 1 is driven by input l
 // outcome (DUELEND). Exactly one is set; both clear when the duel ends.
 extern bool g_duelNetHost;
 extern bool g_duelNetGuest;
+// The peer's chosen character (ePlayerAppearance) for the duel's skins (Phase 2b task 4), set by the battle's
+// pvpDuel block around the Duel() call: fighter 1 fights as it when the packs hold its manifest for the stage, so
+// both machines simulate and draw it from the same .kfm -- which is what removes the anim-set mismatch the guest
+// validates against. 0 (the default, and every career duel) leaves the opponent's model selection untouched.
+extern int g_duelOpponentAppearance;
 #endif
 #ifdef PIRATES_MODERN
 // Config.ini's [Modern] DuelLeniency (0..DUEL_LENIENCY_MAX; 0, the default, is the original's duel): more time to
