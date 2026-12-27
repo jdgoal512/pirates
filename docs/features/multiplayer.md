@@ -247,10 +247,14 @@ sailing on it — but don't control fleets independently.
    - Every state change syncs: player positions, fleets, battles, towns, missions
    - Authority model: who controls world state?
 
-4. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
+4. **Player names in the world** — the name showing up in the sea map like the great pirates (a Requested Expansion
+   item); presence carries no name yet and the entry path applies appearance only. Pairs with peer character
+   rendering (the flagship rider's model).
+
+5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
 
-5. **4-player support**
+6. **4-player support**
    - Scale from 2 to 4 players
    - Test with multiple players
    - The 4-slot NetRemotePlayer scaffolding stays unwired until this: the presence path reads NetView directly (a
@@ -366,24 +370,39 @@ committed. What is actually left, in order:
    attacking the peer's flagship in both directions, the defender's auto-pull, a simultaneous attack (the two
    mismatched battles and the convergence onto one), and peer-gone-while-sailing.
 
+**Open decisions and small edges (overworld attack, from the 2026-12-27 build):**
+
+2. **The flee head start** — the settled battle-end design says "flee ends the battle with a head start", but it was
+   never built (and was not logged until now): after a battle both ships sit at their pre-battle positions, so the
+   attacker can re-arm and re-engage immediately — the re-entry guard blocks the spent match, not a new attack.
+   Decide: implement it (push the fleeing ship away when the battle ends) or drop it (immediate re-engagement is
+   fine).
+3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
+   attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
+   option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
+4. **g_difficulty follows the match** — DoPvpBattle sets g_difficulty from the match and never restores it, so the
+   defender's world difficulty becomes the attacker's after an overworld battle (the lobby path already did this;
+   pre-existing, not changed). Decide whether to restore the defender's own difficulty on exit.
+
 **Phase 2 tail (small; still open):**
 
-2. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
+5. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
    **Back/Cancel** (host returns to HOSTING promptly via LEAVE). The take-over path is verified.
-3. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
+6. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
    never makes a PvpDevice.ini).
-4. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
-   sloop under the peer's flag.
+7. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
+   sloop under the peer's flag. The overworld attack made the mismatch visible: the attack prompt shows the peer's
+   real ship type, while the battle it starts still mirrors a sloop.
 
 **The larger items (later phases):**
 
-5. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
+8. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
    save/load. This was the original Phase 2's first task; deferred as "the big one."
-6. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
+9. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
    rider).
-7. **Top-pirates-list** integration and **rumors** about player movements.
-8. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
-   (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
+10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
+11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
+    (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
 
 ## References
 
