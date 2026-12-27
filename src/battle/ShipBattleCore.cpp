@@ -2923,6 +2923,11 @@ int DoShipBattleCore(int forReal)
             g_duelOpponentAppearance = pvpView.peerCharacterId;
             g_duelNetHost = s_bPvpBattleHost != 0;
             g_duelNetGuest = s_bPvpBattleHost == 0;
+            // The label over the opposing duelist: the duel's HUD names fighter 1 from g_strBuffer as it stands when
+            // Duel() opens (savedText). The career melee leaves "<villain>'s crew" or a nation's name there before
+            // calling in; PVP would leave the battle's last message, so set the peer's name here as the career does.
+            strcpy(g_strBuffer, pvpView.peerName);
+            strcat(g_strBuffer, "'s crew");
             DuelOutcome outcome;
             const DuelOutcome* fought =
                 Duel(args.stage, &outcome, s_bPvpBattleHost ? args.hostCrew : args.guestCrew,
