@@ -27,7 +27,8 @@ enum eNetPacketType {
     PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
     PKT_WELCOME,     // host -> guest: the handshake is done
     PKT_REJECT,      // host -> guest: full, or a different protocol version
-    PKT_STATUS,      // both ways, every 250 ms while connected: name, where, the ping echo, the host's armed match
+    PKT_STATUS,      // both ways, every 250 ms while connected: name, where, the ping echo, the armed match, the
+                     // flagship's presence
     PKT_LEAVE,       // either way, three times: the session is over
     PKT_STATE,       // 20 Hz ship state during a battle (the battle chunk)
     PKT_FIRE,        // a cannonball was fired, for the battle's effects (the battle chunk)
@@ -160,8 +161,10 @@ struct NetPktStatus {
     unsigned int battleMatch; // the match id of the battle in progress, 0 = none
     unsigned int echoMs;      // the sender_ms of the last STATUS from the other side, 0 = none yet
     unsigned int echoHold;    // how long ago that STATUS was received, ms
-    NetMatchInfo armed;       // host only: the match it started (id 0 = none)
-    int mirror;               // host only: the mirror setting
+    NetMatchInfo armed;       // this side's armed match (id 0 = none); either side can arm -- the side that arms
+                              // runs it at once, and the peer's poll acts on a new id
+    int mirror;               // the sender's mirror setting; the guest adopts the host's, so a match either side
+                              // arms carries the host's mirror
     unsigned int boardMatch;  // a boarding happened in this match, 0 = no (the boarding chunk)
     int boardHostWins;        // ... and the melee's verdict, host side (the boarding chunk)
     // Overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it sailing. Only meaningful
