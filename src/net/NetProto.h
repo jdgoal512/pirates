@@ -260,11 +260,17 @@ struct NetPktDuelState {
     NetDuelFighterState f[2]; // fighter 0 the host, fighter 1 the guest
 };
 
+// The duel's outcome (host -> guest), sent when the host's duel decides. The host-authoritative duel has one
+// result, not the mod's three rounds: wonLost is eDuelOutcome from the host's fighter 0 view (DO_Won = the host
+// won), and the two crews are what each side has left, so the guest maps the fight onto its battle the same way
+// its own duel would (flipping the view: the guest's fighter is the host's fighter 1).
 struct NetPktDuelEnd {
     NetPktHdr h;
     unsigned int match;
-    int r0, r1, r2; // the three rounds' scores
-    int frames;
+    int wonLost;    // eDuelOutcome, the host's fighter 0 view (DO_Won = the host won)
+    int playerCrew; // fighter 0 (the host)'s crew left
+    int enemyCrew;  // fighter 1 (the guest)'s crew left
+    int frames;     // the duel's tick count, for the log
 };
 
 struct NetPktAbort {

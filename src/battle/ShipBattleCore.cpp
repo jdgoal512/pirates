@@ -2912,6 +2912,10 @@ int DoShipBattleCore(int forReal)
             // This side's fighter is the duel's fighter 0 (the engine reads this side's g_player for it); the peer's
             // is fighter 1, from the args. The opponent's model is the peer's nation's for now (the skins, Phase 2b
             // task 4, give it the peer's character).
+            // The duel sync (Phase 2b task 3): the host runs both fighters and streams their state, the guest
+            // renders the host's and sends its own input. The flags tell Duel() which side of that it is.
+            g_duelNetHost = s_bPvpBattleHost != 0;
+            g_duelNetGuest = s_bPvpBattleHost == 0;
             DuelOutcome outcome;
             const DuelOutcome* fought =
                 Duel(args.stage, &outcome, s_bPvpBattleHost ? args.hostCrew : args.guestCrew,
@@ -2919,6 +2923,8 @@ int DoShipBattleCore(int forReal)
                      s_bPvpBattleHost ? args.guestCrew : args.hostCrew,
                      s_bPvpBattleHost ? args.guestLvl : args.hostLvl,
                      s_bPvpBattleHost ? args.guestNat : args.hostNat, (eVillain)-1, g_battleEnemyShip, NULL, NULL);
+            g_duelNetHost = false;
+            g_duelNetGuest = false;
             g_battleShips[0].crewCount = fought->playerCrew;
             g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
             if (fought->wonLost == DO_Won) {

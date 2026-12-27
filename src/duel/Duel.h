@@ -83,6 +83,15 @@ extern int g_duelWeapons[DUEL_FIGHTER_COUNT];   // eDuelWeapon
 extern DuelFighter g_duelFighters[DUEL_FIGHTER_COUNT];
 extern unsigned int g_duelMoveMask;     // both fighters' allowedMoves; 0: all moves
 extern bool g_duelTwoPlayers;           // debug: fighter 1 is driven by input like fighter 0
+#ifdef PIRATES_PVP
+// The host-authoritative sword duel (Phase 2b task 3), set by the battle's pvpDuel block around the Duel() call.
+// The host runs both fighters and streams their state (net/NetSession's DUELSTATE); fighter 1's move comes from the
+// guest's input (DUELIN) instead of the AI or a gamepad. The guest runs no simulation: it applies the host's state
+// to g_duelFighters and renders it, sending its own fighter's resolved move (DUELIN) and ending on the host's
+// outcome (DUELEND). Exactly one is set; both clear when the duel ends.
+extern bool g_duelNetHost;
+extern bool g_duelNetGuest;
+#endif
 #ifdef PIRATES_MODERN
 // Config.ini's [Modern] DuelLeniency (0..DUEL_LENIENCY_MAX; 0, the default, is the original's duel): more time to
 // answer the opponent's lunge, for a player whose picture arrives late (a TV, Bluetooth). When the opponent's lunge

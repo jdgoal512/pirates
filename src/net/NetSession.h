@@ -168,6 +168,33 @@ int Net_CmdStartDuel(const NetDuelArgs* args);
 // clear. A new id means "the boarding forced a duel -- leave the battle and join it."
 unsigned int Net_GetDuelStart(NetDuelArgs* out);
 
+// --- The duel sync (Phase 2b task 3): the host-authoritative duel's runtime channels. The host runs both fighters
+// at the duel's 32 Hz and streams their state; the guest sends only its own fighter's resolved move and renders the
+// host's state with no simulation of its own. The net layer owns the match id (the guest's from its DUELSTART, the
+// host's from its battle), so neither side passes one. ---
+
+// The guest's fighter input for one tick (guest side): the move its fighter asked for and the one it has queued
+// (-1 for none), as resolved by the guest's own input. The host polls the latest with Net_GetDuelIn.
+void Net_SendDuelIn(int tick, int move, int queuedMove);
+// The guest's latest input the host received (host side): fills the out parameters and returns 1 if any has
+// arrived, 0 if not. Does not consume -- a poll between two inputs takes the later, a lost packet is carried by
+// the next.
+int Net_GetDuelIn(int* tick, int* move, int* queuedMove);
+// The host's state of both fighters for one tick (host side): f[0] is the host's fighter, f[1] the guest's. The
+// guest polls the latest with Net_GetDuelState.
+void Net_SendDuelState(int tick, const NetDuelFighterState f[2]);
+// The host's latest state the guest received (guest side): fills f (f[0] the host's fighter, f[1] the guest's) and
+// returns 1 if any has arrived, 0 if not. Does not consume -- a dropped packet holds the last state one tick
+// longer (the guest renders it again) rather than freezing on a gap.
+int Net_GetDuelState(NetDuelFighterState f[2], int* tick);
+// The duel's outcome (host side), sent once the fight decides: wonLost is eDuelOutcome from the host's fighter 0
+// view (DO_Won = the host won), the two crews are what each side has left. The guest polls it with
+// Net_GetDuelEnd and flips the view (its fighter is the host's fighter 1).
+void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames);
+// The outcome the guest received (guest side): fills the out parameters and returns 1 once a DUELEND has arrived,
+// 0 until then. Does not consume.
+int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew);
+
 // Copies the session out for the menu.
 void Net_GetView(NetView* v);
 

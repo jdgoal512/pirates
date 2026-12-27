@@ -54,6 +54,9 @@
 #include "scene/CrewModels.h"
 #include "terrain/FLandscapeCells.h"
 #include "ui/MessageBox.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"  // the host-authoritative duel's input/state/outcome channels (Phase 2b task 3)
+#endif
 
 int GetDuelViewDeckPos()
 {
@@ -1710,9 +1713,17 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 lastCrewLossTick = tick;
             }
         }
+#ifdef PIRATES_PVP
+        // The guest's duel is decided by the host's DUELEND, not by its own (divergent) simulation: the local crew
+        // fight never ends it here (Phase 2b task 3).
+        if (!g_duelNetGuest)
+#endif
         if (g_duelFighters[0].crew == 0 || front <= 0) {
             crewResult = -1;
         }
+#ifdef PIRATES_PVP
+        if (!g_duelNetGuest)
+#endif
         if (g_duelFighters[1].crew == 0 || front >= 80) {
             crewResult = 1;
         }
@@ -1739,6 +1750,54 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
 #endif
         }
 
+#ifdef PIRATES_PVP
+        // The guest (Phase 2b task 3): take the host's state for this tick and check for the outcome. The guest draws
+        // this state (re-applied before each fighter's draw below) and sends its own fighter's move; it runs no
+        // simulation that decides the fight. netFs holds the host's state (f[0] the host's fighter, f[1] the guest's);
+        // the guest's fighter 0 is the host's f[1], so it maps g_duelFighters[i] from netFs[1 - i]. netHaveState gates
+        // the draws until the first DUELSTATE has arrived.
+        NetDuelFighterState netFs[DUEL_FIGHTER_COUNT];
+        bool netHaveState = false;
+        if (g_duelNetGuest) {
+            int stateTick = 0;
+            netHaveState = Net_GetDuelState(netFs, &stateTick);
+            if (netHaveState) {
+                for (int i = 0; i < DUEL_FIGHTER_COUNT; i++) {
+                    const NetDuelFighterState& hs = netFs[1 - i];
+                    DuelFighter& f = g_duelFighters[i];
+                    // The host picked this anim against the model it simulates this fighter with (its fighter 1 is the
+                    // peer nation's default opponent, the opponents' .kfm); this machine's fighter i is drawn with its
+                    // own model, and the player's and opponents' .kfm files do not carry the same sequences (the stairs
+                    // retreat pair, Duel.h, is one known difference). An id this model lacks would make
+                    // GetAnimationKeyTimeMs return 0 and divide by zero at the camera, so fall back to Idle, which
+                    // every duel model has. The skins (Phase 2b task 4) give the two sides matching models.
+                    int anim = (int)hs.anim;
+                    if (fighters[i]->GetAnimationKeyTimeMs(anim, NULL) == 0) {
+                        anim = DAN_Idle;
+                    }
+                    f.anim = anim;
+                    f.animTime = hs.animTime;
+                    f.move = (int)hs.move;
+                    f.deckPos = hs.deckPos;
+                    f.x = hs.x;
+                    f.y = hs.y;
+                    f.flags = (eDuelFighterFlags)hs.flags;
+                    f.crew = (int)hs.crew;
+                }
+            }
+            int wonLost = 0;
+            int endPlayerCrew = 0;
+            int endEnemyCrew = 0;
+            if (Net_GetDuelEnd(&wonLost, &endPlayerCrew, &endEnemyCrew)) {
+                // The host's duel decided: end on it, flipping the view (the guest's fighter is the host's fighter 1,
+                // so its result is the negation of the host's). The crews the outcome reports come from the state
+                // applied above (the guest's fighter 0 carries the host's f[1] crew).
+                crewResult = -wonLost;
+                done = 1;
+            }
+        }
+#endif
+
         for (int i = 0; i < DUEL_FIGHTER_COUNT; i++) {
             DuelFighter& fighter = g_duelFighters[i];
             DuelFighter& other = g_duelFighters[1 - i];
@@ -1763,6 +1822,32 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
             int move = -1;
             int newAnim = -1;
             bool crewFightOver = false;
+#ifdef PIRATES_PVP
+            // The host-authoritative duel (Phase 2b task 3). Fighter 1 is the guest's in a net duel: on the host it
+            // is driven by the guest's DUELIN (the branch below runs that move like a local request -- the host's own
+            // state decides whether it starts now or waits in the queue), and on the guest it is the peer's, drawn
+            // from the host's state with no local AI or input. Fighter 0 is this side's player and runs the local
+            // input below in both (on the guest, to capture the move to send; on the host, as usual).
+            bool netFighter = i == 1 && (g_duelNetHost || g_duelNetGuest);
+            if (g_duelNetHost && i == 1) {
+                int netMove = -1;
+                Net_GetDuelIn(NULL, &netMove, NULL);
+                move = netMove;
+                if (fighter.anim == DAN_SwordClash) {
+                    move = -1;
+                }
+                if (fighter.move == -1 && crewResult != 0 && !(fighter.flags & DFF_FightOver)) {
+                    fighter.move = DS_Idle;
+                }
+                if (fighter.move == DS_Idle && crewResult != 0 && !(fighter.flags & DFF_FightOver)) {
+                    newAnim = crewResult != 1 ? DAN_Surrender : DAN_Victory;
+                    crewFightOver = true;
+                } else if (move != -1) {
+                    newAnim = g_duelMoveAnims[move & DUEL_MOVE_MASK][0];
+                }
+            }
+            if (!netFighter)
+#endif
             if (i != 0 && !g_duelTwoPlayers) {
                 if (level == 0) {
                     level = 1;
@@ -2090,6 +2175,14 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 }
                 DrawDuelKeypad(hint, show);
             }
+#ifdef PIRATES_PVP
+            // The guest sends its fighter's resolved move to the host (Phase 2b task 3); the host runs it as its
+            // fighter 1. Once a tick, for this side's fighter (fighter 0). The host queues it itself, so the queued
+            // move is not sent. A lost packet is carried by the next (the host polls the latest, Net_GetDuelIn).
+            if (g_duelNetGuest && i == 0) {
+                Net_SendDuelIn(tick, move, -1);
+            }
+#endif
             if (move != -1 && move != fighter.move && move != fighter.queuedMove) {
                 fighter.queuedMove = move;
                 fighter.queuedAnim = newAnim;
@@ -2229,7 +2322,11 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                                          : S3D_Duel_PTaunt,
                                   fighters[i]);
                 }
-                // Driven off the end of the deck: the duel is over.
+                // Driven off the end of the deck: the duel is over. The guest's duel is decided by the host (Phase 2b
+                // task 3), so neither end runs on it.
+#ifdef PIRATES_PVP
+                if (!g_duelNetGuest)
+#endif
                 if (i != 0) {
 #ifdef PIRATES_MODERN
                     // Cheat (cheats/CheatCommands.h): `duel win` ends the duel as this does.
@@ -2834,8 +2931,13 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                         other.flags = other.flags | DFF_Raised;
                         break;
                     }
-                    // The player has driven the opponent back all the way: the duel is won.
+                    // The player has driven the opponent back all the way: the duel is won. The guest's duel is
+                    // decided by the host (Phase 2b task 3), so it does not end here on its own.
+#ifdef PIRATES_PVP
+                    if (i == 0 && front >= 80 && !g_duelNetGuest) {
+#else
                     if (i == 0 && front >= 80) {
+#endif
                         if (!g_bDuelOpponentSurrenders) {
                             if (!(g_gameFlags & GF_Practice)) {
                                 if (g_duelIntro == DUEL_INTRO_RAMPARTS) {
@@ -2938,8 +3040,13 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     }
                     fighter.x += i == 0 ? -shift : shift;
                     fighter.deckPos += i == 0 ? -(shift / g_duelStepLength) : shift / g_duelStepLength;
-                    // Driven back with the last man of his crew: the crews' fight is lost.
+                    // Driven back with the last man of his crew: the crews' fight is lost. The guest's crews' fight
+                    // is the host's decision (Phase 2b task 3), so it does not decide it here.
+#ifdef PIRATES_PVP
+                    if (shift < 0 && fighter.crew == 1 && !g_duelNetGuest) {
+#else
                     if (shift < 0 && fighter.crew == 1) {
+#endif
                         fighter.move = DS_Idle;
                         fighter.anim = DAN_Idle;
                         fighter.queuedMove = DS_Idle;
@@ -3045,6 +3152,25 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 fighter.animTime = 0;
             }
 
+#ifdef PIRATES_PVP
+            // The guest draws the host's state, not its own (divergent) simulation: re-apply it here, after the local
+            // hit detection and before the draw, so the fighter is drawn as the host has it. The local sim above still
+            // ran -- its moves, hits and animation steps are discarded by this -- but the guest's duel is decided by
+            // the host alone (it ends on DUELEND, and its crew fight never decides locally).
+            if (g_duelNetGuest && netHaveState) {
+                const NetDuelFighterState& hs = netFs[1 - i];
+                fighter.anim = (int)hs.anim;
+                if (fighters[i]->GetAnimationKeyTimeMs(fighter.anim, NULL) == 0) {
+                    fighter.anim = DAN_Idle; // the host's anim is not in this model's .kfm; same fallback as the apply
+                }
+                anim = fighter.anim;
+                fighter.animTime = hs.animTime;
+                fighter.move = (int)hs.move;
+                fighter.deckPos = hs.deckPos;
+                fighter.flags = (eDuelFighterFlags)hs.flags;
+                fighter.crew = (int)hs.crew;
+            }
+#endif
             // The fighter drawn where he stands.
             animTime = fighter.animTime;
 #ifdef PIRATES_MODERN
@@ -3386,6 +3512,27 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 g_duelFighters[0].hitEffect = 0;
             }
         }
+
+#ifdef PIRATES_PVP
+        // The host-authoritative duel (Phase 2b task 3): stream both fighters' state to the guest once a tick, now
+        // the per-fighter loop above has updated them. The guest renders this and runs no simulation of its own; a
+        // dropped packet holds its last state a tick longer rather than freezing (Net_GetDuelState does not consume).
+        if (g_duelNetHost) {
+            NetDuelFighterState fs[DUEL_FIGHTER_COUNT];
+            for (int i = 0; i < DUEL_FIGHTER_COUNT; i++) {
+                const DuelFighter& f = g_duelFighters[i];
+                fs[i].move = (short)f.move;
+                fs[i].anim = (short)f.anim;
+                fs[i].animTime = f.animTime;
+                fs[i].deckPos = f.deckPos;
+                fs[i].x = f.x;
+                fs[i].y = f.y;
+                fs[i].flags = (unsigned int)f.flags;
+                fs[i].crew = (short)f.crew;
+            }
+            Net_SendDuelState(tick, fs);
+        }
+#endif
 
         // The stage.
         if (!(g_gameFlags & GF_DebugMode)) {
@@ -4117,6 +4264,19 @@ duelOver:
     pOutcome->wonLost = (eDuelOutcome)crewResult;
     pOutcome->playerCrew = playerCrewLeft;
     pOutcome->enemyCrew = opponentCrewLeft;
+#ifdef PIRATES_PVP
+    // The host-authoritative duel (Phase 2b task 3): the fight is decided -- send the outcome once so the guest ends
+    // its duel on it. The guest flips the view (its fighter is the host's fighter 1): its wonLost is -wonLost, its
+    // own crew is enemyCrew (the host's fighter 1), its opponent's is playerCrew. Sent once; the guest polls until it
+    // arrives, so a dropped packet is carried by the next duel's packets rather than hanging this one.
+    if (g_duelNetHost) {
+#ifdef PIRATES_MODERN
+        Net_SendDuelEnd(crewResult, playerCrewLeft, opponentCrewLeft, (int)tickTime);
+#else
+        Net_SendDuelEnd(crewResult, playerCrewLeft, opponentCrewLeft, tick);
+#endif
+    }
+#endif
 #ifdef PIRATES_MODERN
     ironManScene.Result(crewResult, playerCrewLeft, false);
 #endif

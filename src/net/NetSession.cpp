@@ -121,6 +121,18 @@ struct NetSessionState {
     int peerDuelSliceValid;     // 1 once the guest's DUELREQ has arrived
     NetDuelArgs duelStart;      // the duel's setup (guest side, from DUELSTART)
     unsigned int duelStartId;   // the match id of the duel start received (guest side), 0 = none
+    // The duel sync (Phase 2b task 3): the two channels of the host-authoritative duel. The host runs the fight;
+    // the guest's latest input comes in as DUELIN (host side) and the host's latest state of both fighters goes
+    // out as DUELSTATE (guest side), each polled once a tick. DUELEND carries the outcome. The *Valid flags gate
+    // the polls; the input is consumed on the read so each one is applied once.
+    int duelInTick, duelInMove, duelInQueued; // the guest's latest DUELIN (host side)
+    int duelInValid;
+    NetDuelFighterState duelStateF[2]; // the host's latest DUELSTATE (guest side): 0 the host, 1 the guest
+    unsigned int duelStateTick;        // the tick that state was for
+    int duelStateValid;
+    int duelEndValid;                                  // 1 once a DUELEND has arrived (guest side)
+    int duelEndWonLost, duelEndPlayerCrew, duelEndEnemyCrew, duelEndFrames; // its outcome (guest side)
+    int peerDuelWeapon; // the guest's weapon pick (host side, from DUELWPN), -1 = none yet
     char lanIps[160];
     unsigned int lanAddrs[8]; // this machine's LAN addresses, in network order
     int nLan;
@@ -155,6 +167,7 @@ static void net_ensure_init()
     s_net.selecting = 0;
     s_net.chooseSlot = -2;
     s_net.peerAwaitingChoose = 0;
+    s_net.peerDuelWeapon = -1; // the guest's weapon pick, until its DUELWPN says otherwise
     strcpy(s_net.myName, "Captain");
 }
 
@@ -202,6 +215,11 @@ static void net_reset_peer()
     // The duel handshake goes with the peer: the guest's slice and any duel start it sent are stale.
     s_net.peerDuelSliceValid = 0;
     s_net.duelStartId = 0;
+    // ... and so does the duel sync: any input, state or outcome in flight is from the duel that just ended.
+    s_net.duelInValid = 0;
+    s_net.duelStateValid = 0;
+    s_net.duelEndValid = 0;
+    s_net.peerDuelWeapon = -1;
     // The host's roster: the peer's slot is free again. (A host that leaves entirely need not clear it -- the next
     // Net_RosterLoad loads every slot free, and in-use is runtime only, never written.)
     if (s_net.isHost && s_net.peerSlot >= 0) {
@@ -574,9 +592,57 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             }
         }
         break;
+    case PKT_DUELIN:
+        // The guest's fighter input for the host-authoritative duel (the duel sync): the move the guest's fighter
+        // asked for this tick and the one it has queued. The host polls the latest once a tick and runs it as
+        // fighter 1's; only this side's match, and the latest wins (a missed tick is carried by the next).
+        if (len >= (int)sizeof(NetPktDuelIn) && s_net.isHost && s_net.inBattleMatch != 0) {
+            const NetPktDuelIn* p = (const NetPktDuelIn*)buf;
+            if (p->match == s_net.inBattleMatch) {
+                s_net.duelInTick = p->tick;
+                s_net.duelInMove = p->move;
+                s_net.duelInQueued = p->queuedMove;
+                s_net.duelInValid = 1;
+            }
+        }
+        break;
+    case PKT_DUELSTATE:
+        // The host's state of both fighters for one tick, for the guest to render with no simulation (the duel
+        // sync). The guest polls the latest once a tick; a dropped packet holds the last state one tick longer.
+        if (len >= (int)sizeof(NetPktDuelState) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+            const NetPktDuelState* p = (const NetPktDuelState*)buf;
+            if (p->match != 0) {
+                s_net.duelStateF[0] = p->f[0];
+                s_net.duelStateF[1] = p->f[1];
+                s_net.duelStateTick = p->tick;
+                s_net.duelStateValid = 1;
+            }
+        }
+        break;
+    case PKT_DUELWPN:
+        // The weapon the guest picked before the steel (the duel sync): the host runs fighter 1 with it.
+        if (len >= (int)sizeof(NetPktDuelWpn) && s_net.isHost && s_net.inBattleMatch != 0) {
+            const NetPktDuelWpn* p = (const NetPktDuelWpn*)buf;
+            if (p->match == s_net.inBattleMatch) {
+                s_net.peerDuelWeapon = p->weapon;
+            }
+        }
+        break;
+    case PKT_DUELEND:
+        // The duel's outcome (the duel sync): the guest's duel ends on it and maps it to the battle as its own.
+        if (len >= (int)sizeof(NetPktDuelEnd) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+            const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
+            if (p->match != 0) {
+                s_net.duelEndValid = 1;
+                s_net.duelEndWonLost = p->wonLost;
+                s_net.duelEndPlayerCrew = p->playerCrew;
+                s_net.duelEndEnemyCrew = p->enemyCrew;
+                s_net.duelEndFrames = p->frames;
+            }
+        }
+        break;
     default:
-        // PKT_BOARD and the duel sync's PKT_DUELIN / PKT_DUELSTATE: the wire format is in NetProto.h; the duel sync
-        // chunk handles them.
+        // PKT_BOARD: the wire format is in NetProto.h; the boarding chunk handles it.
         break;
     }
 }
@@ -1083,6 +1149,104 @@ unsigned int Net_GetDuelStart(NetDuelArgs* out)
     if (out)
         *out = s_net.duelStart;
     return s_net.duelStartId;
+}
+
+// The duel sync (Phase 2b task 3): the host-authoritative duel's channels and its outcome. The guest sends its
+// fighter's resolved move once a tick (Net_SendDuelIn); the host polls the latest (Net_GetDuelIn) and runs it as
+// fighter 1's. The host sends its state of both fighters once a tick (Net_SendDuelState); the guest polls the
+// latest (Net_GetDuelState) and renders it with no simulation of its own. The host sends the outcome once the
+// fight decides (Net_SendDuelEnd); the guest polls it (Net_GetDuelEnd) and ends its duel on it. As with the rest
+// of the duel plumbing the net layer owns the match id (the guest's from its DUELSTART, the host's from its
+// battle), so the duel does not pass one; the *Valid flags gate the polls, and a poll does not consume (a lost
+// packet holds the last input or state one tick longer rather than dropping it).
+void Net_SendDuelIn(int tick, int move, int queuedMove)
+{
+    net_ensure_init();
+    // The guest's, for the duel the host's DUELSTART armed: the match id it acts on ties the input to that duel.
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
+        return;
+    NetPktDuelIn p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELIN);
+    p.match = s_net.duelStartId;
+    p.tick = tick;
+    p.move = (short)move;
+    p.queuedMove = (short)queuedMove;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+int Net_GetDuelIn(int* tick, int* move, int* queuedMove)
+{
+    net_ensure_init();
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelInValid)
+        return 0;
+    if (tick)
+        *tick = s_net.duelInTick;
+    if (move)
+        *move = s_net.duelInMove;
+    if (queuedMove)
+        *queuedMove = s_net.duelInQueued;
+    return 1;
+}
+
+void Net_SendDuelState(int tick, const NetDuelFighterState f[2])
+{
+    net_ensure_init();
+    // The host's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates it.
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !f || s_net.inBattleMatch == 0)
+        return;
+    NetPktDuelState p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELSTATE);
+    p.match = s_net.inBattleMatch;
+    p.tick = tick;
+    p.f[0] = f[0];
+    p.f[1] = f[1];
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+int Net_GetDuelState(NetDuelFighterState f[2], int* tick)
+{
+    net_ensure_init();
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelStateValid)
+        return 0;
+    if (f) {
+        f[0] = s_net.duelStateF[0];
+        f[1] = s_net.duelStateF[1];
+    }
+    if (tick)
+        *tick = (int)s_net.duelStateTick;
+    return 1;
+}
+
+void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames)
+{
+    net_ensure_init();
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
+        return;
+    NetPktDuelEnd p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELEND);
+    p.match = s_net.inBattleMatch;
+    p.wonLost = wonLost;
+    p.playerCrew = playerCrew;
+    p.enemyCrew = enemyCrew;
+    p.frames = frames;
+    net_send_to(s_net.peer, &p, sizeof p);
+}
+
+int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew)
+{
+    net_ensure_init();
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelEndValid)
+        return 0;
+    if (wonLost)
+        *wonLost = s_net.duelEndWonLost;
+    if (playerCrew)
+        *playerCrew = s_net.duelEndPlayerCrew;
+    if (enemyCrew)
+        *enemyCrew = s_net.duelEndEnemyCrew;
+    return 1;
 }
 
 void Net_GetView(NetView* v)
