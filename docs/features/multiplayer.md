@@ -2,35 +2,40 @@
 
 ## Current State (PvP branch)
 
-The `pvp` branch is no longer a dormant foundation: **Phase 1 (battle PvP) and Phase 2's character-creation chunks are
-implemented and verified on the test machine.** It is ported from DENYHAX's Pirates! PvP mod (MIT license) and
-extended:
+The `pvp` branch is no longer a dormant foundation: **Phase 1 (battle PvP), Phase 2's character-creation chunks and
+Phase 2b (boarding → sword duel) are implemented and verified on the test machine; Phase 3 (light overworld presence)
+and the overworld attack (Phase 4's first step) are committed and compile-checked, their .16 runs pending.** It is
+ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 3)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
-  device token and duel capability), STATUS with the ping echo, LEAVE, LAN discovery, the battle's armed-match +
-  STATE/FIRE/ABORT packets, and the roster's ROSTER/CHOOSE pair. The boarding (BOARD) and sword-duel
-  (DUELREQ/START/WPN/FR/END) packets are defined but **not handled** — see below.
+- **NetProto.h (wire version 5)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
+  device token and duel capability), STATUS with the ping echo, the armed match and the flagship's presence, LEAVE,
+  LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the
+  host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's ROSTER/CHOOSE pair.
 - **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery), the battle chunk's plumbing
-  (armed matches, STATE/FIRE/ABORT, owner-authoritative damage), and the roster (device-token lookup, ROSTER/CHOOSE,
-  join-time selection).
+  (armed matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the
+  handshake, the combat slices, the host-run state stream), overworld presence (Net_SetPresence), and the roster
+  (device-token lookup, ROSTER/CHOOSE, join-time selection).
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
 - **PvpMenu.cpp**: the lobby and join/battle menus — host arms and starts, guest joins, creates a character in the
-  lobby, and a first-time joiner picks from the host's roster.
+  lobby, and a first-time joiner picks from the host's roster; "Set Sail" drops the character into the overworld.
+- **SailingLoop.cpp / ShipBattleCore.cpp**: the overworld attack — the peer's flagship joins the attack prompt, and
+  either side's sailing loop pulls its player into the match the peer armed.
 - Gated on `PIRATES_PVP` (like Director's Cut gates on `PIRATES_DC`).
 
 **Verified working (two instances on the test machine):** host/join over LAN with characters and nations exchanged; a
 seeded ship battle with owner-authoritative damage (20 Hz STATE, the victim resolves FIRE, the shooter's sim is
 effects-only); a returning player auto-loaded from the host's roster by device token; a first-time joiner offered the
-host's saved characters, taking one over or making a new one.
+host's saved characters, taking one over or making a new one; and the full battle experience — ship battle → boarding
+→ a host-authoritative sword duel with both fighters as their characters (runs 22-25).
 
-**Stubbed:** the boarding → sword-duel transition. The ship battle actively suppresses boarding in PvP (the
-`!g_bPvpBattle` gate in ShipBattleCore: colliding ships part, the melee counter never starts). The duel's wire format
-exists (BOARD, DUELREQ/START/WPN/FR/END) but the packets fall through unhandled in NetSession, and both sides report
-"cannot duel" (`s_duelOn = 0`). The original design was a **lockstep duel**; on 2026-12-26 that was replaced with a
-**host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and render the host's
-state stream — no cross-machine determinism required; see the Authority Model section). The duel-capability byte rides
-JOIN/WELCOME. This chunk is now scheduled right after Phase 2, ahead of the overworld, to complete the battle vertical
-slice (Phase 2b below).
+**Not yet runtime-tested:** Phase 3's light presence — the peer's flagship on each side's own map, "Set Sail" into
+the overworld — and the overworld attack. Both are compile-checked and awaiting a .16 run.
+
+The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
+replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
+render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
+duel-capability byte rides JOIN/WELCOME. The chunk was scheduled right after Phase 2, ahead of the overworld, to
+complete the battle vertical slice (Phase 2b below).
 
 **Scope**: Two players. The mod's hook machinery (signature resolver, Steam shim, IAT/inline hooks) disappears because
 we own every function. Its net_thread plus CRITICAL_SECTION and command queue become one `Net_SessionTick` on the
@@ -100,7 +105,7 @@ Full 4-player multiplayer where each player:
 
 ## Phased Approach
 
-### Phase 1: Battle PvP + Character Sync (current focus)
+### Phase 1: Battle PvP + Character Sync (done; its overworld-presence task became Phase 3)
 
 **Goal**: Expand battle-only PvP to include character appearance sync and overworld flagship presence.
 
@@ -115,8 +120,8 @@ Full 4-player multiplayer where each player:
    - Similar to how ship types determine models
    - Integrate with the character-model system from the signup sheet
 
-3. **Show other players' flagships in overworld**
-   - Player position sync (not in STATUS yet — it has to be added; an earlier revision of this list said it was)
+3. **Show other players' flagships in overworld** — done as Phase 3 (2026-12-27): position and the flagship ride
+   STATUS, and the peer's flagship renders on each side's own map
    - Ship rendering for remote players
    - Only flagship (not entire fleet)
 
@@ -197,44 +202,59 @@ duel, (3) host-authoritative duel sync, (4) skins — each committed and verifie
 **Deliverable**: Two players can fight a ship battle, board, fight a sword duel under host authority, and see the
 battle resolve to its end.
 
-### Phase 3: Light Overworld Presence
+### Phase 3: Light Overworld Presence (built 2026-12-27: light presence only)
 
-**Goal**: Players visible in overworld with flagships, shared world state.
+**Goal**: Players see each other's flagships in the overworld. The plan here also carried "shared world state"; the
+build narrowed Phase 3 to light presence (NOTES 2026-12-27): each side keeps its own world and only the flagship
+crosses. World convergence and the player-movement rumors move to Phase 4's full state synchronization.
 
 **Tasks**:
-1. **Player visibility in overworld**
-   - Players see each other's flagships
-   - No independent fleet control yet
+1. **Player visibility in overworld** — done (2026-12-27: net layer `a2d5500d`, sender feed `b8360a3b`, receiver
+   render `3840b07d`).
+   - Players see each other's flagships: the sender's flagship position (hi-res x/y), ship type and heading ride
+     STATUS at its 250 ms rate, and the peer's flagship is drawn on each side's own map, flying the pirate flag (the
+     existing flagship behaviour).
+   - No independent fleet control yet: only the flagship crosses; the peer's rest of fleet stays home.
 
-2. **Shared world state**
-   - Cities, AI ships, events are shared
-   - Players just see each other, don't control the world independently
+2. **Shared world state** — deferred to Phase 4. The worlds do not converge: each side runs its own cities, AI ships
+   and events (no capture/quests/port/reputation); the players only see each other's flagship.
 
-3. **Rumors about player movements**
-   - More detailed tracking
-   - Rumors reflect actual player positions
+3. **Rumors about player movements** — deferred with the shared world (rumors need a shared world to read from).
 
-**Deliverable**: Players are visible to each other in the overworld, but don't control fleets independently.
+**Entry path** — done (2026-12-27, `d9c17231`): "Set Sail" in the connected lobby drops the character into the
+overworld (PlayCareer's own start ship; the lobby's chosen flag does not couple to it), and leaving the overworld
+lands back on the main menu.
+
+**Deliverable**: Players are visible to each other in the overworld — each side's own world, with the peer's flagship
+sailing on it — but don't control fleets independently.
 
 ### Phase 4: Full Multiplayer (if Phases 1-3 work)
 
 **Goal**: Independent fleets, full state synchronization (boarding and duels are Phase 2b's, done ahead of this).
 
 **Tasks**:
-1. **Independent fleets**
+1. **Overworld attack** — done (2026-12-27, `a68a9323`), the first step across the light-presence boundary: the
+   peer's flagship joins the "which ship shall we attack" prompt; picking it arms a match and pulls both players into
+   a ship battle. Machine-unique match ids (the host's keep the top bit clear, the guest's set it) let either side arm
+   at once; the defender is auto-pulled in (no prompt), and the difficulty comes from the attacker's world. The worlds
+   still do not converge: each side runs the battle from the shared seed. Compile-checked; not runtime-tested yet.
+
+2. **Independent fleets**
    - Each player controls their own fleet
    - Fleet movement decisions made independently
 
-2. **Full state synchronization**
+3. **Full state synchronization**
    - Every state change syncs: player positions, fleets, battles, towns, missions
    - Authority model: who controls world state?
 
-3. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
+4. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
 
-4. **4-player support**
+5. **4-player support**
    - Scale from 2 to 4 players
    - Test with multiple players
+   - The 4-slot NetRemotePlayer scaffolding stays unwired until this: the presence path reads NetView directly (a
+     Phase 3 call), so it remains compatible as-is
 
 **Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
@@ -242,18 +262,22 @@ battle resolve to its end.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 3) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+The current wire format (NetProto.h, version 5) has packets for battle (STATE, FIRE), boarding (BOARD), duels
 (DUEL*), and the character roster (ROSTER, CHOOSE). Character appearance rides JOIN/WELCOME (`characterId`, Phase
 1's chunk); the roster's join-time selection rides JOIN's device token and the ROSTER/CHOOSE pair (Phase 2's list
 chunk): the host offers its saved characters, and a first-time joiner - one whose token matched no slot and that
 made no character - takes one over or makes a new one. Still to add, when its phase needs it:
 
-- **Player position in overworld**: *not* in STATUS yet (an earlier revision of this doc claimed it was; it is
-  not) — Phase 3's flagship presence needs it
 - **Player stats**: May need new packets or extend STATUS
-- **Duel packets reshaped** (Phase 2b): `NetPktDuelFr`'s lockstep per-frame records become a guest→host input packet
-  (tick + move + queued move) and a host→guest state packet (both fighters' move/anim/animTime/deckPos/flags/crew);
-  `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survive as they are
+
+Reshaped along the way:
+
+- **Player position in overworld** (Phase 3, `a2d5500d`, NET_PROTO_VERSION 4 -> 5): the sender's flagship position
+  (hi-res x/y), ship type and heading, only meaningful while where == NET_WHERE_OVERWORLD
+- **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
+  (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
+  move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
+  were
 
 ### Authority Model
 
@@ -325,47 +349,46 @@ yet. All of it becomes live exactly when Phase 4 gives players fleet control and
 
 - **Phase 1**: Test with 2 players, verify character sync and flagship rendering
 - **Phase 2**: Test character creation, verify per-player data
-- **Phase 3**: Test overworld presence, verify shared world state
+- **Phase 3**: Test overworld presence — the peer's flagship on each side's own map (there is no shared world state;
+  that is Phase 4's)
 - **Phase 4**: Test with 4 players, verify full synchronization
 
 ## Next Steps
 
 The phased plan above is the original (pre-implementation) outline; the work was reorganized into battle PvP first,
-then character creation, and the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
-overworld opens (Phase 2b). What is actually left, in order:
+then character creation, the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
+overworld opens (Phase 2b), and Phase 3 was built as light presence. Phase 2b, Phase 3 and the overworld attack are
+committed. What is actually left, in order:
 
-**Next big chunk — Phase 2b, boarding → sword duel:**
+**Next big chunk — runtime-testing what is committed:**
 
-1. **Scope the duel's data dependencies** — what `NetDuelArgs.player[16]` and the crew/level/nation data actually
-   need, and whether they are reachable from the current sync; if not, a small character-sync slice goes in front.
-2. **Re-enable PvP boarding** (the `!g_bPvpBattle` suppression in ShipBattleCore), force a duel on boarding, and
-   implement the **host-authoritative duel sync** (Phase 2b task 4 and the Authority Model decision).
-3. Duel result → battle outcome, then verify the full battle experience — ship battle → boarding → duel — on .16.
+1. **Phase 3 + the overworld attack on .16**: the peer's flagship on each side's map, "Set Sail" into the overworld,
+   attacking the peer's flagship in both directions, the defender's auto-pull, a simultaneous attack (the two
+   mismatched battles and the convergence onto one), and peer-gone-while-sailing.
 
-**Phase 2 tail (small; before or alongside the above):**
+**Phase 2 tail (small; still open):**
 
-4. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
+2. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
    **Back/Cancel** (host returns to HOSTING promptly via LEAVE). The take-over path is verified.
-5. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
+3. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
    never makes a PvpDevice.ini).
-6. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
+4. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
    sloop under the peer's flag.
 
 **The larger items (later phases):**
 
-7. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
+5. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
    save/load. This was the original Phase 2's first task; deferred as "the big one."
-8. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
+6. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
    rider).
-9. **Phase 3 — light overworld presence**: player-position sync (not in STATUS yet), render the peer's flagship on
-   your own map, lightly shared world state. The lobby stands in for the overworld until then.
-10. **Top-pirates-list** integration and **rumors** about player movements.
-11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
-    (boarding and duels are done in Phase 2b).
+7. **Top-pirates-list** integration and **rumors** about player movements.
+8. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
+   (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
 
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, commits `106b73af` and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `a68a9323` (the overworld attack); the foundation commits are `106b73af`
+  and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
