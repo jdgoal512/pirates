@@ -71,6 +71,8 @@ struct NetView {
     int peerHeading;            // the peer's flagship heading (binary angle)
     int pingMs;               // the round trip to the peer, smoothed; -1 until measured
     int mirror;               // the host's mirror setting, echoed in STATUS
+    int hostDifficulty;       // the host's g_difficulty (0..4), from WELCOME; the guest applies it after its save
+                              // load so the session runs at the host's difficulty (world + battles). 0 = not yet known
     NetMatchInfo armed;       // this side's armed match -- the side that armed runs it at once (id 0 = none)
     int myFlag, peerFlag;     // nationality: 0 Spanish, 1 English, 2 French, 3 Dutch, 4 Pirate
     char lanIps[160];         // this machine's LAN addresses, comma separated
@@ -95,6 +97,9 @@ void Net_CmdLeave();
 void Net_CmdSetName(const char* name);
 void Net_CmdSetFlag(int flag);  // nationality, 0..4
 void Net_CmdSetMirror(int mirror);
+// Sets the host's difficulty (0..4) for WELCOME. The host calls this after its save load; the guest reads it from
+// the view and applies it to its own g_difficulty, so the session runs at the host's difficulty.
+void Net_CmdSetDifficulty(int difficulty);
 // Turns LAN discovery on or off (the guest side's list of games to join).
 void Net_CmdSetDiscovery(bool on);
 // Sets this player's chosen character model (0 = default, from the signup sheet).

@@ -255,9 +255,15 @@ static bool pvp_peer_in_attack_range()
 {
     NetView v;
     Net_GetView(&v);
-    return v.mode == NET_MODE_CONNECTED && v.peerPresent && v.peerWhere == NET_WHERE_OVERWORLD
-           && GetRoughDistanceFromComponents(g_ships[0].xPosHi - v.peerXPosHi, g_ships[0].yPosHi - v.peerYPosHi)
-                  * 2 / 1000 / 10 / g_mapViewScale < s_attackPromptRange;
+    int dx = g_ships[0].xPosHi - v.peerXPosHi;
+    int dy = g_ships[0].yPosHi - v.peerYPosHi;
+    int rough = GetRoughDistanceFromComponents(dx, dy) * 2 / 1000 / 10 / g_mapViewScale;
+    bool ok = v.mode == NET_MODE_CONNECTED && v.peerPresent && v.peerWhere == NET_WHERE_OVERWORLD
+              && rough < s_attackPromptRange;
+                       "ship=(%d,%d) peer=(%d,%d) ok=%d\n",
+                       v.mode, v.peerPresent, v.peerWhere, dx, dy, rough, s_attackPromptRange, g_mapViewScale,
+                       g_ships[0].xPosHi, g_ships[0].yPosHi, v.peerXPosHi, v.peerYPosHi,
+    return ok;
 }
 #endif
 
@@ -403,11 +409,23 @@ void PlayCareer(int quickStart)
     memset(g_mapShots, 0, sizeof(g_mapShots));
 
     rand();
-    int city;
-    do {
-        city = rand() % MAJOR_CITIES;
-    } while (g_cityStats[city].nation == NAT_Spanish || g_cityStats[city].populationLevel < s_startCityMinPopulation
-             || (g_cityStats[city].flags & (CF_Invisible | CF_NoHarbour)));
+    int city = -1;
+#ifdef PIRATES_PVP
+    // TEST-ONLY DEBUG HOOK (local, not for commit): PVP_TEST_CITY=<n> forces the career's start city, so two test
+    // machines start their flagships at the same place -- the city positions are fixed -- and the peer is inside the
+    // attack prompt's range from the first frames. The start filter is bypassed, so pick a city with a port that
+    // exists in the era (40: a French port, visible in every era).
+    const char* pvpTestCity = getenv("PVP_TEST_CITY");
+    if (pvpTestCity != NULL) {
+        city = atoi(pvpTestCity);
+    }
+#endif
+    if (city < 0) {
+        do {
+            city = rand() % MAJOR_CITIES;
+        } while (g_cityStats[city].nation == NAT_Spanish || g_cityStats[city].populationLevel < s_startCityMinPopulation
+                 || (g_cityStats[city].flags & (CF_Invisible | CF_NoHarbour)));
+    }
     InitializeGameData();
 #ifdef PIRATES_MODERN
     // Iron-man is decided as the career starts (game/Challenge.h); a career loaded below takes its save's instead.
@@ -490,6 +508,12 @@ void PlayCareer(int quickStart)
         LoadSavedGame(NULL, g_commandLineSaveFile.m_chars, 0, true, NULL);
         g_commandLineSaveFile.Clear();
         PrepareSailing((signed char)flags, false);
+#ifdef PIRATES_PVP
+        // The save load set g_difficulty (the save's difficulty); tell the session so WELCOME carries it to the
+        // guest. The host's flow (MainMenu.cpp MMA_PvpHost) also calls this, but the save might load here (e.g.
+        // a command-line save), so setting it here too ensures the session always knows the host's difficulty.
+        Net_CmdSetDifficulty(g_difficulty);
+#endif
     }
     waitCursor.Restore();
     g_framesToSkip++;
@@ -549,6 +573,24 @@ void PlayCareer(int quickStart)
         // (Drawing the peer's flagship on this map is the overworld render -- the next Phase 3 piece.)
         Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading);
         Net_SetWhere(NET_WHERE_OVERWORLD);
+        // The guest adopts the host's difficulty: WELCOME carries it, and the guest applies it here so the world and
+        // any battles it arms run at the host's difficulty. Checked every frame; idempotent once applied.
+        {
+            NetView dv;
+            Net_GetView(&dv);
+            if (!dv.isHost && dv.peerPresent && dv.hostDifficulty > 0 && dv.hostDifficulty != g_difficulty) {
+                g_difficulty = dv.hostDifficulty;
+            }
+        }
+        // to see whether the peer is in the overworld and whether the two flagships drift apart over the sail.
+        if ((g_sailingFrameCount % 60) == 0) {
+            NetView tv;
+            Net_GetView(&tv);
+            int rough = GetRoughDistanceFromComponents(g_ships[0].xPosHi - tv.peerXPosHi,
+                                                       g_ships[0].yPosHi - tv.peerYPosHi)
+                        * 2 / 1000 / 10 / g_mapViewScale;
+                               g_sailingFrameCount, tv.isHost, tv.mode, tv.peerPresent, tv.peerWhere, rough,
+        }
         // The overworld attack (Phase 4's first step): the defending side is pulled into the match the peer armed --
         // no prompt, the peer chose this side's flagship. A new id this side has not fought (Net_GetArmedId filters
         // the spent one): run it under the match's own seed and difficulty. DoPvpBattle notes the match and disarms

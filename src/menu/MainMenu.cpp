@@ -10,6 +10,7 @@
 #include "audio/GameAudio.h"
 #include "battle/ShipBattleCore.h"
 #include "core/AssetIndex.h"
+#include "core/Remarks.h"  // DIAG (local, not for commit)
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "dance/Dance.h"
@@ -46,7 +47,7 @@
 #endif
 
 enum {
-    MAIN_MENU_CHOICE_COUNT = 16,  // choices past the table are ignored
+    MAIN_MENU_CHOICE_COUNT = 18,  // choices past the table are ignored
     MENU_TEXT_SIZE = 100,
     MENU_TITLE_Y = 12,
     MENU_Y = 70,
@@ -62,7 +63,7 @@ enum {
 static signed char s_mainMenuActions[MAIN_MENU_CHOICE_COUNT] = {
     MMA_NewCareer, MMA_LoadGame,
 #ifdef PIRATES_PVP
-    MMA_Pvp,
+    MMA_PvpHost, MMA_PvpJoin,
 #endif
     MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
 };
@@ -110,6 +111,7 @@ void DrawMainMenuTitle()
 void RunMainMenu()
 {
     LoadGameModels();
+    OutputDebugStringF("DIAG: RunMainMenu models\n");  // DIAG (local, not for commit)
     g_difficulty = DIF_Apprentice;
     g_joystickEnabled = 0;
     SetNavCursor();
@@ -119,6 +121,7 @@ void RunMainMenu()
         UpdateInputLogTime(false);
         input = GetInput("Menu");
     }
+    OutputDebugStringF("DIAG: RunMainMenu title done\n");  // DIAG (local, not for commit)
     for (;;) {
         g_pPauseMenu->m_open = false;
         g_pPauseMenu->m_shownPage = PMP_Status;
@@ -150,7 +153,8 @@ void RunMainMenu()
         if (g_commandLineSaveFile.Length() == 0) {
             LoadMenuFonts();
 #ifdef PIRATES_PVP
-            g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Play PvP\n Change Your System "
+            g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Host Local Multiplayer\n Join "
+                                    "Local Multiplayer\n Change Your System "
                                     "Options\n Visit The Firaxis Website\n Visit The Hall Of Champions\n View "
                                     "Credits\n Quit\n");
 #else
@@ -195,21 +199,41 @@ void RunMainMenu()
             }
             break;
 #ifdef PIRATES_PVP
-        case MMA_Pvp: {
-            // The lobby is a menu, not a mode: the menu music carries on over it. Set Sail leaves it for the
-            // overworld (Phase 3's entry path): the career's own start, entered here at the main-menu level so its
-            // exit lands back on the main menu. The session stays connected; the sailing loop feeds the presence.
-            int pvpExit = RunPvpMenu();
-            if (pvpExit == PVP_EXIT_SAIL && !g_bQuitting) {
+        case MMA_PvpHost: {
+            // Host a local multiplayer session: start the session (broadcasting for discovery), load a save (or make
+            // a new one), enter the world. The session runs in the background; guests can join anytime. The host's
+            // difficulty comes from the save and is sent to guests via WELCOME.
+            Net_CmdHost(NET_DEFAULT_PORT);
+            if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
                 QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
                 QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
                 PushScreenState(s_careerScreenId);
-                InitializeWorld(false);
+                InitializeWorld(true);
                 if (!g_bQuitting) {
                     PlayCareer(1);
                 }
+                // The save load set g_difficulty; tell the session so WELCOME carries it to guests.
+                Net_CmdSetDifficulty(g_difficulty);
                 PopScreenState();
-                Net_SetWhere(NET_WHERE_MENU);
+            }
+            break;
+        }
+        case MMA_PvpJoin: {
+            // Join a local multiplayer session: discover hosts, pick one, join, load own save, enter the world at
+            // the host's difficulty. The guest's world is initialized from their own save; WELCOME carries the
+            // host's difficulty, and the sailing loop applies it.
+            if (RunPvpJoinFlow()) {
+                // Joined: load the guest's own save and enter the world.
+                if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
+                    QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
+                    QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                    PushScreenState(s_careerScreenId);
+                    InitializeWorld(true);
+                    if (!g_bQuitting) {
+                        PlayCareer(1);
+                    }
+                    PopScreenState();
+                }
             }
             break;
         }

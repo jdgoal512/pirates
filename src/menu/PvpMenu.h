@@ -15,4 +15,8 @@ enum ePvpMenuExit {
 
 int RunPvpMenu();
 
+// The guest's join flow (save-rooted session): discover hosts, pick one, join. Returns 1 if connected, 0 if
+// cancelled. The caller then loads the guest's own save and enters the world.
+int RunPvpJoinFlow();
+
 #endif

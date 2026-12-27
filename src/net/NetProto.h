@@ -16,7 +16,7 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 5   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_PROTO_VERSION 6   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
 #define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it)
@@ -110,6 +110,8 @@ struct NetPktWelcome {
     char name[NET_NAME_LEN];
     unsigned char duel; // 1 = the host can run the sword duel (as above)
     unsigned char characterId; // the host's chosen character model (0 = default)
+    unsigned char difficulty; // the host's g_difficulty (0..4); the guest applies it after its save load, so the
+                              // session runs at the host's difficulty (world + battles)
     // The identity the host assigned the joiner from its roster -- the saved slot's, or the joiner's own on a
     // first join. The guest applies these over what it sent in JOIN, so the host's save is the authority.
     char assignedName[NET_NAME_LEN];

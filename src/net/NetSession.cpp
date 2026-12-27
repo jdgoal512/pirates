@@ -14,6 +14,9 @@
 #include "net/NetRoster.h"
 #include "net/NetSock.h"
 
+// Windows headers -- winsock's s_net macro would clobber this file's s_net.
+void OutputDebugStringF(const char* format, ...);
+
 // WinSock defines s_net (WinSock2.h's BSD-compat macros: s_net = S_un.S_un_b.s_b1, plus s_host/s_impno/s_lh), and
 // it reaches this translation unit before this file compiles: the unity build merges NetRoster.cpp ahead of this
 // file, and its ini chain pulls <windows.h> in first. Undef the clobbering names here. (The old winsock.h defines
@@ -41,7 +44,7 @@
 // net code and cl 13.10 has no static_assert.
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 61, "NetPktJoin");
-static_assert(sizeof(NetPktWelcome) == 68, "NetPktWelcome");
+static_assert(sizeof(NetPktWelcome) == 69, "NetPktWelcome");
 static_assert(sizeof(NetRosterEntry) == 27, "NetRosterEntry");
 static_assert(sizeof(NetPktRoster) == 240, "NetPktRoster");
 static_assert(sizeof(NetPktChoose) == 20, "NetPktChoose");
@@ -106,6 +109,7 @@ struct NetSessionState {
     // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
     int myXPosHi, myYPosHi, myShipType, myHeading;
     int mirror;
+    int hostDifficulty; // the host's g_difficulty (0..4), sent in WELCOME; the guest applies it after its save load
     unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
     int myFlag, peerFlag;
     NetMatchInfo armed;     // this side's armed match (the side that armed runs it at once); id 0 = none
@@ -284,6 +288,7 @@ static void net_send_status()
     p.shipType = s_net.myShipType;
     p.heading = (unsigned int)s_net.myHeading;
     net_send_to(s_net.peer, &p, sizeof p);
+                       Net_NowMs(), s_net.isHost, s_net.mode, s_net.peerAddrText, s_net.armed.id,
 }
 
 static void net_peer_connected(const char* name)
@@ -317,6 +322,7 @@ static void net_welcome(const NetAddr& to, const char* assignedName, int assigne
     snprintf(w.name, sizeof w.name, "%s", s_net.myName);
     w.duel = (unsigned char)s_duelOn;
     w.characterId = s_net.myCharacterId;
+    w.difficulty = (unsigned char)s_net.hostDifficulty;
     snprintf(w.assignedName, sizeof w.assignedName, "%s", assignedName);
     w.assignedCharacterId = (unsigned char)assignedCharacterId;
     w.assignedFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
@@ -483,6 +489,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             snprintf(nm, sizeof nm, "%s", w->name);
             s_net.peerDuelOn = w->duel;
             s_net.peerCharacterId = w->characterId;
+            s_net.hostDifficulty = w->difficulty; // the host's difficulty; the guest applies it after its save load
             // The host's roster assigned this player a character -- the saved slot's, or the joiner's own on a
             // first join. It is what they play, over what this machine proposed in JOIN; the lobby syncs its copy
             // of the identity from the view.
@@ -534,6 +541,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_STATUS:
+        {
+            char diagFrom[64];
+            Net_AddrText(from, diagFrom, (int)sizeof diagFrom);
+        }
         if (len >= (int)sizeof(NetPktStatus) && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktStatus* p = (const NetPktStatus*)buf;
             unsigned int now = Net_NowMs();
@@ -852,6 +863,12 @@ void Net_SessionTick()
         }
     }
     net_discovery_tick(t);
+    if (s_net.mode == NET_MODE_HOSTING && t - s_net.lastHostLog > 2000) {
+        s_net.lastHostLog = t;
+    }
+    if (s_net.mode == NET_MODE_JOINING && t - s_net.lastHostLog > 2000) {
+        s_net.lastHostLog = t;
+    }
     // The guest's JOIN, re-sent every 500 ms until the host answers -- with a WELCOME (the automatic path) or with
     // a ROSTER to pick from (the list chunk). While the roster is being picked from (selecting, no pick made yet)
     // the JOINs keep going: they re-offer the roster and keep the host's wait for the pick alive.
@@ -950,6 +967,12 @@ void Net_CmdSetMirror(int mirror)
     s_net.mirror = mirror;
 }
 
+void Net_CmdSetDifficulty(int difficulty)
+{
+    net_ensure_init();
+    s_net.hostDifficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
+}
+
 void Net_CmdSetDiscovery(bool on)
 {
     net_ensure_init();
@@ -1001,8 +1024,9 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty)
     net_ensure_init();
     // Either side, with its peer (the mode reads CONNECTED once the guest has joined). The lobby's Start Battle is
     // the host's; the overworld attack is whichever player picks the peer's flagship.
-    if (s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent)
+    if (s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent) {
         return 0;
+    }
     do {
         s_net.matchCounter++;
     } while (s_net.matchCounter == 0); // the wire's 0 means no match
@@ -1024,10 +1048,12 @@ void Net_CmdDisarmMatch()
     net_ensure_init();
     // This side's armed match (the side that armed): the peer's copy clears from the next STATUS. A no-op when this
     // side armed nothing -- the defending side's DoPvpBattle disarms too, having armed no match of its own.
-    if (s_net.mode != NET_MODE_CONNECTED)
+    if (s_net.mode != NET_MODE_CONNECTED) {
         return;
-    if (s_net.armed.id == 0)
+    }
+    if (s_net.armed.id == 0) {
         return; // nothing armed: no change, so no STATUS needed
+    }
     s_net.armed.id = 0;
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
@@ -1335,6 +1361,7 @@ void Net_GetView(NetView* v)
     v->peerHeading = s_net.peerHeading;
     v->pingMs = s_net.pingMs;
     v->mirror = s_net.mirror;
+    v->hostDifficulty = s_net.hostDifficulty;
     v->armed = s_net.armed;
     v->myFlag = s_net.myFlag;
     v->peerFlag = s_net.peerFlag;
