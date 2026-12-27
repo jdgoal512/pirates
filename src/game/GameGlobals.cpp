@@ -896,6 +896,7 @@ bool g_duelTwoPlayers;
 bool g_duelNetHost;
 bool g_duelNetGuest;
 int g_duelOpponentAppearance;
+bool g_duelPeerGone;
 #endif
 int g_duelAnimResults[DUEL_ANIM_RESULT_COUNT];
 int g_duelIntro;

@@ -2734,6 +2734,11 @@ int DoShipBattleCore(int forReal)
                         FireCannon(1, 0, -1, -1);
                     }
                 }
+                // The peer is gone: left, crashed or was killed. The session drops a quiet peer at 6 s and clears it
+                // (net_reset_peer), so peerPresent falls to 0 -- that also catches a peer that left before any STATE
+                // arrived, which would otherwise hold pvpPeerAge at -1 (the staleness check below excludes it).
+                NetView pvpPresence;
+                Net_GetView(&pvpPresence);
                 if (Net_GetPeerAbort() != 0) {
                     g_textFormatter.SetText("Your opponent has left the battle.\n");
                     WordWrap(32, 0);
@@ -2745,7 +2750,7 @@ int DoShipBattleCore(int forReal)
                 // would drop the quiet peer at 6 s, but that leaves this battle hanging over a puppet stuck where it
                 // was). Call it off, as the ABORT does. -1 (no state yet) does not count: the battle has only just
                 // started and the first STATE is on its way.
-                else if (pvpPeerAge > 4000) {
+                else if (!pvpPresence.peerPresent || pvpPeerAge > 4000) {
                     g_textFormatter.SetText("Your opponent has gone away.\n");
                     WordWrap(32, 0);
                     ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0,
@@ -2935,9 +2940,21 @@ int DoShipBattleCore(int forReal)
                      s_bPvpBattleHost ? args.guestCrew : args.hostCrew,
                      s_bPvpBattleHost ? args.guestLvl : args.hostLvl,
                      s_bPvpBattleHost ? args.guestNat : args.hostNat, (eVillain)-1, g_battleEnemyShip, NULL, NULL);
+            bool peerGone = g_duelPeerGone;
             g_duelNetHost = false;
             g_duelNetGuest = false;
             g_duelOpponentAppearance = 0;
+            g_duelPeerGone = false;
+            if (peerGone) {
+                // The peer went away mid-duel: end the battle as its loop's "opponent has gone away" does -- no
+                // outcome applied, back to the lobby.
+                g_textFormatter.SetText("Your opponent has gone away.\n");
+                WordWrap(32, 0);
+                ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0, 0);
+                g_battleEndCode = BEC_Quit;
+                result = BEC_Quit;
+                break;
+            }
             g_battleShips[0].crewCount = fought->playerCrew;
             g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
             if (fought->wonLost == DO_Won) {

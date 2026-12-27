@@ -1790,6 +1790,21 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
         }
 
 #ifdef PIRATES_PVP
+        // The peer went away mid-duel -- left, crashed or was killed. RenderFrame's tick (the one funnel every loop
+        // draws through) drops the quiet peer at 6 s and net_reset_peer clears it, so peerPresent falls to 0 and the
+        // duel ends with it, no outcome, as the battle's "opponent has gone away" does. The battle's duel block reads
+        // g_duelPeerGone and ends the battle the same way.
+        if ((g_duelNetHost || g_duelNetGuest) && !g_duelPeerGone) {
+            NetView pvpPresence;
+            Net_GetView(&pvpPresence);
+            if (!pvpPresence.peerPresent) {
+                g_duelPeerGone = true;
+                done = 1;
+            }
+        }
+#endif
+
+#ifdef PIRATES_PVP
         // The guest (Phase 2b task 3): take the host's state for this tick and check for the outcome. The guest draws
         // this state (re-applied before each fighter's draw below) and sends its own fighter's move; it runs no
         // simulation that decides the fight. netFs holds the host's state (f[0] the host's fighter, f[1] the guest's);
@@ -4267,7 +4282,8 @@ duelOver:
     g_clickRegionCount = 0;
     if (crewResult == DO_Won) {
         g_hintFlags |= 2;
-    } else if (!(g_gameFlags & GF_Practice)) {
+    } else if (!(g_gameFlags & GF_Practice) && !g_duelPeerGone) {
+        // A duel the peer walked away from is not a loss.
         g_gameFlags |= GF_LostDuel;
     }
     g_enemySpecialMove = DS_None;

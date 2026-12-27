@@ -96,6 +96,10 @@ extern bool g_duelNetGuest;
 // both machines simulate and draw it from the same .kfm -- which is what removes the anim-set mismatch the guest
 // validates against. 0 (the default, and every career duel) leaves the opponent's model selection untouched.
 extern int g_duelOpponentAppearance;
+// The peer went away mid-duel (left, crashed or was killed): Duel() sets it when its peer check fires, and the
+// battle's duel block reads it to end the battle as its "opponent has gone away" does -- no outcome applied. The
+// battle clears it around the Duel() call, as the flags above.
+extern bool g_duelPeerGone;
 #endif
 #ifdef PIRATES_MODERN
 // Config.ini's [Modern] DuelLeniency (0..DUEL_LENIENCY_MAX; 0, the default, is the original's duel): more time to
