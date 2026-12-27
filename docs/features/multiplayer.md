@@ -370,13 +370,16 @@ committed. What is actually left, in order:
    attacking the peer's flagship in both directions, the defender's auto-pull, a simultaneous attack (the two
    mismatched battles and the convergence onto one), and peer-gone-while-sailing.
 
-**Open decisions and small edges (overworld attack, from the 2026-12-27 build):**
+**Overworld attack follow-ups (from the 2026-12-27 build):**
 
-2. **The flee head start** — the settled battle-end design says "flee ends the battle with a head start", but it was
-   never built (and was not logged until now): after a battle both ships sit at their pre-battle positions, so the
-   attacker can re-arm and re-engage immediately — the re-entry guard blocks the spent match, not a new attack.
-   Decide: implement it (push the fleeing ship away when the battle ends) or drop it (immediate re-engagement is
-   fine).
+2. **The flee head start — decided (2026-12-27), not built yet**: hold the pursuer rather than move the fleeing
+   ship. Escape is the only way out of a net battle, so the peer's ABORT is effectively flee-only, and the box the
+   pursuer already gets — "Your opponent has left the battle." — blocks until answered (ShipBattleCore.cpp:2768-
+   2773). Reword it to "Your opponent has fled." and hold it for a minimum ~3 s (re-shown if dismissed early), so
+   the fleeing side gets a real head start on the overworld map before the pursuer can re-arm and re-engage. Local
+   only (no packets, no desync surface); no wire change. Not applied to the "gone away" box (peer crashed or timed
+   out — nobody to give a head start to). Applies to every PvP battle ending in a peer ABORT, lobby-started ones
+   included (a harmless pause). Tunable constant, 3000 ms default.
 3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
    attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
    option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
