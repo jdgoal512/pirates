@@ -467,7 +467,11 @@ void LoadDuelStage(int nation, SceneModelPtr* props, char* winCamera, char* lose
         props[1] = new SceneModel(g_spActorRoot, "ramparts_torch.kfm", 0, 0, 0, 0, -1, 0, 0, 0, 0);
         break;
     default:
-        if (nation == DUEL_NATION_PIRATE && g_duelOpponentLevel >= DUEL_VILLAIN_LEVEL) {
+        // The crate is the career top-10 villain's arena, and the packs hold no character manifests for it, so a PvP
+        // boarding duel (g_duelNetHost/g_duelNetGuest mark it) always takes the deck01 side and both machines resolve
+        // the same manifests. The stage the shared DUELSTART sends still picks deck01/02/03.
+        if (nation == DUEL_NATION_PIRATE && g_duelOpponentLevel >= DUEL_VILLAIN_LEVEL
+            && !g_duelNetHost && !g_duelNetGuest) {
             strcat(g_strBuffer, "top10_crate.kfm");
             strcpy(winCamera, "top10_cam.kfm");
             strcpy(loseCamera, "pc_lose_cam.kfm");
