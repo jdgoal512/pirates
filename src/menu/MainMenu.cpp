@@ -42,6 +42,7 @@
 #endif
 #ifdef PIRATES_PVP
 #include "menu/PvpMenu.h"
+#include "net/NetSession.h"
 #endif
 
 enum {
@@ -194,10 +195,24 @@ void RunMainMenu()
             }
             break;
 #ifdef PIRATES_PVP
-        case MMA_Pvp:
-            // The lobby is a menu, not a mode: the menu music carries on over it.
-            RunPvpMenu();
+        case MMA_Pvp: {
+            // The lobby is a menu, not a mode: the menu music carries on over it. Set Sail leaves it for the
+            // overworld (Phase 3's entry path): the career's own start, entered here at the main-menu level so its
+            // exit lands back on the main menu. The session stays connected; the sailing loop feeds the presence.
+            int pvpExit = RunPvpMenu();
+            if (pvpExit == PVP_EXIT_SAIL && !g_bQuitting) {
+                QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
+                QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                PushScreenState(s_careerScreenId);
+                InitializeWorld(false);
+                if (!g_bQuitting) {
+                    PlayCareer(1);
+                }
+                PopScreenState();
+                Net_SetWhere(NET_WHERE_MENU);
+            }
             break;
+        }
 #endif
         case MMA_DuelTest:
             QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);

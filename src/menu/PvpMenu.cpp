@@ -158,12 +158,12 @@ static void PvpBuildLobbyText(char* text, int textLen, const NetView& v)
         if (v.isHost) {
             // The host starts the battle (option 1); the guest waits for it (its spin picks the armed match up).
             snprintf(text, textLen,
-                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Start Battle\n Back\n",
+                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\n Leave\n Start Battle\n Set Sail\n Back\n",
                      v.status, v.peerName, PvpCharacterName(v.peerCharacterId), PvpFlagName(v.peerFlag), v.peerAddr,
                      ping, PvpWhereText(v.peerWhere));
         } else {
             snprintf(text, textLen,
-                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\nThe host starts the battle ...\n\n Leave\n Back\n",
+                     "PvP Battle\n\n%s\nPlayer: %s\nCharacter: %s\nFlag: %s\nAddress: %s\nPing: %s\nThey are: %s\n\nThe host starts the battle ...\n\n Leave\n Set Sail\n Back\n",
                      v.status, v.peerName, PvpCharacterName(v.peerCharacterId), PvpFlagName(v.peerFlag), v.peerAddr,
                      ping, PvpWhereText(v.peerWhere));
         }
@@ -473,7 +473,7 @@ static void PvpCreateCharacter(const char* currentName)
     }
 }
 
-void RunPvpMenu()
+int RunPvpMenu()
 {
     Net_SetWhere(NET_WHERE_PVP_MENU);
     PvpSyncIdentity();
@@ -481,6 +481,7 @@ void RunPvpMenu()
     Net_CmdSetDiscovery(true);
     LoadMenuFonts();
     int state = PVP_STATE_LOBBY;
+    int exitCode = PVP_EXIT_MENU;
     // The armed match id the guest has last acted on: the host's STATUS carries its armed match, and the guest's
     // copy is overwritten by every STATUS, so the guest acts on an id it has not played yet.
     unsigned int lastArmed = 0;
@@ -605,6 +606,13 @@ void RunPvpMenu()
                 }
             }
             continue;
+        } else if (v.mode == NET_MODE_CONNECTED && choice == (v.isHost ? 2 : 1)) {
+            // Set Sail (Phase 3's entry path): drop this player's character into the overworld. The session stays
+            // connected -- the sailing loop feeds the flagship's presence -- and the career's own exit lands on the
+            // main menu. The flag needs no change here: the flagship, this side's and the peer's, draws NAT_Pirate.
+            g_player.appearance = (char)s_pvpIdentity.appearance;
+            exitCode = PVP_EXIT_SAIL;
+            break;
         } else if (choice == 1 && v.mode == NET_MODE_IDLE) {
             state = PVP_STATE_JOIN;
         } else if (choice == 2 && v.mode == NET_MODE_IDLE) {
@@ -622,6 +630,7 @@ void RunPvpMenu()
     FreeMenuFonts();
     Net_CmdSetDiscovery(false);
     Net_SetWhere(NET_WHERE_MENU);
+    return exitCode;
 }
 
 #endif

@@ -5,6 +5,14 @@
 // address, and watch the peer's state. Reached from the main menu's "Play PvP" (menu/MainMenu.cpp); the whole screen
 // is gated on PIRATES_PVP, like the net code it drives (net/NetSession.h).
 
-void RunPvpMenu();
+// What RunPvpMenu returns (Phase 3's entry path): the player left for the main menu as usual, or set sail -- the main
+// menu then drops the player's character into the overworld (PlayCareer), entered here at the main-menu level so the
+// career's own exit lands back on the main menu. The session stays connected across the sail.
+enum ePvpMenuExit {
+    PVP_EXIT_MENU = 0,
+    PVP_EXIT_SAIL,
+};
+
+int RunPvpMenu();
 
 #endif
