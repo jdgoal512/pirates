@@ -52,6 +52,9 @@
 #ifdef PIRATES_DC
 #include "dc/DcShips.h"
 #endif
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
 // World text angles are in degrees; this makes them binary angles.
@@ -1066,6 +1069,70 @@ void DrawMapShip(int shipIndex)
 #endif
     }
 }
+
+#ifdef PIRATES_PVP
+// The peer's sail trim carry (the ships' own rides in the Ship). The peer's trim is not on the wire, so this side
+// eases theirs against this side's wind -- the two winds diverge (NOTES), and light presence does not carry the
+// peer's.
+static int s_peerSailTrimMs;
+// Another player's flagship on this side's map, from the peer's presence in the last STATUS (Phase 3 light
+// presence): drawn only while the peer sails the same waters. Its model slot is keyed by a sentinel owner index, so
+// it cannot collide with a local ship's. The peer flies the pirate flag until flags become configurable per player.
+void DrawPeerFlagship()
+{
+    NetView v;
+    Net_GetView(&v);
+    if (!v.peerPresent || v.peerWhere != NET_WHERE_OVERWORLD) {
+        return;
+    }
+    const int shipType = v.peerShipType;
+    if (shipType <= ST_None || shipType >= SHIP_TYPE_COUNT) {
+        return;
+    }
+    const int shipIndex = SHIP_COUNT; // the sentinel owner: no local ship has this index
+    SceneModel* model = GetShipModel(shipType, shipIndex, true);
+    if (model == NULL) {
+        return;
+    }
+    const int heading = v.peerHeading;
+    const int kind = shipType % SHIP_KINDS;
+    int modelSize = (shipType / SHIP_KINDS + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+    // Rocks on the swell as the flagship does (sailing/SailingRender.cpp).
+#ifdef PIRATES_MODERN
+    int bob = SafeGetAxisAlignedDistance((int)(long long)(SailingTickClock() * ANGLE_DEGREES(6)), ANGLE_DEGREES(7));
+#else
+    int bob = SafeGetAxisAlignedDistance(g_sailingFrameCount * ANGLE_DEGREES(6), ANGLE_DEGREES(7));
+#endif
+    int pitch = SafeGetAxisAlignedDistance(heading + ANGLE_QUARTER_TURN, bob);
+    int roll = SafeGetAxisAlignedDistance(heading, bob * 4 / g_shipTypes[shipType].size);
+    int seaLevel = (int)g_pWater->m_height;
+#ifdef PIRATES_MODERN
+    // To the fraction of a Med unit, as the ships' and the flagship's draws (above and in SailingRender).
+    DrawModelAtF(model, (float)(v.peerXPosHi / (double)HI_PER_MED), (float)(v.peerYPosHi / (double)HI_PER_MED),
+                 (float)seaLevel, heading - ANGLE_HALF_TURN, roll, pitch, -1, g_currentScaledInputLogTimeMs,
+                 modelSize);
+#else
+    DrawModelAt(model, v.peerXPosHi / HI_PER_MED, v.peerYPosHi / HI_PER_MED, seaLevel, heading - ANGLE_HALF_TURN, roll,
+                pitch, -1, g_currentScaledInputLogTimeMs, modelSize);
+#endif
+    model->SetPennant(100);
+    model->SetShipNation(g_nationCodes[NAT_Pirate], false, true);
+    if (g_shipTypes[shipType].fullModel < 0) {
+        model->SetHullShader(shipType % SHIP_KINDS != 0);
+#ifdef PIRATES_MODERN
+        s_peerSailTrimMs = GetSailTrimTimeOverFrame(shipIndex, kind, g_windFromHeading, heading, s_peerSailTrimMs,
+                                                    SailingFrameTicks());
+#else
+        s_peerSailTrimMs = GetSailTrimTime(shipIndex, kind, g_windFromHeading, heading, s_peerSailTrimMs);
+#endif
+        model->SetAnimationTime(SHA_SailTrim, s_peerSailTrimMs);
+        // The flags at exact times, as the ships' (above).
+        model->SetAnimationTime(SHA_MainFlag, g_currentScaledInputLogTimeMs / 2);
+        model->SetAnimationTime(SHA_AftFlag, g_currentScaledInputLogTimeMs / 3);
+        model->SetZRotation(g_windFromHeading - heading - ANGLE_HALF_TURN);
+    }
+}
+#endif
 
 bool IsShipApproachable(int shipIndex)
 {

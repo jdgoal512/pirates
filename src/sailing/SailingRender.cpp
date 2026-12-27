@@ -484,6 +484,9 @@ void SailingRender(int x, int y, void (*placeCamera)(), bool updateSounds)
 #else
     UpdateShipWake(model, 1, 0, g_elapsedGameTicks);
 #endif
+#ifdef PIRATES_PVP
+    DrawPeerFlagship();
+#endif
     if (g_ships[0].sailDamage + g_ships[0].hullDamage != 0) {
         g_textFormatter.SetText("Crew:@NUM Cannon:@NUM Damage:@NUM/@NUM%", g_player.crew, g_player.stock[GT_Cannons],
                           (int)g_ships[0].hullDamage, (int)g_ships[0].sailDamage);
