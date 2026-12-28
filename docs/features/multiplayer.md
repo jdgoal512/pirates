@@ -275,12 +275,14 @@ sailing on it — but don't control fleets independently.
 4. **Player names in the world** — the name showing up above the peer's ship like the great pirates' (a Requested
    Expansion item), and on the sea map. The name is already on the wire: the save-rooted session feeds the career
    save's character name (`Net_CmdSetName` from `g_playerName`, menu/PvpMenu.cpp's PvpSyncIdentity), STATUS carries
-   it both ways, and `Net_GetView` hands it over as `peerName` (net/NetSession.cpp) — what is missing is only the
-   draw: the label over the peer's flagship, for which the ships' own label pass (sailing/SailingRender.cpp's
-   near/cursor/hover labels, the persistent-ship range being the great pirates' analogue) is the machinery to
-   reuse. This is the peer's identifier in the world now (2026-12-28: the overworld flagship rider was dropped from
+   it both ways, and `Net_GetView` hands it over as `peerName` (net/NetSession.cpp). The sailing view's label is
+   built (`efe3c587`): `DrawPeerNameLabel` (sailing/SailingRender.cpp) draws the name over the peer's flagship
+   whenever the hull draws — the same present/where gate as `DrawPeerFlagship` (sailing or moored; the moored peer
+   gets its name too), `WorldToScreen` culling the off-screen, and the ships' own label pass supplying the style,
+   size and tilt (the persistent-ship range being the great pirates' analogue). What is left of task 4: the sea
+   map. This is the peer's identifier in the world now (2026-12-28: the overworld flagship rider was dropped from
    the plan — the label is the original's own device for the great pirates, and simpler than anchoring a character
-   model to a moving hull; the moored peer flagship is the natural first place for it).
+   model to a moving hull).
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
