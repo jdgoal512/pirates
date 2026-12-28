@@ -9,15 +9,18 @@ career save, the host's difficulty governs the session, and the overworld attack
 The lobby's Start-Battle UI is gone and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE) is dead code
 awaiting its scrap. It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 6)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
-  device token and duel capability; WELCOME now also carries the host's difficulty), STATUS with the ping echo, the
-  armed match and the flagship's presence, LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets,
-  the boarding verdict (BOARD), the host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's
-  ROSTER/CHOOSE pair (dead code, awaiting scrap).
+- **NetProto.h (wire version 7)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
+  device token and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
+  snapshot), STATUS with the ping echo, the armed match and the flagship's presence, the membership snapshot (PEERS),
+  LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the
+  host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's ROSTER/CHOOSE pair (dead code,
+  awaiting scrap).
 - **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery, the host's difficulty in
-  WELCOME), the battle chunk's plumbing (armed matches on either side, STATE/FIRE/ABORT, owner-authoritative damage),
-  the duel chunk's plumbing (the handshake, the combat slices, the host-run state stream), overworld presence
-  (Net_SetPresence), and the roster (device-token lookup, ROSTER/CHOOSE, join-time selection — dead code).
+  WELCOME), N-player slots with the membership hub and the mesh data path (wire version 7: the host assigns slots
+  1..3, PKT_PEERS snapshots on every change, STATUS and battles go peer-to-peer), the battle chunk's plumbing (armed
+  matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the handshake,
+  the combat slices, the host-run state stream), overworld presence (Net_SetPresence), and the roster (device-token
+  lookup, ROSTER/CHOOSE, join-time selection — dead code).
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
 - **MainMenu.cpp / PvpMenu.cpp**: the save-rooted entry — "Host Local Multiplayer" (session up, then load a save or
   make one, straight into the world) and "Join Local Multiplayer" (discovery, pick the host, load your own save, into
@@ -45,7 +48,9 @@ render the host's state stream — no cross-machine determinism required; see th
 duel-capability byte rides JOIN/WELCOME. The chunk was scheduled right after Phase 2, ahead of the overworld, to
 complete the battle vertical slice (Phase 2b below).
 
-**Scope**: Two players. The mod's hook machinery (signature resolver, Steam shim, IAT/inline hooks) disappears because
+**Scope**: the session scales to four players (wire version 7: slots, the membership hub, the mesh data path); the
+game layer still plays two-player semantics (one flagship per side, one battle per machine) until Phase 4's
+game-layer half lands. The mod's hook machinery (signature resolver, Steam shim, IAT/inline hooks) disappears because
 we own every function. Its net_thread plus CRITICAL_SECTION and command queue become one `Net_SessionTick` on the
 game thread — the `Net_Cmd*` calls act at once, no locks.
 
@@ -299,18 +304,26 @@ sailing on it — but don't control fleets independently.
 
 6. **4-player support** — the save-rooted session removes the hardest part of scaling: identity assignment. There is
    no roster, no device-token lookup, no "first-time joiner picks a character" state machine — every joiner brings
-   their own save, so the host never assigns anyone anything. What scaling still needs:
-   - **The wire is 1:1**: one peer slot (`s_net.peer`, `peerPresent`, one ping, one armed match). Scaling is the
-     host as a hub with N-1 peer connections, per-peer presence and per-peer battle bookkeeping.
-   - **Match ids collide past two machines**: the top-bit scheme (host clear, guest set) is unique for exactly two
-     players. Two guests would mint the same ids. The fix is a per-player id space — an index assigned at join (two
-     bits covers 4 players) shifted into the id, or equivalently a per-peer counter half.
+   their own save, so the host never assigns anyone anything. The wire (`3c45cf17`, 2026-12-28, NET_PROTO_VERSION 7):
+   - **The wire is N-player now**: the host is slot 0 and assigns joiners the lowest free slot 1..3
+     (`NET_PLAYERS_MAX` 4, `REJ_FULL` when full); the host is the hub of membership — WELCOME embeds the joiner's
+     first snapshot and `PKT_PEERS` re-sends it to every player on every change (join, leave, timeout) — but the
+     data path is a mesh: STATUS, battles and duels go to each peer directly (`battlePeerSlot`, worked out from the
+     armed/battle match id, else the id's minter, else the first peer, and corrected by a peer's STATUS). `NetView`
+     keeps the flat `peer*` fields as the first peer (the two-player reading the game layer predating the mesh
+     reads) and gains `peers[]`, one `NetPeerView` per connected player; `Net_GetArmedPeerSlot` says who armed.
+   - **Match ids carry the minter's slot** in their top two bits (`(slot << 30) | counter`), so no two machines' ids
+     collide and the id says who armed.
    - **Battles stay pairwise**: a match is two flagships. With four players that means several 1v1 battles running at
      once, each its own armed match; open: whether free-for-all (one battle, four ships) is ever wanted, or the game
-     stays 1v1-at-a-time.
-   - The 4-slot NetRemotePlayer scaffolding stays unwired until this: the presence path reads NetView directly (a
+     stays 1v1-at-a-time. The N-player attack targeting (which flagship a player picks) passes its peer into
+     `Net_CmdSetInBattle` when that chunk lands; until then one battle per machine has one obvious counterpart.
+   - The 4-slot NetRemotePlayer scaffolding stays unwired: the presence path reads NetView directly (a
      Phase 3 call), so it remains compatible as-is.
-   - Test with multiple players
+   - **Flagged, not solved**: guest-against-guest duels stall — the duel is host-authoritative (the guest's DUELIN
+     would have no host to land on); their ship combat runs all the same. The duel authority generalises with, or
+     after, the N-player game layer.
+   - Test with multiple players — the remaining half of this item
 
 **Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
@@ -318,11 +331,12 @@ sailing on it — but don't control fleets independently.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 6) has packets for battle (STATE, FIRE), boarding (BOARD), duels
-(DUEL*), and the character roster (ROSTER, CHOOSE — dead code, Stage 4 removes them). Character appearance rides
-JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME now also carries the host's difficulty (version 6), which the
-guest applies after its save load. The roster's join-time selection (the host offering its saved characters to a
-first-time joiner) is scrapped: every joiner brings their own career save. Still to add, when its phase needs it:
+The current wire format (NetProto.h, version 7) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+(DUEL*), the membership snapshot (PEERS) and the character roster (ROSTER, CHOOSE — dead code, Stage 4 removes them).
+Character appearance rides JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME carries the host's difficulty
+(version 6) and the joiner's slot plus the membership snapshot (version 7). The roster's join-time selection (the
+host offering its saved characters to a first-time joiner) is scrapped: every joiner brings their own career save.
+Still to add, when its phase needs it:
 
 - **Player stats**: May need new packets or extend STATUS
 
@@ -332,6 +346,11 @@ Reshaped along the way:
   (hi-res x/y), ship type and heading, only meaningful while where == NET_WHERE_OVERWORLD
 - **Host difficulty in WELCOME** (save-rooted session, `948682fb`, NET_PROTO_VERSION 5 -> 6): the host's
   `g_difficulty` rides WELCOME; the guest's sailing loop applies it to its own world after the save load
+- **N-player mesh** (`3c45cf17`, NET_PROTO_VERSION 6 -> 7): slots (host 0, joiners 1..3, assigned at join), the
+  membership hub (WELCOME embeds the joiner's first PKT_PEERS snapshot; the host re-sends it on every change) and
+  the mesh data path (STATUS, battles and duels go peer-to-peer, `battlePeerSlot`); slot-tagged match ids
+  (`(slot << 30) | counter`); the roster's join-time assignment scrapped (ROSTER/CHOOSE dead on the wire, JOIN's
+  token and WELCOME's `assigned*` fields ride unused until Stage 4)
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
@@ -517,8 +536,11 @@ key's blink, built the flee's head start and the moored peer in port (each below
 10. **Top-pirates-list** integration and **rumors** about player movements — the rumor half is task 4's town
     hints (the last-spotted decision, 2026-12-28), not a separate feature.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
-    (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step). The next
-    chunk after the field test; the town hints (task 4's remaining half) are sequenced behind it (2026-12-28).
+    (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step). The wire half is
+    built (`3c45cf17`, wire version 7: slots, the membership hub, the mesh data path, slot-tagged match ids; item 6
+    above); what is left is the game-layer half — the N-flagship overworld draw, the attack targeting that picks
+    which peer a battle is against, world convergence — and the field test with multiple machines. The town hints
+    (task 4's remaining half) are sequenced behind it (2026-12-28).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
     session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
     host's character, world and difficulty come from that save, and the host's world difficulty governs the session
@@ -534,7 +556,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `4e4ac1c1` (the moored peer in port); the foundation commits are
+- **Current PvP branch**: `pvp` branch, HEAD `3c45cf17` (the n-player wire); the foundation commits are
   `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
