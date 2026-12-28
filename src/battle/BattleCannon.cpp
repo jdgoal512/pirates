@@ -99,6 +99,16 @@ static __forceinline int DuskEscapeBonus()
     return bonus;
 }
 
+// The range a PvP battle slips away past (2026-12-28): the original's player-escape threshold -- the escape
+// hundreds (the wider firing hundreds while balls fly), less the time since a shot and the dusk bonus, in battle
+// units (the original compares range/100 against the hundreds times two). The battle loop's shipDistance is the
+// AI's range -- the same flagship-to-flagship rough distance -- so it compares against this directly.
+int PvpEscapeRange()
+{
+    int hundreds = g_sidesFiring == 0 ? s_playerEscapeHundreds : s_playerEscapeFiringHundreds;
+    return (hundreds - g_framesSinceCannonFire - DuskEscapeBonus()) * 200;
+}
+
 static __forceinline bool IsLandAhead(const BattleShip& ship, int heading)
 {
     int x = SafeGetAxisAlignedDistance(heading, s_landLookahead) + ship.xPos;

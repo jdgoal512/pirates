@@ -551,13 +551,19 @@ key's blink, built the flee's head start and the moored peer in port (each below
 
 **Overworld attack follow-ups (from the 2026-12-27 build):**
 
-2. **The flee head start — built (`503a4d4e`)**: hold the pursuer rather than move the fleeing ship. Escape is the
-   only way out of a net battle, so the peer's ABORT is effectively flee-only. The pursuer's box now reads "Your
+2. **The flee head start — built (`503a4d4e`)**: hold the pursuer rather than move the fleeing ship. A net battle
+   ends by Escape or by sailing away (the disengage below), so the peer's ABORT is effectively flee-only. The
+   pursuer's box now reads "Your
    opponent has fled." and is held for a minimum `s_pvpFleeHeadStartMs` (3000, tunable, ShipBattleCore.cpp) —
    re-shown if answered before then — and the battle ends only after the hold, so the fleeing side gets a real head
    start on the overworld map before the pursuer can re-arm and re-engage. Local only (no packets, no desync
    surface); no wire change. Not applied to the "gone away" box (peer crashed or timed out — nobody to give a head
-   start to). Applies to every PvP battle ending in a peer ABORT.
+   start to). Applies to every PvP battle ending in a peer ABORT. The disengage (2026-12-28) gives a second way
+   out: sailing away past `PvpEscapeRange()` (the original's player-escape threshold — the escape hundreds less the
+   time since a shot and the dusk bonus, the wider while balls fly; BattleCannon.cpp) ends the battle a draw (no
+   capture, no plunder) for both sides, the peer ending on the abort — which the head start above then holds.
+   Either side can break off an unfavorable fight by sailing; the side that stops firing slips away first (its
+   range shrinks the longer it goes without a shot). Local only; no wire change.
 3. **Peers in town show as a non-attackable ship outside the port — built (`4e4ac1c1`)**: an anchored peer used to
    feed where = OVERWORLD at its port position, so it could be attacked and the attacker fought a puppet that never
    sends state (the peer's machine is in town; the poll that acts on an armed match runs in the sailing loop, which

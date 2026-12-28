@@ -146,6 +146,10 @@ int g_pvpMatchSeed = 0;
 // authority's boarding counter runs and forces the duel, the other side's does not -- it breaks out on the DUELSTART
 // instead.
 static int s_bPvpBattleHost = 0;
+// The battle counterpart's slot when s_bPvpBattleHost was cached (DoPvpBattle sets it, the way out clears it): the
+// net layer's STATUS self-heal can correct the counterpart after that cache -- Net_CmdSetInBattle's last resort is
+// the first peer, the host -- and the boarding gate re-derives the authority off this when it moves.
+static int s_bPvpBattlePeerSlot = -1;
 // The match this side's net battle runs (DoPvpBattle sets it, clears on the way out): the gone-away check compares
 // the counterpart's battle match against it -- a counterpart the STATUS says is in a different battle has left this
 // one (a contested defender picked another attacker's match, or a both-attack pair split), and the battle calls
@@ -2341,6 +2345,22 @@ int DoShipBattleCore(int forReal)
                 }
             }
 
+#ifdef PIRATES_PVP
+            // The duel authority re-derives off the battle's counterpart when the net layer corrects it: the
+            // resolution at battle start can guess (Net_CmdSetInBattle's last resort is the first peer, the host),
+            // and the STATUS self-heal fixes the counterpart after DoPvpBattle cached s_bPvpBattleHost -- without
+            // this the guess sticks and neither side counts the boarding. It runs before the counter every frame,
+            // so the duel phase below reads the corrected authority too (the re-derive stops at the boarding's
+            // goto, and the duel's authority is fixed when the boarding fires -- no mid-duel flip).
+            if (g_bPvpBattle) {
+                int pvpPeerSlot = Net_GetBattlePeerSlot();
+                if (pvpPeerSlot != s_bPvpBattlePeerSlot) {
+                    s_bPvpBattlePeerSlot = pvpPeerSlot;
+                    s_bPvpBattleHost = Net_IsDuelAuthority();
+                }
+            }
+#endif
+
             // Boarding: the ships touch with both crews alive; after s_boardingFrames the crews fight it out.
             {
                 bool touching = ModelsCollide(g_battleHullModels[0][0], g_battleHullModels[1][0]);
@@ -2415,6 +2435,23 @@ int DoShipBattleCore(int forReal)
 #endif
                 }
             }
+
+#ifdef PIRATES_PVP
+            // Sailing away ends a PvP battle (2026-12-28): the original's player slip-away -- the range past which
+            // "your ship slips away into the gathering dusk" -- which RunBattleShipAI never runs for a net battle,
+            // is the battle loop's own now. Either side past the range ends it for both, a draw (no capture, no
+            // plunder); the peer's side ends on this side's abort as any flee does. The range is the original's:
+            // the escape hundreds less the time since a shot and the dusk bonus, the wider while balls fly -- so it
+            // shrinks the longer a side goes without firing, and the side breaking off slips away first. The
+            // boarding counter holds the ships together, so a battle that reached it is past slipping away.
+            if (g_bPvpBattle && g_boardingCounter == 0 && !(g_gameFlags & GF_Paused) &&
+                g_shipBattleOutcome == SBO_Undecided && shipDistance > PvpEscapeRange()) {
+                g_textFormatter.SetText("As the range increases your ship slips away into the gathering dusk.\n");
+                WordWrap(32, 0);
+                g_shipBattleOutcome = SBO_Draw;
+                g_battleEndCode = BEC_Quit;
+            }
+#endif
 
             // The debris pool: things thrown overboard fly, fall into the water, float; crewmen and barrels near the
             // player's ship are picked up.
@@ -3262,6 +3299,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     // the host (slot 0 is always lowest), so nothing changes for the pairing this was built on. It is a battle-scoped
     // role: cleared on the way out, and the authority is a plain peer again the next battle.
     s_bPvpBattleHost = Net_IsDuelAuthority();
+    s_bPvpBattlePeerSlot = Net_GetBattlePeerSlot();
     // This side has fought this match: the poll (this side's overworld poll, or the guest's lobby spin) filters it
     // out of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's
     // disarming STATUS is still in flight.
@@ -3287,6 +3325,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     Net_SetWhere(NET_WHERE_PVP_MENU);
     g_bPvpBattle = 0;
     s_bPvpBattleHost = 0;
+    s_bPvpBattlePeerSlot = -1;
     s_pvpBattleMatch = 0;
     g_pvpMatchSeed = 0;
     g_difficulty = savedDifficulty;  // the world returns to its own difficulty (a battle never changes it)
