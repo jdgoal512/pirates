@@ -401,11 +401,13 @@ The phased plan above is the original (pre-implementation) outline; the work was
 then character creation, the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
 overworld opens (Phase 2b), Phase 3 was built as light presence, and the session was re-rooted in save files
 (2026-12-27). Phase 2b, Phase 3, the overworld attack and the save-rooted session are committed; the 2026-12-28
-field retest (PC vs. tablet) ran the whole slice. What is actually left, in order:
+field retest (PC vs. tablet) ran the whole slice, and the batch after it fixed the duel's freeze and the attack
+key's blink, built the flee's head start and the moored peer in port (each below), and guarded the text formatter's
+`@LIST` token. What is actually left, in order:
 
 **Open from the 2026-12-28 field retest (the live ones first):**
 
-- **The duel's loser freezes until the winner's epilogue ends — root-caused, fix not applied**: the per-tick
+- **The duel's loser freezes until the winner's epilogue ends — fixed (`602c2689`)**: the per-tick
   `Net_SendDuelEnd` (Duel.cpp:3600, the `27e78bcc` decouple) only fires on loop ticks, but three decision paths
   play their epilogue inline and then `goto duelOver` (4238), skipping the loop: the opponent driven off the deck
   edge (`PlayDuelVictory` at 2400), the player driven off (`PlayDuelDefeat` at 2416), and the opponent driven all
@@ -413,9 +415,17 @@ field retest (PC vs. tablet) ran the whole slice. What is actually left, in orde
   inside those scenes it sends nothing; the guest re-applies its last DUELSTATE every tick — fighters frozen —
   until the end-of-duel backstop send (4349) lands: "froze until the winner was finished". The paths that continue
   the loop (crew zero / front at 1760/1766, the surrender-anim variant at 3017, the crew wipe at 3115) already
-  release the guest a tick after the decision. Fix: set `crewResult` and send `Net_SendDuelEnd` before the inline
-  epilogue on the three `goto duelOver` paths — the decouple's documented trade (the guest ends on the next packet,
-  the host plays its scene as its local epilogue) extended to the drive-off endings.
+  release the guest a tick after the decision. Fix, as planned: `crewResult` is set and `Net_SendDuelEnd` sent
+  before the inline epilogue on the three `goto duelOver` paths — the decouple's documented trade (the guest ends
+  on the next packet, the host plays its scene as its local epilogue) extended to the drive-off endings. Retest:
+  drive the opponent off the deck edge; the guest's fighter should end with the host's scene, not after it.
+- **The on-screen attack key stays dark when only the peer is in range — fixed (`1ed0a09e`)**: the field report's
+  "attack button not toggling" (NOTES 2026-12-27). The keypad's numpad-5 blink read only `g_nearestShipDistance`
+  (the nearest AI Ship); the peer's flagship rides STATUS and is not a Ship, so with only the peer in range the
+  attack key never lit — while pressing it worked (the prompt's gate already asked `pvp_peer_in_attack_range()`).
+  The blink now shares the prompt's gate (the function is declared in SailingLoop.h): the key lights exactly when
+  pressing it would find the peer. (`g_hudClickAction` — the mouse-click HUD-button path — is dead in the original
+  image too, SailingLoop.h's hover ids 8-15 set by nothing; not the report's cause, left as is.)
 - **The peer's shots pass the single-player difficulty gate — noted, undecided**: a side != 0 ball must pass
   `rand() % 4 <= g_bPersistentFoe + g_difficulty` (or the captured-ship flag / above-Adventurer difficulty) at
   ShipBattleCore.cpp:2056-2062 before any damage rolls; at Adventurer with no captured flag the peer's broadsides
@@ -439,23 +449,24 @@ field retest (PC vs. tablet) ran the whole slice. What is actually left, in orde
 
 **Overworld attack follow-ups (from the 2026-12-27 build):**
 
-2. **The flee head start — decided (2026-12-27), not built yet**: hold the pursuer rather than move the fleeing
-   ship. Escape is the only way out of a net battle, so the peer's ABORT is effectively flee-only, and the box the
-   pursuer already gets — "Your opponent has left the battle." — blocks until answered (ShipBattleCore.cpp:2768-
-   2773). Reword it to "Your opponent has fled." and hold it for a minimum ~3 s (re-shown if dismissed early), so
-   the fleeing side gets a real head start on the overworld map before the pursuer can re-arm and re-engage. Local
-   only (no packets, no desync surface); no wire change. Not applied to the "gone away" box (peer crashed or timed
-   out — nobody to give a head start to). Applies to every PvP battle ending in a peer ABORT. Tunable constant,
-   3000 ms default.
-3. **Peers in town show as a non-attackable ship outside the port — decided (2026-12-28), not built**: today an
-   anchored peer still feeds where = OVERWORLD, so it can be attacked and the attacker fights a puppet that never
-   sends state; bounded (fight, flee or peer-drop all end it), not a hang. The decided design: when a peer is in town,
-   their flagship renders moored outside the port — like the great pirates of the original — and is non-attackable, so
-   the ghost-puppet edge disappears because there is nothing to attack. What it needs: presence must say the peer is
-   ashore and in which port (a NET_WHERE_ASHORE presence value, the option recorded here earlier and decided against
-   as a fix on its own — it returns as the display's input, or a port field on STATUS), and the moored flagship's
-   draw and attack prompt treat it as unattackable while the peer is ashore. Pairs with the sea-map names (task 4):
-   the moored ship is the natural place for the peer's name to show.
+2. **The flee head start — built (`503a4d4e`)**: hold the pursuer rather than move the fleeing ship. Escape is the
+   only way out of a net battle, so the peer's ABORT is effectively flee-only. The pursuer's box now reads "Your
+   opponent has fled." and is held for a minimum `s_pvpFleeHeadStartMs` (3000, tunable, ShipBattleCore.cpp) —
+   re-shown if answered before then — and the battle ends only after the hold, so the fleeing side gets a real head
+   start on the overworld map before the pursuer can re-arm and re-engage. Local only (no packets, no desync
+   surface); no wire change. Not applied to the "gone away" box (peer crashed or timed out — nobody to give a head
+   start to). Applies to every PvP battle ending in a peer ABORT.
+3. **Peers in town show as a non-attackable ship outside the port — built (`4e4ac1c1`)**: an anchored peer used to
+   feed where = OVERWORLD at its port position, so it could be attacked and the attacker fought a puppet that never
+   sends state (the peer's machine is in town; the poll that acts on an armed match runs in the sailing loop, which
+   the town replaces) — the ghost-puppet edge, bounded but wrong. Built as the decided design: `NET_WHERE_ASHORE`
+   (the option recorded earlier returns as the display's input) is set by `EnterPort` before `VisitTown`, and the
+   sailing loop feeds `NET_WHERE_OVERWORLD` again the frame it runs after the town, so leaving the port restores the
+   flagship's sail and its attackability. `DrawPeerFlagship` draws the ashore peer at its last fed position — moored
+   outside the port; the presence fields ride STATUS unconditionally, so the port position is on the wire — and the
+   attack prompt and the attack range check both ask for OVERWORLD, so an ashore peer is simply out of reach. The
+   lobby's peer line gained "sailing" and "in port". No new port field: the last fed position is the port. Pairs
+   with the sea-map names (task 4) still: the moored ship is the natural place for the peer's name to show.
 4. **Difficulty is a single world value — decided (2026-12-27), built**: there is no separate per-battle difficulty.
    A match arms at the world's (`g_difficulty`) difficulty of the side that starts it; the overworld attack (now the
    only battle path) arms at the attacker's world difficulty. `DoPvpBattle` saves `g_difficulty` on entry and
@@ -503,7 +514,7 @@ field retest (PC vs. tablet) ran the whole slice. What is actually left, in orde
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `27e78bcc` (the duel's decision-time end); the foundation commits are
+- **Current PvP branch**: `pvp` branch, HEAD `4e4ac1c1` (the moored peer in port); the foundation commits are
   `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
