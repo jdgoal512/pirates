@@ -288,7 +288,6 @@ static void net_send_status()
     p.shipType = s_net.myShipType;
     p.heading = (unsigned int)s_net.myHeading;
     net_send_to(s_net.peer, &p, sizeof p);
-                       Net_NowMs(), s_net.isHost, s_net.mode, s_net.peerAddrText, s_net.armed.id,
 }
 
 static void net_peer_connected(const char* name)
@@ -863,12 +862,6 @@ void Net_SessionTick()
         }
     }
     net_discovery_tick(t);
-    if (s_net.mode == NET_MODE_HOSTING && t - s_net.lastHostLog > 2000) {
-        s_net.lastHostLog = t;
-    }
-    if (s_net.mode == NET_MODE_JOINING && t - s_net.lastHostLog > 2000) {
-        s_net.lastHostLog = t;
-    }
     // The guest's JOIN, re-sent every 500 ms until the host answers -- with a WELCOME (the automatic path) or with
     // a ROSTER to pick from (the list chunk). While the roster is being picked from (selecting, no pick made yet)
     // the JOINs keep going: they re-offer the roster and keep the host's wait for the pick alive.
