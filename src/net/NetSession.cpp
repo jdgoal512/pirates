@@ -6,21 +6,23 @@
 // The mod's net_thread ran every 5 ms on its own thread; Net_SessionTick is that loop's body, called from the
 // game's frame loop instead. The timings are the mod's: JOIN every 500 ms with a 10 s timeout, STATUS every
 // 250 ms, peer-lost after 6 s, discovery broadcasts every 1 s with a 3.5 s expiry.
+//
+// Phase 4's scaling (2026-12-28, wire version 7) took the session from the mod's 1:1 to N-player: the host is
+// slot 0 and assigns joiners the lowest free slot (1..NET_PLAYERS_MAX-1), the host is the hub of membership (it
+// sends the PKT_PEERS snapshots on every change, and the WELCOME embeds the joiner's first one) but the data path
+// is a mesh -- every machine talks to every other player directly, STATUS and battles included. The roster's
+// join-time identity assignment is scrapped with it: every joiner brings their own career save's identity and the
+// host assigns no character (the ROSTER/CHOOSE packets are dead on the wire; Stage 4 removes them with the rest).
 
 #include "net/NetSession.h"
 
 #ifdef PIRATES_PVP
 
-#include "net/NetRoster.h"
 #include "net/NetSock.h"
 
 // Windows headers -- winsock's s_net macro would clobber this file's s_net.
 void OutputDebugStringF(const char* format, ...);
 
-// WinSock defines s_net (WinSock2.h's BSD-compat macros: s_net = S_un.S_un_b.s_b1, plus s_host/s_impno/s_lh), and
-// it reaches this translation unit before this file compiles: the unity build merges NetRoster.cpp ahead of this
-// file, and its ini chain pulls <windows.h> in first. Undef the clobbering names here. (The old winsock.h defines
-// the same set; winsock2.h alone is enough to bring them.)
 #ifdef s_net
 #undef s_net
 #endif
@@ -44,12 +46,14 @@ void OutputDebugStringF(const char* format, ...);
 // net code and cl 13.10 has no static_assert.
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 61, "NetPktJoin");
-static_assert(sizeof(NetPktWelcome) == 69, "NetPktWelcome");
+static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
 static_assert(sizeof(NetRosterEntry) == 27, "NetRosterEntry");
 static_assert(sizeof(NetPktRoster) == 240, "NetPktRoster");
 static_assert(sizeof(NetPktChoose) == 20, "NetPktChoose");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 100, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 103, "NetPktStatus");
+static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
+static_assert(sizeof(NetPktPeers) == 191, "NetPktPeers");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
 static_assert(sizeof(NetPktFire) == 84, "NetPktFire");
 static_assert(sizeof(NetPktAnnounce) == 48, "NetPktAnnounce");
@@ -65,62 +69,57 @@ static_assert(sizeof(NetPktDuelIn) == 28, "NetPktDuelIn");
 static_assert(sizeof(NetPktDuelState) == 76, "NetPktDuelState");
 static_assert(sizeof(NetPktDuelEnd) == 36, "NetPktDuelEnd");
 
-// The sword duel's capability byte, exchanged in JOIN/WELCOME. The duel chunk sets this from the duel setting;
-// until then this side says it cannot duel.
+// The sword duel's capability byte, exchanged in JOIN/WELCOME/STATUS. The duel chunk sets this from the duel
+// setting; until then this side says it cannot duel.
 static int s_duelOn = 0;
+
+// One other player in the session, by slot (0 the host, 1..3 a joiner). On the host's machine slot 0 is this side
+// and never present; on a guest's it is the host. The joiner's JOIN and the membership snapshots fill an entry in,
+// its STATUS keeps it fresh, and the 6 s timeout frees it.
+struct NetPeerEntry {
+    int present;
+    NetAddr addr;
+    char addrText[48];
+    char name[NET_NAME_LEN];
+    unsigned char characterId; // their chosen character model (0 = default)
+    int flag;                  // their nationality, the wire's 0..4
+    int duelOn;                // their sword-duel capability (JOIN/WELCOME/STATUS); 1 until known
+    int where, inBattle;
+    unsigned int battleMatch; // the match they are in, 0 = none
+    // Their overworld presence (Phase 3), from their STATUS while where says OVERWORLD or ASHORE.
+    int xPosHi, yPosHi, shipType, heading;
+    NetMatchInfo armed; // their armed match, from their STATUS; the defending side's poll acts on a new id
+    unsigned int lastRecv;                      // when their last packet arrived (the 6 s timeout's clock)
+    unsigned int lastSentMs, lastSentAt;        // their last STATUS and when it arrived (the ping echo)
+    int pingMs;                                 // the round trip to them, smoothed; -1 until measured
+};
 
 struct NetSessionState {
     int mode, isHost, port;
+    int mySlot; // this side's slot in the session: 0 the host's, 1..3 a joiner's (from the WELCOME)
     char myName[NET_NAME_LEN];
     char status[200];
     unsigned char myCharacterId; // the player's chosen character model (0 = default)
-    int myHasCharacter;          // 1 = the player made or chose their character this session (JOIN carries it)
-    int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (guest side, WELCOME)
-    int peerSlot;                // the host's roster slot its peer is, or -1 (in-use bookkeeping)
-    // The roster's list/selection (the list chunk): the guest's pick screen, and the host's wait for its pick.
-    int selecting;               // 1 = the host offered its roster; the guest is picking a character (guest side)
-    int chooseSlot;              // the guest's pick: a roster slot (0..), -1 make new, -2 none yet (guest side)
-    unsigned int lastChooseSent, chooseStarted; // the CHOOSE retransmit's throttle and its timeout's start
-    int peerAwaitingChoose;      // 1 = the host sent a ROSTER and waits for the peer's CHOOSE (host side)
-    unsigned int chooseLastSeen; // when the host last heard from the awaiting peer (its silence deadline)
-    char pendingName[NET_NAME_LEN];      // the awaiting joiner's JOIN identity, for "make a new character"
-    unsigned char pendingCharId, pendingFlag;
-    char pendingToken[NET_TOKEN_LEN];
-    int rosterCount, rosterFree;                   // the roster copy the guest's pick screen shows
+    int myHasCharacter;          // dead since wire version 7 (the roster's join-time assignment is scrapped); JOIN
+                                 // still carries the byte and the session ignores it
+    // The roster's list/selection plumbing (the list chunk) is dead since version 7 -- the session no longer
+    // offers a roster or waits for a pick -- kept so the pick screen and Net_CmdChoose compile until Stage 4
+    // removes them with the roster.
+    int chooseSlot; // the guest's pick: -2 = none yet
+    unsigned int lastChooseSent, chooseStarted;
+    int rosterCount, rosterFree;
     NetRosterEntry roster[NET_ROSTER_MAX];
+    // The peer table (Phase 4's scaling): one entry per slot, 0..3. The host's machine keeps its guests in slots
+    // 1..3 (slot 0 is this side); a guest keeps the host in slot 0 and its fellow guests in their slots. The
+    // membership snapshots (the WELCOME's, then PKT_PEERS on every change) are the table's source; this side's own
+    // slot is never marked present.
+    NetPeerEntry peers[NET_PLAYERS_MAX];
+    int nPeers; // present entries besides this side
     NetSocket sock; // the session's socket; NET_INVALID_SOCKET when closed
-    NetAddr peer;   // the peer's address while joining or connected
-    char peerAddrText[64];
-    int peerPresent;
-    char peerName[NET_NAME_LEN];
-    unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
-    int peerWhere, peerInBattle;
-    // The peer's overworld presence (Phase 3), from its STATUS while peerWhere == NET_WHERE_OVERWORLD: the flagship
-    // the peer's map draws sailing. Cleared with the peer (net_reset_peer).
-    int peerXPosHi, peerYPosHi, peerShipType, peerHeading;
-    int peerDuelOn; // the peer's sword-duel capability (exchanged in JOIN/WELCOME); 1 until known
-    unsigned int peerBattleMatch;
-    unsigned int lastRecv, joinStarted, lastJoinSent, lastStatusSent;
-    unsigned int peerSentMs, peerSentAt; // the peer's last STATUS, and when it arrived (the ping echo)
-    int pingMs;
-    unsigned int seq;
-    int myWhere;
-    // This side's overworld presence (Phase 3), set by the sailing code via Net_SetPresence and carried by STATUS
-    // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
-    int myXPosHi, myYPosHi, myShipType, myHeading;
-    int mirror;
-    int hostDifficulty; // the host's g_difficulty (0..4), sent in WELCOME; the guest applies it after its save load
-    unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
-    int myFlag, peerFlag;
-    NetMatchInfo armed;     // this side's armed match (the side that armed runs it at once); id 0 = none
-    NetMatchInfo peerArmed; // the peer's armed match, from its STATUS; the defending side's poll acts on a new id
-    unsigned int lastFoughtMatch; // the match this side fought: Net_GetArmedId filters it out of the peer's armed id
-                                  // (the peer's disarm may not have arrived yet, and a spent match must not re-enter).
-    unsigned int matchCounter; // this side's ids for armed matches, in this side's half of the id space (the host's
-                               // keep the top bit clear, the guest's set it); the wire's 0 means none
-    // The battle chunk's receive side: the peer's latest STATE (the puppet's target), a ring of the peer's FIRE
-    // packets (the incoming broadsides, oldest first), and the match the peer called off. The battle loop polls
-    // all three every frame; the ring's overflow drops the oldest.
+    // The battle's receive side: one battle per machine, match-gated, so one set of buffers. The peer's latest
+    // STATE (the puppet's target), a ring of the peer's FIRE packets (the incoming broadsides, oldest first), and
+    // the match the peer called off. The battle loop polls all three every frame; the ring's overflow drops the
+    // oldest. Which peer they come from is the battle's counterpart: battlePeerSlot.
     NetShipState peerState;
     unsigned int peerStateAt;    // when the latest STATE arrived (0 = none yet)
     unsigned int lastStateSent;  // our last STATE, for the 20 Hz throttle (0 = none yet)
@@ -128,9 +127,14 @@ struct NetSessionState {
     int peerFireHead;  // the ring's next write slot
     int peerFireCount; // unread entries, up to NET_FIRE_RX
     unsigned int peerAbortMatch; // the match the peer called off (0 = none); Net_GetPeerAbort clears it
+    int battlePeerSlot; // the slot the battle's packets go to, -1 = none; Net_CmdSetInBattle works it out (the
+                        // peer whose armed or battle match is this one, else the id's minter, else the first peer)
+                        // and a peer's STATUS saying it is in this match corrects it as it arrives
     // The duel chunk's handshake (Phase 2b): the guest's combat slice (host side, from its DUELREQ) and the duel
-    // start (guest side, from DUELSTART). The duel is host-authoritative; the input/state streaming (PKT_DUELIN /
-    // PKT_DUELSTATE) lands with the duel sync.
+    // start (guest side, from DUELSTART). The duel is host-authoritative -- the host runs both fighters and streams
+    // their state, the guest sends inputs and renders -- which for the mesh means a battle between the host and a
+    // guest; a guest-against-guest battle runs its ship combat but no duel until the authority generalises (its
+    // DUELIN would have no host to land on).
     NetDuelSlice peerDuelSlice; // the guest's combat slice (host side)
     int peerDuelSliceValid;     // 1 once the guest's DUELREQ has arrived
     NetDuelArgs duelStart;      // the duel's setup (guest side, from DUELSTART)
@@ -147,6 +151,23 @@ struct NetSessionState {
     int duelEndValid;                                  // 1 once a DUELEND has arrived (guest side)
     int duelEndWonLost, duelEndPlayerCrew, duelEndEnemyCrew, duelEndFrames; // its outcome (guest side)
     int peerDuelWeapon; // the guest's weapon pick (host side, from DUELWPN), -1 = none yet
+    // This side:
+    unsigned int joinStarted, lastJoinSent, lastStatusSent;
+    int myWhere;
+    // This side's overworld presence (Phase 3), set by the sailing code via Net_SetPresence and carried by STATUS
+    // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
+    int myXPosHi, myYPosHi, myShipType, myHeading;
+    int mirror;
+    unsigned int seq; // the header's packet counter (net_fill_hdr)
+    int hostDifficulty; // the host's g_difficulty (0..4), sent in WELCOME; the guest applies it after its save load
+    unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
+    int myFlag;
+    NetMatchInfo armed; // this side's armed match (the side that armed runs it at once); id 0 = none
+    unsigned int lastFoughtMatch; // the match this side fought: Net_GetArmedId filters it out of the peers' armed
+                                  // ids, so a poll after the battle does not re-enter the spent match while the
+                                  // peer's disarm is still in flight.
+    unsigned int matchCounter; // this side's counter for armed matches; the id carries this side's slot in the
+                               // top two bits (Phase 4's scaling), so no two machines' ids collide
     char lanIps[160];
     unsigned int lanAddrs[8]; // this machine's LAN addresses, in network order
     int nLan;
@@ -161,6 +182,8 @@ struct NetSessionState {
 
 static NetSessionState s_net;
 
+static void net_peer_reset(int slot);
+
 // The sockets start out invalid (a zeroed handle is a valid socket number on POSIX), and the name has a default;
 // every entry point calls this, so the order the game calls things in does not matter.
 static void net_ensure_init()
@@ -171,17 +194,17 @@ static void net_ensure_init()
     inited = true;
     s_net.sock = NET_INVALID_SOCKET;
     s_net.discSock = NET_INVALID_SOCKET;
-    s_net.pingMs = -1;
-    s_net.peerDuelOn = 1; // assume the peer can duel until the handshake says otherwise
+    s_net.mode = NET_MODE_IDLE;
+    s_net.isHost = 0;
+    s_net.mySlot = 0;
+    s_net.battlePeerSlot = -1;
     s_net.myCharacterId = 0; // default character until the player chooses
-    s_net.peerCharacterId = 0; // assume default until the handshake says otherwise
     s_net.myHasCharacter = 0;
-    s_net.myCharacterAssigned = 0;
-    s_net.peerSlot = -1;
-    s_net.selecting = 0;
     s_net.chooseSlot = -2;
-    s_net.peerAwaitingChoose = 0;
     s_net.peerDuelWeapon = -1; // the guest's weapon pick, until its DUELWPN says otherwise
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
+        net_peer_reset(slot);
+    s_net.nPeers = 0;
     strcpy(s_net.myName, "Captain");
 }
 
@@ -209,46 +232,226 @@ static void net_send_to(const NetAddr& to, const void* buf, int len)
     Net_SockSend(s_net.sock, to, buf, len);
 }
 
-static void net_reset_peer()
+// Frees a slot: the entry goes blank (its address stays -- a guest's host entry is the join target it re-joins,
+// and a re-joining player overwrites the rest). The caller recomputes nPeers and does the bookkeeping around it.
+static void net_peer_reset(int slot)
 {
-    s_net.peerPresent = 0;
-    s_net.peerName[0] = 0;
-    s_net.peerWhere = s_net.peerInBattle = 0;
-    s_net.peerDuelOn = 1;
-    s_net.peerBattleMatch = 0;
-    s_net.peerXPosHi = s_net.peerYPosHi = s_net.peerShipType = s_net.peerHeading = 0;
-    s_net.pingMs = -1;
-    s_net.peerSentMs = 0;
-    // The peer is gone or being replaced: any armed match is stale for both sides' purposes, and the battle's
-    // receive side (the puppet's last state, the incoming broadsides, the call-off) goes with it. The battle
-    // chunk owns inBattleMatch: it notices the peer gone through Net_GetView and ends the battle itself.
-    memset(&s_net.armed, 0, sizeof s_net.armed);
-    memset(&s_net.peerArmed, 0, sizeof s_net.peerArmed);
-    // A new peer's match ids start over, so the fought-match filter -- which keeps a poll from re-entering a spent
-    // match -- must not carry over to it either.
-    s_net.lastFoughtMatch = 0;
+    NetPeerEntry* e = &s_net.peers[slot];
+    e->present = 0;
+    e->name[0] = 0;
+    e->characterId = 0;
+    e->flag = 0;
+    e->duelOn = 1; // assume they can duel until a handshake says otherwise
+    e->where = e->inBattle = 0;
+    e->battleMatch = 0;
+    e->xPosHi = e->yPosHi = e->shipType = e->heading = 0;
+    memset(&e->armed, 0, sizeof e->armed);
+    e->lastRecv = 0;
+    e->lastSentMs = 0;
+    e->lastSentAt = 0;
+    e->pingMs = -1;
+}
+
+static void net_reset_peers()
+{
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
+        net_peer_reset(slot);
+    s_net.nPeers = 0;
+}
+
+static int net_count_peers()
+{
+    int n = 0;
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
+        if (s_net.peers[slot].present && slot != s_net.mySlot)
+            n++;
+    return n;
+}
+
+// The lowest-slot peer besides this side, or -1: the two-player reading of the session, for the view's flat peer*
+// fields and the fallbacks that want "any peer".
+static int net_first_peer()
+{
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
+        if (s_net.peers[slot].present && slot != s_net.mySlot)
+            return slot;
+    return -1;
+}
+
+static int net_find_peer_by_addr(const NetAddr& from)
+{
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present || slot == s_net.mySlot)
+            continue;
+        if (e->addr.ip == from.ip && e->addr.port == from.port)
+            return slot;
+    }
+    return -1;
+}
+
+// The battle's counterpart's address, NULL when there is none (no battle, or its counterpart is gone): the
+// STATE/FIRE/ABORT and duel packets go there rather than to "the peer", as the mesh has several.
+static const NetAddr* net_battle_addr()
+{
+    if (s_net.battlePeerSlot < 0 || s_net.battlePeerSlot >= NET_PLAYERS_MAX)
+        return NULL;
+    NetPeerEntry* e = &s_net.peers[s_net.battlePeerSlot];
+    if (!e->present)
+        return NULL;
+    return &e->addr;
+}
+
+// Is any peer's armed match this id? (The DUELREQ's gate: a guest-armed attack's DUELREQ goes out as soon as the
+// guest is in the battle, which can be before this side's poll has acted on the armed STATUS -- though the armed
+// STATUS precedes it on the wire, Net_CmdArmMatch sends it at once.)
+static bool net_peer_armed(unsigned int match)
+{
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (e->present && slot != s_net.mySlot && e->armed.id == match)
+            return true;
+    }
+    return false;
+}
+
+// The membership snapshot in: the joiners listed become entries (a new one gets a grace until its first STATUS, so
+// the timeout cannot kill a just-announced peer), the joiners not listed are free again. This side's own slot is
+// left alone (it knows its own) and the host's entry is not in the snapshots (a guest's host entry is the
+// WELCOME itself).
+static void net_apply_snapshot(const NetPktPeerInfo* p, int count)
+{
+    bool listed[NET_PLAYERS_MAX];
+    memset(listed, 0, sizeof listed);
+    for (int i = 0; i < count && i < NET_PLAYERS_MAX - 1; i++) {
+        int slot = p[i].slot;
+        if (slot < 1 || slot >= NET_PLAYERS_MAX || slot == s_net.mySlot)
+            continue;
+        listed[slot] = true;
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present) {
+            e->present = 1;
+            e->lastRecv = Net_NowMs();
+            e->pingMs = -1;
+            e->lastSentMs = 0;
+            e->lastSentAt = 0;
+        }
+        snprintf(e->name, sizeof e->name, "%s", p[i].name);
+        // The address: the snapshot's text, resolved to the endpoint (a dotted quad on the LAN).
+        char ip[32];
+        int port = NET_DEFAULT_PORT;
+        snprintf(ip, sizeof ip, "%s", p[i].addr);
+        char* colon = strrchr(ip, ':');
+        if (colon) {
+            *colon = 0;
+            port = atoi(colon + 1);
+        }
+        NetAddr addr;
+        if (Net_AddrResolve(ip, port, &addr))
+            e->addr = addr;
+        snprintf(e->addrText, sizeof e->addrText, "%s", p[i].addr);
+    }
+    for (int slot = 1; slot < NET_PLAYERS_MAX; slot++)
+        if (!listed[slot] && s_net.peers[slot].present && slot != s_net.mySlot)
+            net_peer_reset(slot);
+    s_net.nPeers = net_count_peers();
+}
+
+// The host's membership snapshot out, to every connected player three times (the UDP loss insurance the LEAVE
+// had): on every change -- a join, a leave, a timeout. The guests apply it as their table; the host's own table
+// it does not touch (the host is the snapshot's author).
+static void net_send_peers()
+{
+    if (!s_net.isHost)
+        return;
+    NetPktPeers p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_PEERS);
+    for (int slot = 1; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present)
+            continue;
+        int n = p.count;
+        snprintf(p.p[n].name, sizeof p.p[n].name, "%s", e->name);
+        p.p[n].slot = (unsigned char)slot;
+        snprintf(p.p[n].addr, sizeof p.p[n].addr, "%s", e->addrText);
+        p.count = n + 1;
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+            NetPeerEntry* e = &s_net.peers[slot];
+            if (e->present && slot != s_net.mySlot)
+                net_send_to(e->addr, &p, sizeof p);
+        }
+    }
+}
+
+static void net_send_status()
+{
+    NetPktStatus p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_STATUS);
+    snprintf(p.name, sizeof p.name, "%s", s_net.myName);
+    p.where = (unsigned char)s_net.myWhere;
+    p.inBattle = (unsigned char)(s_net.inBattleMatch != 0);
+    p.isHost = (unsigned char)s_net.isHost;
+    p.flag = (unsigned char)s_net.myFlag;
+    p.slot = (unsigned char)s_net.mySlot;
+    p.characterId = s_net.myCharacterId;
+    p.duel = (unsigned char)s_duelOn;
+    p.battleMatch = s_net.inBattleMatch;
+    // armed goes both ways: either side can arm a match at the overworld attack, and the receive side already
+    // acts on a peer's armed id regardless of direction. The mirror flag stays host-only (the guest tracks it).
+    p.armed = s_net.armed;
+    if (s_net.isHost) {
+        p.mirror = s_net.mirror;
+    }
+    // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
+    // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. Only the receiver acts
+    // on it while the where says NET_WHERE_OVERWORLD; otherwise it rides along unused.
+    p.xPosHi = s_net.myXPosHi;
+    p.yPosHi = s_net.myYPosHi;
+    p.shipType = s_net.myShipType;
+    p.heading = (unsigned int)s_net.myHeading;
+    // To every peer, each with its own echo -- the ping is per-peer in the mesh.
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present || slot == s_net.mySlot)
+            continue;
+        p.echoMs = e->lastSentMs;
+        p.echoHold = e->lastSentMs ? Net_NowMs() - e->lastSentAt : 0;
+        net_send_to(e->addr, &p, sizeof p);
+    }
+}
+
+// The battle's receive side goes when its counterpart does: the last STATE, the unread broadsides, the call-off,
+// and the duel sync with them (any input, state or outcome in flight is from the duel that just ended).
+static void net_free_battle_receive()
+{
     s_net.peerStateAt = 0;
     s_net.peerFireHead = 0;
     s_net.peerFireCount = 0;
     s_net.peerAbortMatch = 0;
-    // The duel handshake goes with the peer: the guest's slice and any duel start it sent are stale.
+    s_net.lastStateSent = 0;
     s_net.peerDuelSliceValid = 0;
     s_net.duelStartId = 0;
-    // ... and so does the duel sync: any input, state or outcome in flight is from the duel that just ended.
     s_net.duelInValid = 0;
     s_net.duelStateValid = 0;
     s_net.duelEndValid = 0;
     s_net.peerDuelWeapon = -1;
-    // The host's roster: the peer's slot is free again. (A host that leaves entirely need not clear it -- the next
-    // Net_RosterLoad loads every slot free, and in-use is runtime only, never written.)
-    if (s_net.isHost && s_net.peerSlot >= 0) {
-        Net_RosterSetInUse(s_net.peerSlot, 0);
-    }
-    s_net.peerSlot = -1;
-    // The roster's list/selection ends with the peer: the guest stops picking, the host stops waiting.
-    s_net.selecting = 0;
-    s_net.chooseSlot = -2;
-    s_net.peerAwaitingChoose = 0;
+}
+
+// The session's state goes: the table, this side's armed match and the fought-match filter, and the battle's
+// receive side. inBattleMatch is the battle chunk's own -- it notices the peer gone through Net_GetView and ends
+// the battle itself.
+static void net_session_reset()
+{
+    net_reset_peers();
+    s_net.mySlot = 0;
+    s_net.battlePeerSlot = -1;
+    memset(&s_net.armed, 0, sizeof s_net.armed);
+    s_net.lastFoughtMatch = 0;
+    net_free_battle_receive();
 }
 
 static void net_close_socket()
@@ -263,61 +466,24 @@ static void net_collect_lan_ips()
     s_net.nLan = Net_CollectLanIps(s_net.lanIps, (int)sizeof s_net.lanIps, s_net.lanAddrs, 8);
 }
 
-static void net_send_status()
+// Finishes a join: the slot is the joiner's (assigned here, the lowest free one -- the caller's), its identity is
+// what its JOIN brought (the host assigns no character: the save-rooted session's every joiner brings their own
+// career save), and the WELCOME carries the slot, this side's identity, the duel capability, the difficulty and
+// the membership snapshot the joiner starts with. Then the snapshot goes to everyone else, whose table grows by
+// the new player.
+static void net_accept_join(int slot, const NetPktJoin* j, const NetAddr& from)
 {
-    NetPktStatus p;
-    memset(&p, 0, sizeof p);
-    net_fill_hdr(&p.h, PKT_STATUS);
-    snprintf(p.name, sizeof p.name, "%s", s_net.myName);
-    p.where = (unsigned char)s_net.myWhere;
-    p.inBattle = (unsigned char)(s_net.inBattleMatch != 0);
-    p.isHost = (unsigned char)s_net.isHost;
-    p.flag = (unsigned char)s_net.myFlag;
-    p.battleMatch = s_net.inBattleMatch;
-    p.echoMs = s_net.peerSentMs;
-    p.echoHold = s_net.peerSentMs ? Net_NowMs() - s_net.peerSentAt : 0;
-    // armed goes both ways: either side can arm a match at the overworld attack, and the receive side already
-    // acts on a peer's armed id regardless of direction. The mirror flag stays host-only (the guest tracks it).
-    p.armed = s_net.armed;
-    if (s_net.isHost) {
-        p.mirror = s_net.mirror;
-    }
-    // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
-    // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. The receiver acts on
-    // it while the where says NET_WHERE_OVERWORLD (drawn sailing) or NET_WHERE_ASHORE (drawn moored outside the
-    // port, at the last fed position); otherwise it rides along unused.
-    p.xPosHi = s_net.myXPosHi;
-    p.yPosHi = s_net.myYPosHi;
-    p.shipType = s_net.myShipType;
-    p.heading = (unsigned int)s_net.myHeading;
-    net_send_to(s_net.peer, &p, sizeof p);
-}
-
-static void net_peer_connected(const char* name)
-{
-    bool wasPresent = s_net.peerPresent != 0;
-    s_net.mode = NET_MODE_CONNECTED;
-    s_net.peerPresent = 1;
-    snprintf(s_net.peerName, sizeof s_net.peerName, "%s", name);
-    Net_AddrText(s_net.peer, s_net.peerAddrText, (int)sizeof s_net.peerAddrText);
-    s_net.lastRecv = Net_NowMs();
-    if (!wasPresent) {
-        if (s_net.isHost)
-            net_event("%s joined your game.", s_net.peerName);
-        else
-            net_event("You joined %s's game.", s_net.peerName);
-    }
-}
-
-// Finishes a join the host has assigned an identity to (either path: the roster loaded/made one at JOIN, or the
-// joiner's pick resolved it): the host's view of the peer is the assigned identity -- the same one the WELCOME
-// carries -- so a returning or taken-over player is displayed as the character they play, not what their machine
-// proposed in JOIN (STATUS carries no character id, so JOIN is the only place this could be set). Then the WELCOME
-// and the peer is connected. The slot's in-use bookkeeping is the caller's (it knows the slot).
-static void net_welcome(const NetAddr& to, const char* assignedName, int assignedCharacterId, int assignedFlag)
-{
-    s_net.peerCharacterId = (unsigned char)assignedCharacterId;
-    s_net.peerFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
+    NetPeerEntry* e = &s_net.peers[slot];
+    e->present = 1;
+    e->addr = from;
+    Net_AddrText(from, e->addrText, (int)sizeof e->addrText);
+    snprintf(e->name, sizeof e->name, "%s", j->name);
+    e->characterId = j->characterId;
+    e->flag = j->flag <= 4 ? j->flag : 4;
+    e->duelOn = j->duel;
+    e->lastRecv = Net_NowMs();
+    e->pingMs = -1;
+    s_net.nPeers = net_count_peers();
     NetPktWelcome w;
     memset(&w, 0, sizeof w);
     net_fill_hdr(&w.h, PKT_WELCOME);
@@ -325,11 +491,22 @@ static void net_welcome(const NetAddr& to, const char* assignedName, int assigne
     w.duel = (unsigned char)s_duelOn;
     w.characterId = s_net.myCharacterId;
     w.difficulty = (unsigned char)s_net.hostDifficulty;
-    snprintf(w.assignedName, sizeof w.assignedName, "%s", assignedName);
-    w.assignedCharacterId = (unsigned char)assignedCharacterId;
-    w.assignedFlag = (unsigned char)(assignedFlag < 0 ? 0 : (assignedFlag > 4 ? 4 : assignedFlag));
-    net_send_to(to, &w, sizeof w);
-    net_peer_connected(assignedName);
+    w.slot = (unsigned char)slot;
+    // The snapshot the joiner starts with: every other joiner, the host's entry being the WELCOME itself.
+    for (int s = 1; s < NET_PLAYERS_MAX; s++) {
+        NetPeerEntry* o = &s_net.peers[s];
+        if (!o->present || s == slot)
+            continue;
+        int n = w.count;
+        snprintf(w.p[n].name, sizeof w.p[n].name, "%s", o->name);
+        w.p[n].slot = (unsigned char)s;
+        snprintf(w.p[n].addr, sizeof w.p[n].addr, "%s", o->addrText);
+        w.count = n + 1;
+    }
+    net_send_to(from, &w, sizeof w);
+    s_net.mode = NET_MODE_CONNECTED;
+    net_event("%s joined your game.", e->name);
+    net_send_peers();
 }
 
 static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& from)
@@ -339,13 +516,6 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
     const NetPktHdr* h = (const NetPktHdr*)buf;
     if (h->magic != NET_MAGIC)
         return;
-    // "From the peer this side is dealing with": connected, or joining, or the host waiting for a joiner's roster
-    // pick (the list chunk) -- that joiner is the peer even though the session is still hosting, so its re-sent
-    // JOINs keep the wait alive instead of resetting it, and its CHOOSE is heard.
-    bool fromPeer = (s_net.mode == NET_MODE_CONNECTED || s_net.mode == NET_MODE_JOINING ||
-                     (s_net.isHost && s_net.peerAwaitingChoose)) &&
-                    from.ip == s_net.peer.ip && from.port == s_net.peer.port;
-
     if (h->proto != NET_PROTO_VERSION) {
         // The mod checked a text_sha hash of the game's text here, for interoperating across its builds; ours is
         // ours-to-ours, so the protocol byte is the whole check.
@@ -363,223 +533,144 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         memset(&a, 0, sizeof a);
         net_fill_hdr(&a.h, PKT_ANNOUNCE);
         snprintf(a.name, sizeof a.name, "%s", s_net.myName);
-        a.players = s_net.peerPresent ? 2 : 1;
+        a.players = 1 + net_count_peers();
         a.port = s_net.port;
         net_send_to(from, &a, sizeof a);
         return;
     }
 
+    // The join: the host's, from any address. A known peer's address re-joining (its JOIN outliving a timeout on
+    // one side or the other) is a join again: its old entry is already free, so this mints it a slot afresh.
     if (s_net.isHost && h->type == PKT_JOIN && len >= (int)sizeof(NetPktJoin)) {
         const NetPktJoin* j = (const NetPktJoin*)buf;
-        if (s_net.peerPresent && !fromPeer) {
+        int slot = -1;
+        for (int s = 1; s < NET_PLAYERS_MAX; s++)
+            if (!s_net.peers[s].present) {
+                slot = s;
+                break;
+            }
+        if (slot < 0) {
             NetPktReject r;
             net_fill_hdr(&r.h, PKT_REJECT);
             r.reason = REJ_FULL;
             net_send_to(from, &r, sizeof r);
             return;
         }
-        if (!fromPeer) {
-            net_reset_peer();
-            s_net.peer = from;
-        }
-        s_net.peerDuelOn = j->duel;
-        // The roster: the joiner's device token keys a saved character. A token that matches a slot is loaded as
-        // itself (the host's save is the authority) unless the joiner made its character this session, when the
-        // joiner's identity takes the slot; a token with no slot and a character made this session is made from what
-        // the joiner brought. A token with no slot and no character made this session is offered the roster instead
-        // (the list chunk): the joiner picks a saved character to take over, or makes a new one, and the CHOOSE
-        // resolves it. The assigned identity rides the WELCOME so the guest plays what the host says it is.
-        if (Net_RosterFind(j->token) < 0 && !j->created) {
-            // Offer the roster and wait for the pick. The joiner's JOIN identity is kept for "make a new character";
-            // its JOINs re-sent every 500 ms while it picks re-offer the roster and keep the wait alive.
-            snprintf(s_net.pendingName, sizeof s_net.pendingName, "%s", j->name);
-            s_net.pendingCharId = j->characterId;
-            s_net.pendingFlag = j->flag;
-            snprintf(s_net.pendingToken, sizeof s_net.pendingToken, "%s", j->token);
-            NetPktRoster r;
-            memset(&r, 0, sizeof r);
-            net_fill_hdr(&r.h, PKT_ROSTER);
-            r.count = Net_RosterCount();
-            r.free = NET_ROSTER_MAX - r.count;
-            for (int i = 0; i < r.count; i++) {
-                NetRosterSlot rs;
-                Net_RosterGet(i, &rs);
-                snprintf(r.e[i].name, sizeof r.e[i].name, "%s", rs.name);
-                r.e[i].characterId = rs.characterId;
-                r.e[i].flag = rs.flag;
-                r.e[i].inUse = (unsigned char)rs.inUse;
-            }
-            net_send_to(from, &r, sizeof r);
-            s_net.peerAwaitingChoose = 1;
-            s_net.chooseLastSeen = Net_NowMs();
-            net_event("Waiting for the player to choose a character ...");
-            return;
-        }
-        int slot = Net_RosterAssign(j->token, j->name, j->characterId, j->flag, j->created);
-        const char* assignedName = j->name;
-        int assignedCharacterId = j->characterId;
-        int assignedFlag = j->flag;
-        if (slot >= 0) {
-            s_net.peerSlot = slot;
-            Net_RosterSetInUse(slot, 1);
-            NetRosterSlot rs;
-            Net_RosterGet(slot, &rs);
-            assignedName = rs.name;
-            assignedCharacterId = rs.characterId;
-            assignedFlag = rs.flag;
-        } else {
-            s_net.peerSlot = -1; // the roster is full: the guest plays what it brought, unsaved
-        }
-        net_welcome(from, assignedName, assignedCharacterId, assignedFlag);
+        net_accept_join(slot, j, from);
         return;
     }
-    if (s_net.isHost && h->type == PKT_CHOOSE && len >= (int)sizeof(NetPktChoose)) {
-        // The joiner's roster pick, answering the ROSTER this host offered (the list chunk). A stray or repeated
-        // CHOOSE -- the guest re-sends it every 500 ms until the WELCOME -- is ignored once the wait is over.
-        if (!fromPeer || !s_net.peerAwaitingChoose)
-            return;
-        int slot = ((const NetPktChoose*)buf)->slot;
-        const char* assignedName = s_net.pendingName;
-        int assignedCharacterId = s_net.pendingCharId;
-        int assignedFlag = s_net.pendingFlag;
-        int chosenSlot = -1;
-        if (slot >= 0 && slot < Net_RosterCount()) {
-            NetRosterSlot rs;
-            Net_RosterGet(slot, &rs);
-            if (!rs.inUse) {
-                // Take over the saved character: the host's save is the authority, and the slot keeps its owner's
-                // token -- this joiner plays the character, it does not claim it.
-                chosenSlot = slot;
-                assignedName = rs.name;
-                assignedCharacterId = rs.characterId;
-                assignedFlag = rs.flag;
-            }
-        }
-        if (chosenSlot < 0) {
-            // Make a new character from the JOIN identity kept when the roster was offered (the pick's -1), or play
-            // on unsaved if the roster is full.
-            int made = Net_RosterAssign(s_net.pendingToken, s_net.pendingName, s_net.pendingCharId, s_net.pendingFlag,
-                                        1);
-            if (made >= 0) {
-                chosenSlot = made;
-                NetRosterSlot rs;
-                Net_RosterGet(made, &rs);
-                assignedName = rs.name;
-                assignedCharacterId = rs.characterId;
-                assignedFlag = rs.flag;
-            }
-        }
-        if (chosenSlot >= 0) {
-            s_net.peerSlot = chosenSlot;
-            Net_RosterSetInUse(chosenSlot, 1);
-        } else {
-            s_net.peerSlot = -1; // the roster is full: the guest plays what it brought, unsaved
-        }
-        s_net.peerAwaitingChoose = 0;
-        net_welcome(from, assignedName, assignedCharacterId, assignedFlag);
-        return;
-    }
-    if (!fromPeer)
-        return;
-    s_net.lastRecv = Net_NowMs();
+
+    // From here on the session's own packets: from a peer in the table, or -- on a guest -- from the host it is
+    // joining (its WELCOME and REJECT, before or after the table knows it).
+    int slot = net_find_peer_by_addr(from);
+    bool fromHost = !s_net.isHost && slot < 0 && from.ip == s_net.peers[0].addr.ip
+                    && from.port == s_net.peers[0].addr.port;
+    if (slot < 0 && !fromHost)
+        return; // an address the session does not know
+    NetPeerEntry* src = slot >= 0 ? &s_net.peers[slot] : &s_net.peers[0];
+    src->lastRecv = Net_NowMs();
+    int fromSlot = slot >= 0 ? slot : 0;
 
     switch (h->type) {
     case PKT_WELCOME:
-        if (!s_net.isHost && len >= (int)sizeof(NetPktWelcome)) {
+        // The host's answer to the JOIN: the slot, the host's identity, the duel capability and the difficulty,
+        // and the membership snapshot the joiner starts with. The joiner's own identity is what it brought --
+        // the host assigns no character (the roster's assignment is scrapped with version 7).
+        if (!s_net.isHost && fromHost && len >= (int)sizeof(NetPktWelcome)) {
             const NetPktWelcome* w = (const NetPktWelcome*)buf;
-            char nm[NET_NAME_LEN];
-            snprintf(nm, sizeof nm, "%s", w->name);
-            s_net.peerDuelOn = w->duel;
-            s_net.peerCharacterId = w->characterId;
-            s_net.hostDifficulty = w->difficulty; // the host's difficulty; the guest applies it after its save load
-            // The host's roster assigned this player a character -- the saved slot's, or the joiner's own on a
-            // first join. It is what they play, over what this machine proposed in JOIN; the lobby syncs its copy
-            // of the identity from the view.
-            snprintf(s_net.myName, sizeof s_net.myName, "%s", w->assignedName);
-            s_net.myCharacterId = w->assignedCharacterId;
-            s_net.myFlag = w->assignedFlag <= 4 ? w->assignedFlag : 4;
-            s_net.myCharacterAssigned = 1;
-            // The pick is done -- the host assigned a character (the saved slot's, the taken-over one, or the new
-            // one). The selection ends; a peer lost later restarts the join from a clean JOIN, not a stale pick.
-            s_net.selecting = 0;
-            s_net.chooseSlot = -2;
-            net_peer_connected(nm);
-        }
-        break;
-    case PKT_ROSTER:
-        // The host offered its roster (this joiner's token matched no slot and it made no character): copy it for
-        // the pick screen and start selecting. The guest's JOIN keeps going out while no pick is made (the tick
-        // re-sends it), which re-offers and keeps the host's wait alive; joinStarted restarts so the join's own
-        // timeout does not fire while the player picks.
-        if (!s_net.isHost && len >= (int)sizeof(NetPktRoster)) {
-            const NetPktRoster* r = (const NetPktRoster*)buf;
-            s_net.rosterCount = r->count < 0 ? 0 : (r->count < NET_ROSTER_MAX ? r->count : NET_ROSTER_MAX);
-            s_net.rosterFree = r->free;
-            for (int i = 0; i < NET_ROSTER_MAX; i++)
-                s_net.roster[i] = r->e[i];
-            s_net.selecting = 1;
-            s_net.joinStarted = Net_NowMs();
+            s_net.mySlot = w->slot >= 1 && w->slot < NET_PLAYERS_MAX ? w->slot : 1;
+            NetPeerEntry* e = &s_net.peers[0];
+            e->present = 1;
+            e->addr = from;
+            Net_AddrText(from, e->addrText, (int)sizeof e->addrText);
+            snprintf(e->name, sizeof e->name, "%s", w->name);
+            e->characterId = w->characterId;
+            e->duelOn = w->duel;
+            e->lastRecv = Net_NowMs();
+            e->pingMs = -1;
+            s_net.hostDifficulty = w->difficulty; // the guest applies it after its save load
+            s_net.mode = NET_MODE_CONNECTED;
+            s_net.nPeers = net_count_peers();
+            net_apply_snapshot(w->p, w->count);
+            net_event("You joined %s's game.", e->name);
         }
         break;
     case PKT_REJECT:
-        if (!s_net.isHost && len >= (int)sizeof(NetPktReject)) {
+        if (!s_net.isHost && fromHost && len >= (int)sizeof(NetPktReject)) {
             int reason = ((const NetPktReject*)buf)->reason;
             net_event(reason == REJ_FULL ? "That game is full." : "That game runs a different version.");
             net_close_socket();
             s_net.mode = NET_MODE_IDLE;
-            net_reset_peer();
+            net_session_reset();
         }
         break;
     case PKT_LEAVE:
-        if (s_net.isHost) {
-            net_event("%s left your game.", s_net.peerName[0] ? s_net.peerName : "The other player");
-            net_reset_peer();
-            s_net.mode = NET_MODE_HOSTING;
-        } else {
-            net_event("%s closed the game.", s_net.peerName[0] ? s_net.peerName : "The host");
+        if (fromSlot == 0 && !s_net.isHost) {
+            // The host left: the session is over for this side.
+            char nm[NET_NAME_LEN];
+            snprintf(nm, sizeof nm, "%s", s_net.peers[0].name);
+            net_event("%s closed the game.", nm[0] ? nm : "The host");
             net_close_socket();
             s_net.mode = NET_MODE_IDLE;
-            net_reset_peer();
+            net_session_reset();
+        } else if (fromSlot > 0) {
+            char nm[NET_NAME_LEN];
+            snprintf(nm, sizeof nm, "%s", s_net.peers[fromSlot].name);
+            net_peer_reset(fromSlot);
+            s_net.nPeers = net_count_peers();
+            if (fromSlot == s_net.battlePeerSlot) {
+                net_free_battle_receive();
+                s_net.battlePeerSlot = -1;
+            }
+            if (s_net.isHost) {
+                net_event("%s left your game.", nm[0] ? nm : "The other player");
+                net_send_peers();
+                if (s_net.nPeers == 0) {
+                    s_net.mode = NET_MODE_HOSTING;
+                    memset(&s_net.armed, 0, sizeof s_net.armed);
+                    s_net.lastFoughtMatch = 0;
+                }
+            }
+            // A guest losing a fellow guest: free it here; the host's next snapshot corrects anyone who missed it.
         }
         break;
     case PKT_STATUS:
-        {
-            char diagFrom[64];
-            Net_AddrText(from, diagFrom, (int)sizeof diagFrom);
-        }
         if (len >= (int)sizeof(NetPktStatus) && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktStatus* p = (const NetPktStatus*)buf;
+            NetPeerEntry* e = &s_net.peers[fromSlot];
             unsigned int now = Net_NowMs();
-            snprintf(s_net.peerName, sizeof s_net.peerName, "%s", p->name);
-            s_net.peerWhere = p->where;
-            s_net.peerFlag = p->flag <= 4 ? p->flag : 4;
-            s_net.peerInBattle = p->inBattle;
-            s_net.peerBattleMatch = p->battleMatch;
-            s_net.peerXPosHi = p->xPosHi;
-            s_net.peerYPosHi = p->yPosHi;
-            s_net.peerShipType = p->shipType;
-            s_net.peerHeading = (int)p->heading;
-            s_net.peerSentMs = h->sender_ms;
-            s_net.peerSentAt = now;
+            snprintf(e->name, sizeof e->name, "%s", p->name);
+            e->characterId = p->characterId;
+            e->flag = p->flag <= 4 ? p->flag : 4;
+            e->duelOn = p->duel ? 1 : 0;
+            e->where = p->where;
+            e->inBattle = p->inBattle;
+            e->battleMatch = p->battleMatch;
+            e->xPosHi = p->xPosHi;
+            e->yPosHi = p->yPosHi;
+            e->shipType = p->shipType;
+            e->heading = (int)p->heading;
+            e->lastSentMs = h->sender_ms;
+            e->lastSentAt = now;
             if (p->echoMs) {
-                // The peer echoed the sender_ms of the last STATUS we sent, and how long ago it heard it; what is
-                // left over is the round trip. Smoothed as the mod smoothed it.
+                // The peer echoed the sender_ms of the last STATUS we sent it, and how long ago it heard it; what
+                // is left over is the round trip. Smoothed as the mod smoothed it, per peer now.
                 int rtt = (int)(now - p->echoMs - p->echoHold);
                 if (rtt >= 0 && rtt < 10000)
-                    s_net.pingMs = s_net.pingMs < 0 ? rtt : (s_net.pingMs * 3 + rtt) / 4;
+                    e->pingMs = e->pingMs < 0 ? rtt : (e->pingMs * 3 + rtt) / 4;
             }
-            if (!s_net.isHost) {
-                s_net.mirror = p->mirror;
+            if (!s_net.isHost && fromSlot == 0) {
+                s_net.mirror = p->mirror; // the guest tracks the host's mirror
             }
-            // The peer's armed match, either direction: the defending side's poll (the overworld attack, or the
-            // guest's lobby spin) acts on a new id. This side's own armed match is left alone -- the host keeps its
-            // own while a guest's attack arrives, and the same the other way round.
-            s_net.peerArmed = p->armed;
+            e->armed = p->armed;
+            // The battle counterpart's self-heal: a peer saying it is in this side's match is the counterpart.
+            if (s_net.inBattleMatch != 0 && p->battleMatch == s_net.inBattleMatch)
+                s_net.battlePeerSlot = fromSlot;
         }
         break;
     case PKT_STATE:
-        // The peer's ship state for our puppet, 20 Hz. Only the match we are in: another match's states are the
-        // peer's from before, or a different battle.
+        // The counterpart's ship state for our puppet, 20 Hz. Only the match we are in: another match's states
+        // are the peer's from before, or a different battle.
         if (len >= (int)sizeof(NetPktState) && s_net.inBattleMatch != 0) {
             const NetPktState* p = (const NetPktState*)buf;
             if (p->match == s_net.inBattleMatch) {
@@ -589,8 +680,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_FIRE:
-        // A broadside the peer started: into the ring, oldest kept. The battle reads them out and resolves the
-        // hits against its own ship -- damage is owner-authoritative.
+        // A broadside the counterpart started: into the ring, oldest kept. The battle reads them out and resolves
+        // the hits against its own ship -- damage is owner-authoritative.
         if (len >= (int)sizeof(NetPktFire) && s_net.inBattleMatch != 0) {
             const NetPktFire* p = (const NetPktFire*)buf;
             if (p->match == s_net.inBattleMatch) {
@@ -612,22 +703,22 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELREQ:
-        // The guest's combat slice, sent once it is in the battle (the duel chunk), so the host has it ready for the
-        // duel the boarding forces. This side's match, or the match the peer armed: a guest-armed attack's DUELREQ
-        // goes out as soon as the guest is in the battle, which can be before this side's poll has armed the match --
-        // the armed STATUS precedes it on the wire (Net_CmdArmMatch sends it at once), so peerArmed carries it. A
-        // repeat for the same match just refreshes the slice.
+        // The guest's combat slice, sent once it is in the battle (the duel chunk), so the host has it ready for
+        // the duel the boarding forces. This side's match, or a peer's armed match: a guest-armed attack's
+        // DUELREQ goes out as soon as the guest is in the battle, which can be before this side's poll has armed
+        // the match -- the armed STATUS precedes it on the wire (Net_CmdArmMatch sends it at once). A repeat for
+        // the same match just refreshes the slice.
         if (len >= (int)sizeof(NetPktDuelReq) && s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelReq* p = (const NetPktDuelReq*)buf;
-            if (p->match == s_net.inBattleMatch || p->match == s_net.peerArmed.id) {
+            if (p->match == s_net.inBattleMatch || net_peer_armed(p->match)) {
                 s_net.peerDuelSlice = p->slice;
                 s_net.peerDuelSliceValid = 1;
             }
         }
         break;
     case PKT_DUELSTART:
-        // The host's duel setup, sent when the boarding forces the duel (the duel chunk). The guest acts on a new
-        // match id -- it remembers the id it last acted on, so this only needs to carry the current one.
+        // The duel authority's setup, sent when the boarding forces the duel (the duel chunk). The guest acts on
+        // a new match id -- it remembers the id it last acted on, so this only needs to carry the current one.
         if (len >= (int)sizeof(NetPktDuelStart) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelStart* p = (const NetPktDuelStart*)buf;
             // This battle's match: a past battle's late DUELSTART must not pull the guest into a stale duel.
@@ -652,8 +743,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELSTATE:
-        // The host's state of both fighters for one tick, for the guest to render with no simulation (the duel
-        // sync). The guest polls the latest once a tick; a dropped packet holds the last state one tick longer.
+        // The duel authority's state of both fighters for one tick, for the guest to render with no simulation
+        // (the duel sync). The guest polls the latest once a tick; a dropped packet holds the last state one tick
+        // longer.
         if (len >= (int)sizeof(NetPktDuelState) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelState* p = (const NetPktDuelState*)buf;
             // The duel this side acts on: a past battle's late state must not render into this one's duel.
@@ -678,8 +770,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // The duel's outcome (the duel sync): the guest's duel ends on it and maps it to the battle as its own.
         if (len >= (int)sizeof(NetPktDuelEnd) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
-            // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on the
-            // next one's first tick (the poll does not consume, so the flag would still be set).
+            // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on
+            // the next one's first tick (the poll does not consume, so the flag would still be set).
             if (p->match != 0 && p->match == s_net.duelStartId) {
                 s_net.duelEndValid = 1;
                 s_net.duelEndWonLost = p->wonLost;
@@ -689,29 +781,41 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             }
         }
         break;
+    case PKT_PEERS:
+        // The host's membership snapshot on a change (Phase 4's scaling): the guest's table is the snapshot. Not
+        // before the WELCOME has given this guest its slot -- a JOINING guest's mySlot is 0 and the snapshots
+        // would have nothing to skip their own slot with.
+        if (!s_net.isHost && s_net.mySlot != 0 && len >= (int)sizeof(NetPktPeers)) {
+            const NetPktPeers* p = (const NetPktPeers*)buf;
+            net_apply_snapshot(p->p, p->count);
+        }
+        break;
     default:
-        // PKT_BOARD: the wire format is in NetProto.h; the boarding chunk handles it.
+        // PKT_BOARD: the wire format is in NetProto.h; the boarding chunk handles it. PKT_ROSTER and PKT_CHOOSE
+        // are dead since version 7 (the roster's join-time assignment is scrapped); Stage 4 removes them.
         break;
     }
 }
 
-// Ends the session. notify sends the peer a LEAVE (three times, as the mod had it) when connected; the join
-// timeout and the shutdown use it without.
+// Ends the session. notify sends every peer a LEAVE (three times each, as the mod had it for its one peer). The
+// join timeout and the shutdown use it without.
 static void net_do_leave(int notify)
 {
-    // A LEAVE goes out when connected -- and when a guest backs out of the roster pick (the list chunk), so the
-    // host's wait for the pick ends at once instead of running out its deadline.
-    if (notify && (s_net.mode == NET_MODE_CONNECTED || (s_net.mode == NET_MODE_JOINING && s_net.selecting))) {
+    if (notify && s_net.mode == NET_MODE_CONNECTED) {
         NetPktHdr lv;
         net_fill_hdr(&lv, PKT_LEAVE);
-        for (int i = 0; i < 3; i++)
-            net_send_to(s_net.peer, &lv, sizeof lv);
+        for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+            NetPeerEntry* e = &s_net.peers[slot];
+            if (!e->present || slot == s_net.mySlot)
+                continue;
+            for (int i = 0; i < 3; i++)
+                net_send_to(e->addr, &lv, sizeof lv);
+        }
     }
     net_close_socket();
     s_net.mode = NET_MODE_IDLE;
     s_net.isHost = 0;
-    net_reset_peer();
-    memset(&s_net.armed, 0, sizeof s_net.armed);
+    net_session_reset();
 }
 
 static void net_host(int port)
@@ -724,10 +828,8 @@ static void net_host(int port)
     }
     s_net.mode = NET_MODE_HOSTING;
     s_net.isHost = 1;
+    s_net.mySlot = 0;
     s_net.port = port;
-    // The host is the save authority for the characters on it: load its roster (every slot free -- nobody is
-    // connected at start) so a returning player is recognised by device token.
-    Net_RosterLoad();
     net_collect_lan_ips();
     net_event("You are hosting on UDP port %d.", s_net.port);
 }
@@ -758,13 +860,17 @@ static void net_join(const char* addr)
         net_event("Could not open a UDP socket.");
         return;
     }
-    s_net.peer = peer;
+    // The host is slot 0 on this side's table from the start: its address is the join target, the WELCOME and the
+    // REJECT come from it, and the re-joins go back to it.
+    s_net.peers[0].addr = peer;
+    Net_AddrText(peer, s_net.peers[0].addrText, (int)sizeof s_net.peers[0].addrText);
+    s_net.peers[0].present = 0;
+    s_net.mySlot = 0;
     s_net.mode = NET_MODE_JOINING;
     s_net.isHost = 0;
     s_net.joinStarted = Net_NowMs();
     s_net.lastJoinSent = 0; // so the first JOIN goes out on this frame's tick
-    Net_AddrText(peer, s_net.peerAddrText, sizeof s_net.peerAddrText);
-    net_event("Connecting to %s ...", s_net.peerAddrText);
+    net_event("Connecting to %s ...", s_net.peers[0].addrText);
 }
 
 // The guest side of LAN discovery: a broadcast socket of its own, a DISCOVER every second on the broadcast
@@ -872,9 +978,7 @@ void Net_SessionTick()
         }
     }
     net_discovery_tick(t);
-    // The guest's JOIN, re-sent every 500 ms until the host answers -- with a WELCOME (the automatic path) or with
-    // a ROSTER to pick from (the list chunk). While the roster is being picked from (selecting, no pick made yet)
-    // the JOINs keep going: they re-offer the roster and keep the host's wait for the pick alive.
+    // The guest's JOIN, re-sent every 500 ms until the host answers with the WELCOME.
     if (s_net.mode == NET_MODE_JOINING && s_net.chooseSlot == -2 && t - s_net.lastJoinSent > 500) {
         NetPktJoin j;
         memset(&j, 0, sizeof j);
@@ -882,51 +986,61 @@ void Net_SessionTick()
         snprintf(j.name, sizeof j.name, "%s", s_net.myName);
         j.duel = (unsigned char)s_duelOn;
         j.characterId = s_net.myCharacterId;
-        snprintf(j.token, sizeof j.token, "%s", Net_TokenGet());
+        // j.token stays empty: dead since version 7 (the roster's join-time assignment is scrapped). j.created
+        // rides, ignored: the session assigns no character.
         j.flag = (unsigned char)s_net.myFlag;
         j.created = (unsigned char)(s_net.myHasCharacter ? 1 : 0);
-        net_send_to(s_net.peer, &j, sizeof j);
+        net_send_to(s_net.peers[0].addr, &j, sizeof j);
         s_net.lastJoinSent = t;
         if (t - s_net.joinStarted > 10000) {
-            net_event("No answer from %s.", s_net.peerAddrText);
+            net_event("No answer from %s.", s_net.peers[0].addrText);
             net_do_leave(0);
         }
     }
-    // The guest's pick, re-sent every 500 ms until the host answers it with a WELCOME (the list chunk). The join
-    // timeout gave way to this one once a pick was made.
-    if (s_net.mode == NET_MODE_JOINING && s_net.chooseSlot != -2 && t - s_net.lastChooseSent > 500) {
-        NetPktChoose c;
-        memset(&c, 0, sizeof c);
-        net_fill_hdr(&c.h, PKT_CHOOSE);
-        c.slot = s_net.chooseSlot;
-        net_send_to(s_net.peer, &c, sizeof c);
-        s_net.lastChooseSent = t;
-        if (t - s_net.chooseStarted > 10000) {
-            net_event("No answer from %s.", s_net.peerAddrText);
-            net_do_leave(0);
-        }
-    }
-    // The host's wait for a pick: the peer went quiet (its JOINs and CHOOSEs stopped) -- give it up and wait for the
-    // next joiner. The guest's own pick timeout catches the other direction (the host gone).
-    if (s_net.isHost && s_net.peerAwaitingChoose && (int)(t - s_net.chooseLastSeen) > 15000) {
-        net_event("The player never chose a character.");
-        net_reset_peer();
-    }
-    if (s_net.mode == NET_MODE_CONNECTED) {
-        if ((int)(t - s_net.lastRecv) > 6000) {
-            net_event("Lost the connection to %s.", s_net.peerName);
-            if (s_net.isHost) {
-                net_reset_peer();
-                s_net.mode = NET_MODE_HOSTING;
-            } else {
-                net_reset_peer();
-                s_net.mode = NET_MODE_JOINING;
-                s_net.joinStarted = t; // and the joins start again
+    // The per-peer timeout: a peer that has gone quiet is free, and the host's next snapshot corrects everyone
+    // else. The guest's host is the exception -- its loss restarts the joins, as the mod had it.
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present || slot == s_net.mySlot)
+            continue;
+        if ((int)(t - e->lastRecv) <= 6000)
+            continue;
+        char nm[NET_NAME_LEN];
+        snprintf(nm, sizeof nm, "%s", e->name);
+        if (!s_net.isHost && slot == 0) {
+            net_event("Lost the connection to %s.", nm[0] ? nm : "The host");
+            // The join target survives the reset: the re-joins go back to the same address, and the reset blanks
+            // the whole table (the host's entry included).
+            NetAddr hostAddr = s_net.peers[0].addr;
+            char hostText[48];
+            snprintf(hostText, sizeof hostText, "%s", s_net.peers[0].addrText);
+            net_session_reset(); // the table, the armed match and the battle's receive side go with the host
+            s_net.peers[0].addr = hostAddr;
+            snprintf(s_net.peers[0].addrText, sizeof s_net.peers[0].addrText, "%s", hostText);
+            s_net.mode = NET_MODE_JOINING;
+            s_net.joinStarted = t;
+            s_net.lastJoinSent = 0; // and the joins start again
+        } else {
+            net_peer_reset(slot);
+            s_net.nPeers = net_count_peers();
+            if (slot == s_net.battlePeerSlot) {
+                net_free_battle_receive();
+                s_net.battlePeerSlot = -1;
             }
-        } else if (t - s_net.lastStatusSent > 250) {
-            net_send_status();
-            s_net.lastStatusSent = t;
+            if (s_net.isHost) {
+                net_event("%s left your game.", nm[0] ? nm : "The other player");
+                net_send_peers();
+                if (s_net.nPeers == 0) {
+                    s_net.mode = NET_MODE_HOSTING;
+                    memset(&s_net.armed, 0, sizeof s_net.armed);
+                    s_net.lastFoughtMatch = 0;
+                }
+            }
         }
+    }
+    if (s_net.mode == NET_MODE_CONNECTED && t - s_net.lastStatusSent > 250) {
+        net_send_status();
+        s_net.lastStatusSent = t;
     }
 }
 
@@ -1011,10 +1125,12 @@ void Net_CmdSetHasCharacter(bool created)
 
 void Net_CmdChoose(int slot)
 {
+    // Dead since wire version 7 (the roster's join-time assignment is scrapped; the session no longer offers a
+    // roster or waits for a pick). Kept for the pick screen's compile until Stage 4 removes both.
     net_ensure_init();
     s_net.chooseSlot = slot;
     s_net.chooseStarted = Net_NowMs();
-    s_net.lastChooseSent = 0; // so the CHOOSE goes out on this frame's tick
+    s_net.lastChooseSent = 0;
 }
 
 // The state send's throttle, ms: the mod's battle STATE went at 20 Hz, and so does ours.
@@ -1025,18 +1141,19 @@ enum {
 unsigned int Net_CmdArmMatch(int seed, int difficulty)
 {
     net_ensure_init();
-    // Either side, with its peer (the mode reads CONNECTED once the guest has joined). The lobby's Start Battle is
-    // the host's; the overworld attack is whichever player picks the peer's flagship.
-    if (s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent) {
+    // Either side, with a peer (the mode reads CONNECTED once the guest has joined). The overworld attack is
+    // whichever player picks a peer's flagship.
+    if (s_net.mode != NET_MODE_CONNECTED || net_count_peers() == 0) {
         return 0;
     }
     do {
         s_net.matchCounter++;
     } while (s_net.matchCounter == 0); // the wire's 0 means no match
-    // This side's half of the id space (the host's ids keep the top bit clear, the guest's set it), so the two
-    // sides' ids never collide: a both-attack-at-once pair runs two matches the battle's match-id gate keeps apart
-    // (nothing desyncs on mismatched seeds), each ending by the players' own hand; the poll then converges them.
-    s_net.armed.id = s_net.matchCounter | (s_net.isHost ? 0u : 0x80000000u);
+    // The minter's slot in the top two bits (Phase 4's scaling): every machine's ids are its own, so no two
+    // players' ids collide, and the id says who armed. A both-attack-at-once pair runs two matches the battle's
+    // match-id gate keeps apart (each side drops the other's packets, so nothing desyncs on mismatched seeds),
+    // each ending by the players' own hand; the poll then converges the pair onto the peer's armed match.
+    s_net.armed.id = ((unsigned int)s_net.mySlot << 30) | (s_net.matchCounter & 0x3FFFFFFFu);
     s_net.armed.seed = (unsigned int)seed;
     s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     s_net.armed.mirror = s_net.mirror;
@@ -1049,8 +1166,8 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty)
 void Net_CmdDisarmMatch()
 {
     net_ensure_init();
-    // This side's armed match (the side that armed): the peer's copy clears from the next STATUS. A no-op when this
-    // side armed nothing -- the defending side's DoPvpBattle disarms too, having armed no match of its own.
+    // This side's armed match (the side that armed): the peers' copies clear from the next STATUS. A no-op when
+    // this side armed nothing -- the defending side's DoPvpBattle disarms too, having armed no match of its own.
     if (s_net.mode != NET_MODE_CONNECTED) {
         return;
     }
@@ -1062,30 +1179,54 @@ void Net_CmdDisarmMatch()
     s_net.lastStatusSent = Net_NowMs();
 }
 
+// The lowest-slot peer with an armed match this side has not fought (the re-entry guard: the peer's disarm may not
+// have arrived yet, and a spent match must not re-enter), or -1.
+static int net_armed_peer()
+{
+    if (s_net.mode != NET_MODE_CONNECTED)
+        return -1;
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present || slot == s_net.mySlot)
+            continue;
+        if (e->armed.id != 0 && e->armed.id != s_net.lastFoughtMatch)
+            return slot;
+    }
+    return -1;
+}
+
 unsigned int Net_GetArmedId()
 {
     net_ensure_init();
-    if (s_net.mode != NET_MODE_CONNECTED)
-        return 0;
-    // The peer's armed match -- unless it is the one this side just fought: the peer's disarm may not have arrived
-    // yet, and the poll must not re-enter a spent match.
-    if (s_net.peerArmed.id == s_net.lastFoughtMatch)
-        return 0;
-    return s_net.peerArmed.id;
+    int slot = net_armed_peer();
+    return slot < 0 ? 0 : s_net.peers[slot].armed.id;
+}
+
+int Net_GetArmedPeerSlot()
+{
+    net_ensure_init();
+    return net_armed_peer();
 }
 
 void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror)
 {
     net_ensure_init();
-    *seed = (int)s_net.peerArmed.seed;
-    *difficulty = s_net.peerArmed.difficulty;
-    *mirror = s_net.peerArmed.mirror;
+    int slot = net_armed_peer();
+    if (slot < 0) {
+        *seed = 0;
+        *difficulty = 0;
+        *mirror = 0;
+        return;
+    }
+    *seed = (int)s_net.peers[slot].armed.seed;
+    *difficulty = s_net.peers[slot].armed.difficulty;
+    *mirror = s_net.peers[slot].armed.mirror;
 }
 
 void Net_NoteFoughtMatch(unsigned int matchId)
 {
     net_ensure_init();
-    // The match this side has fought: Net_GetArmedId filters it out of the peer's armed id, so a poll after the
+    // The match this side has fought: Net_GetArmedId filters it out of the peers' armed ids, so a poll after the
     // battle does not re-enter the spent match while the peer's disarm is still in flight.
     s_net.lastFoughtMatch = matchId;
 }
@@ -1094,25 +1235,46 @@ void Net_CmdSetInBattle(unsigned int matchId)
 {
     net_ensure_init();
     s_net.inBattleMatch = matchId;
-    if (matchId != 0) {
-        // A new match starts from a clean receive side: the last battle's STATE, unread FIREs and call-off would
-        // otherwise read as this one's (the stale-state check fired on the very first frame of a rematch).
-        s_net.peerStateAt = 0;
-        s_net.peerFireHead = 0;
-        s_net.peerFireCount = 0;
-        s_net.peerAbortMatch = 0;
-        s_net.lastStateSent = 0;
-        // The duel sync too: a past battle's DUELEND/DUELSTATE would otherwise read as this one's and end the
-        // guest's duel on its first tick (the receive side's match gates and this clear both guard it; the poll
-        // does not consume). The guest's slice is not cleared: a guest-armed attack's DUELREQ can be accepted
-        // against peerArmed before this side's set-in-battle, and the slice only refreshes. peerDuelWeapon goes
-        // back to -1 (DUELWPN is match-gated on arrival, so only this battle's pick can set it).
-        s_net.duelStartId = 0;
-        s_net.duelInValid = 0;
-        s_net.duelStateValid = 0;
-        s_net.duelEndValid = 0;
-        s_net.peerDuelWeapon = -1;
+    if (matchId == 0) {
+        s_net.battlePeerSlot = -1;
+        return;
     }
+    // Whom the battle is against -- the slot the STATE/FIRE/ABORT and duel packets go to (NetSession.h): the peer
+    // whose armed or battle match id is this one, else the id's own minter (the top two bits are the minter's
+    // slot -- the defender's case, the armer knowing its target only once the N-player attack targeting lands),
+    // else the first peer. A peer's STATUS saying it is in this match corrects it as it arrives (the STATUS
+    // handler), which covers the armer's first packets going out before the target's battle STATUS does.
+    int slot = -1;
+    for (int s = 0; s < NET_PLAYERS_MAX; s++) {
+        if (s == s_net.mySlot || !s_net.peers[s].present)
+            continue;
+        if (s_net.peers[s].armed.id == matchId || s_net.peers[s].battleMatch == matchId) {
+            slot = s;
+            break;
+        }
+    }
+    if (slot < 0 && (matchId >> 30) != (unsigned int)s_net.mySlot && (matchId >> 30) < (unsigned int)NET_PLAYERS_MAX)
+        slot = (int)(matchId >> 30);
+    if (slot < 0)
+        slot = net_first_peer();
+    s_net.battlePeerSlot = slot;
+    // A new match starts from a clean receive side: the last battle's STATE, unread FIREs and call-off would
+    // otherwise read as this one's (the stale-state check fired on the very first frame of a rematch).
+    s_net.peerStateAt = 0;
+    s_net.peerFireHead = 0;
+    s_net.peerFireCount = 0;
+    s_net.peerAbortMatch = 0;
+    s_net.lastStateSent = 0;
+    // The duel sync too: a past battle's DUELEND/DUELSTATE would otherwise read as this one's and end the
+    // guest's duel on its first tick (the receive side's match gates and this clear both guard it; the poll
+    // does not consume). The guest's slice is not cleared: a guest-armed attack's DUELREQ can be accepted
+    // against a peer's armed id before this side's set-in-battle, and the slice only refreshes. peerDuelWeapon
+    // goes back to -1 (DUELWPN is match-gated on arrival, so only this battle's pick can set it).
+    s_net.duelStartId = 0;
+    s_net.duelInValid = 0;
+    s_net.duelStateValid = 0;
+    s_net.duelEndValid = 0;
+    s_net.peerDuelWeapon = -1;
 }
 
 void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB)
@@ -1120,6 +1282,9 @@ void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, uns
     net_ensure_init();
     if (!s || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
         return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
+        return; // no counterpart: the battle is ending or has ended
     unsigned int t = Net_NowMs();
     if (s_net.lastStateSent != 0 && t - s_net.lastStateSent < NET_STATE_INTERVAL_MS)
         return;
@@ -1132,7 +1297,7 @@ void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, uns
     p.wind_speed = windSpeed;
     p.wind_a = windA;
     p.wind_b = windB;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 void Net_SendFire(unsigned int fireSeq, const NetShipState* s)
@@ -1140,13 +1305,16 @@ void Net_SendFire(unsigned int fireSeq, const NetShipState* s)
     net_ensure_init();
     if (!s || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
         return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
+        return;
     NetPktFire p;
     memset(&p, 0, sizeof p);
     net_fill_hdr(&p.h, PKT_FIRE);
     p.match = s_net.inBattleMatch;
     p.fire_seq = fireSeq;
     p.s = *s;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 void Net_SendAbort()
@@ -1154,11 +1322,14 @@ void Net_SendAbort()
     net_ensure_init();
     if (s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
         return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
+        return;
     NetPktAbort p;
     memset(&p, 0, sizeof p);
     net_fill_hdr(&p.h, PKT_ABORT);
     p.match = s_net.inBattleMatch;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 int Net_GetPeerState(NetShipState* out)
@@ -1200,15 +1371,18 @@ unsigned int Net_GetPeerAbort()
 void Net_SendDuelReq(unsigned int match, const NetDuelSlice* slice)
 {
     net_ensure_init();
-    // The guest's, for the battle it is in. The host keeps the slice for the duel the boarding forces.
+    // The guest's, for the battle it is in. The duel authority keeps the slice for the duel the boarding forces.
     if (!slice || s_net.isHost || s_net.mode != NET_MODE_CONNECTED || match == 0)
+        return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
         return;
     NetPktDuelReq p;
     memset(&p, 0, sizeof p);
     net_fill_hdr(&p.h, PKT_DUELREQ);
     p.match = match;
     p.slice = *slice;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 int Net_GetPeerDuelSlice(NetDuelSlice* out)
@@ -1224,15 +1398,21 @@ int Net_GetPeerDuelSlice(NetDuelSlice* out)
 int Net_CmdStartDuel(const NetDuelArgs* args)
 {
     net_ensure_init();
-    // The host's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates it both ways.
-    if (!args || !s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.peerPresent || s_net.inBattleMatch == 0)
+    // The duel authority's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates
+    // it both ways. (Host-authoritative for now -- a guest-against-guest battle has no authority to run the duel
+    // until that generalises; its ship combat runs all the same.)
+    if (!args || !s_net.isHost || s_net.mode != NET_MODE_CONNECTED || net_count_peers() == 0
+        || s_net.inBattleMatch == 0)
+        return 0;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
         return 0;
     NetPktDuelStart p;
     memset(&p, 0, sizeof p);
     net_fill_hdr(&p.h, PKT_DUELSTART);
     p.match = s_net.inBattleMatch;
     p.a = *args;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
     return 1;
 }
 
@@ -1257,8 +1437,12 @@ unsigned int Net_GetDuelStart(NetDuelArgs* out)
 void Net_SendDuelIn(int tick, int move, int queuedMove)
 {
     net_ensure_init();
-    // The guest's, for the duel the host's DUELSTART armed: the match id it acts on ties the input to that duel.
+    // The guest's, for the duel the authority's DUELSTART armed: the match id it acts on ties the input to that
+    // duel, and the battle's counterpart is the authority.
     if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
+        return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
         return;
     NetPktDuelIn p;
     memset(&p, 0, sizeof p);
@@ -1267,7 +1451,7 @@ void Net_SendDuelIn(int tick, int move, int queuedMove)
     p.tick = tick;
     p.move = (short)move;
     p.queuedMove = (short)queuedMove;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 int Net_GetDuelIn(int* tick, int* move, int* queuedMove)
@@ -1287,8 +1471,12 @@ int Net_GetDuelIn(int* tick, int* move, int* queuedMove)
 void Net_SendDuelState(int tick, const NetDuelFighterState f[2])
 {
     net_ensure_init();
-    // The host's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates it.
+    // The duel authority's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates
+    // it.
     if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !f || s_net.inBattleMatch == 0)
+        return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
         return;
     NetPktDuelState p;
     memset(&p, 0, sizeof p);
@@ -1297,7 +1485,7 @@ void Net_SendDuelState(int tick, const NetDuelFighterState f[2])
     p.tick = tick;
     p.f[0] = f[0];
     p.f[1] = f[1];
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 int Net_GetDuelState(NetDuelFighterState f[2], int* tick)
@@ -1319,6 +1507,9 @@ void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames)
     net_ensure_init();
     if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
         return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
+        return;
     NetPktDuelEnd p;
     memset(&p, 0, sizeof p);
     net_fill_hdr(&p.h, PKT_DUELEND);
@@ -1327,7 +1518,7 @@ void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames)
     p.playerCrew = playerCrew;
     p.enemyCrew = enemyCrew;
     p.frames = frames;
-    net_send_to(s_net.peer, &p, sizeof p);
+    net_send_to(*to, &p, sizeof p);
 }
 
 int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew)
@@ -1354,30 +1545,61 @@ void Net_GetView(NetView* v)
     snprintf(v->status, sizeof v->status, "%s", s_net.status);
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);
     v->myCharacterId = s_net.myCharacterId;
-    v->myCharacterAssigned = s_net.myCharacterAssigned;
-    v->selecting = s_net.selecting;
+    // The roster's view fields are dead since wire version 7 (the join-time assignment is scrapped: every joiner
+    // brings their own identity); they ride as blanks until Stage 4 removes them with the pick screen.
+    v->myCharacterAssigned = 0;
+    v->selecting = 0;
     v->chooseSlot = s_net.chooseSlot;
-    v->rosterCount = s_net.rosterCount;
-    v->rosterFree = s_net.rosterFree;
-    for (int i = 0; i < NET_ROSTER_MAX; i++)
-        v->roster[i] = s_net.roster[i];
-    v->peerPresent = s_net.peerPresent;
-    snprintf(v->peerName, sizeof v->peerName, "%s", s_net.peerName);
-    v->peerCharacterId = s_net.peerCharacterId;
-    snprintf(v->peerAddr, sizeof v->peerAddr, "%s", s_net.peerAddrText);
-    v->peerWhere = s_net.peerWhere;
-    v->peerInBattle = s_net.peerInBattle;
-    v->peerBattleMatch = s_net.peerBattleMatch;
-    v->peerXPosHi = s_net.peerXPosHi;
-    v->peerYPosHi = s_net.peerYPosHi;
-    v->peerShipType = s_net.peerShipType;
-    v->peerHeading = s_net.peerHeading;
-    v->pingMs = s_net.pingMs;
+    v->rosterCount = 0;
+    v->rosterFree = 0;
+    // The flat peer* fields: the first connected peer, the two-player reading of the session, for the game layer
+    // that predates the mesh.
+    int first = net_first_peer();
+    if (first >= 0) {
+        NetPeerEntry* e = &s_net.peers[first];
+        v->peerPresent = 1;
+        snprintf(v->peerName, sizeof v->peerName, "%s", e->name);
+        v->peerCharacterId = e->characterId;
+        snprintf(v->peerAddr, sizeof v->peerAddr, "%s", e->addrText);
+        v->peerWhere = e->where;
+        v->peerInBattle = e->inBattle;
+        v->peerBattleMatch = e->battleMatch;
+        v->peerXPosHi = e->xPosHi;
+        v->peerYPosHi = e->yPosHi;
+        v->peerShipType = e->shipType;
+        v->peerHeading = e->heading;
+        v->pingMs = e->pingMs;
+        v->peerFlag = e->flag;
+    } else {
+        v->pingMs = -1;
+    }
     v->mirror = s_net.mirror;
     v->hostDifficulty = s_net.hostDifficulty;
     v->armed = s_net.armed;
     v->myFlag = s_net.myFlag;
-    v->peerFlag = s_net.peerFlag;
+    // The N-player reading: every connected player besides this side, lowest slot first.
+    v->nPeers = 0;
+    for (int slot = 0; slot < NET_PLAYERS_MAX && v->nPeers < NET_PLAYERS_MAX - 1; slot++) {
+        NetPeerEntry* e = &s_net.peers[slot];
+        if (!e->present || slot == s_net.mySlot)
+            continue;
+        NetPeerView* pv = &v->peers[v->nPeers++];
+        pv->slot = slot;
+        snprintf(pv->name, sizeof pv->name, "%s", e->name);
+        pv->characterId = e->characterId;
+        pv->flag = e->flag;
+        pv->duelOn = e->duelOn;
+        snprintf(pv->addr, sizeof pv->addr, "%s", e->addrText);
+        pv->where = e->where;
+        pv->inBattle = e->inBattle;
+        pv->battleMatch = e->battleMatch;
+        pv->xPosHi = e->xPosHi;
+        pv->yPosHi = e->yPosHi;
+        pv->shipType = e->shipType;
+        pv->heading = e->heading;
+        pv->pingMs = e->pingMs;
+        pv->armed = e->armed;
+    }
     snprintf(v->lanIps, sizeof v->lanIps, "%s", s_net.lanIps);
     v->nFound = s_net.nFound;
     for (int i = 0; i < s_net.nFound; i++)

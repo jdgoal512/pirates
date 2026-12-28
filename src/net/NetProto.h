@@ -16,12 +16,18 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 6   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
+#define NET_PROTO_VERSION 7   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
-#define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it)
+#define NET_TOKEN_LEN 17 // the device token: 16 hex digits and the terminator (net/NetRoster.cpp makes it). Dead
+                         // on the wire since version 7 (the roster's join-time assignment is scrapped -- every
+                         // joiner brings their own career save); the bytes stay in JOIN so the format does not
+                         // change twice, and Stage 4 removes them with the roster
 #define NET_ROSTER_MAX 8 // how many characters the host's roster holds (net/NetRoster.cpp); the roster packet's
                          // entry count is the same bound, so the wire and the roster share it
+#define NET_PLAYERS_MAX 4 // the session's size (Phase 4's scaling): the host is slot 0, joiners take slots 1..3
+                          // (net/NetSession.cpp assigns the lowest free one at the join); a join with no slot free
+                          // is refused with REJ_FULL. Match ids carry the minter's slot in their top two bits
 
 enum eNetPacketType {
     PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
@@ -42,14 +48,21 @@ enum eNetPacketType {
                      // and PKT_DUELSTATE (below) replaced it, and this value is never sent
     PKT_DUELEND,     // host -> guest: the duel's outcome
     PKT_ABORT,       // the battle was called off (too far apart; the battle chunk)
-    PKT_ROSTER,      // host -> guest: the host's saved characters, offered when the joiner's token matched no slot
-    PKT_CHOOSE,      // guest -> host: the roster slot the joiner picked (-1 makes a new character from its JOIN)
+    PKT_ROSTER,      // dead since version 7 (the roster's join-time assignment is scrapped): the host's saved
+                     // characters, once offered when the joiner's token matched no slot. The values stay so the
+                     // format does not renumber; Stage 4 removes the packets with the roster
+    PKT_CHOOSE,      // dead since version 7, as above: the roster slot the joiner picked
     PKT_DUELIN,      // guest -> host: one tick's input -- the move and the queued move (the duel chunk)
     PKT_DUELSTATE,   // host -> guest: both fighters' state for one tick, for the guest to render (the duel chunk)
+    PKT_PEERS,       // host -> every connected player: the membership snapshot (Phase 4's scaling) -- who is in,
+                     // their slot, name and address -- sent on every change (join, leave, timeout) twice, so each
+                     // machine's peer table is the snapshot and the data path is a mesh: the host is the hub of
+                     // membership (it assigns the slots and sends the snapshots) but players talk to each other
+                     // directly, battles and all
 };
 
 enum eNetReject {
-    REJ_FULL = 1,    // the game already has a player
+    REJ_FULL = 1,    // no slot is free (the game holds NET_PLAYERS_MAX players)
     REJ_VERSION = 2, // a different protocol version
 };
 
@@ -111,6 +124,16 @@ struct NetPktJoin {
                            // 0 = the joiner has none of its own and the host's saved slot is what it plays
 };
 
+// One member of the session in the membership snapshot (Phase 4's scaling): the slot, the name and the address --
+// enough for a machine to form its peer table and reach every other player directly. The address is "ip:port"
+// text (IPv4 -- the socket layer is IPv4-only), the session's own addrText convention.
+struct NetPktPeerInfo {
+    char name[NET_NAME_LEN];
+    unsigned char slot; // 1..3, a joiner (the snapshots never list the host: a guest's host entry is the WELCOME
+                        // itself -- its name above, its address the packet came from)
+    char addr[32];      // "ip:port"
+};
+
 struct NetPktWelcome {
     NetPktHdr h;
     char name[NET_NAME_LEN];
@@ -118,11 +141,25 @@ struct NetPktWelcome {
     unsigned char characterId; // the host's chosen character model (0 = default)
     unsigned char difficulty; // the host's g_difficulty (0..4); the guest applies it after its save load, so the
                               // session runs at the host's difficulty (world + battles)
-    // The identity the host assigned the joiner from its roster -- the saved slot's, or the joiner's own on a
-    // first join. The guest applies these over what it sent in JOIN, so the host's save is the authority.
-    char assignedName[NET_NAME_LEN];
-    unsigned char assignedCharacterId; // the assigned character model
-    unsigned char assignedFlag;        // the assigned nationality, 0..4
+    unsigned char slot; // the slot the host assigned the joiner (1..3), the mesh's identity (Phase 4's scaling).
+                        // The joiner's own identity is what it brought: the save-rooted session's every joiner
+                        // brings their own career save, and the host assigns no character (the roster's join-time
+                        // assignment is scrapped with version 7 -- the assigned* fields went with it)
+    // The membership snapshot the joiner starts with: every other joiner in the session. Embedded so the joiner's
+    // table is complete the moment it is connected, whatever order the UDP takes; the host's PKT_PEERS snapshots
+    // on later changes are the same shape, the host's entry aside.
+    int count; // the entries that follow, at most NET_PLAYERS_MAX - 1
+    NetPktPeerInfo p[NET_PLAYERS_MAX - 1];
+};
+
+// The host's membership snapshot on a change (a join, a leave, a timeout): the same shape the WELCOME embeds,
+// sent to every connected player three times -- the UDP loss insurance the LEAVE had. The receiver's table is the
+// snapshot: the joiners listed in, the joiners not listed free again; its own slot and the host's entry (the
+// WELCOME's) are left alone.
+struct NetPktPeers {
+    NetPktHdr h;
+    int count; // the entries that follow, at most NET_PLAYERS_MAX - 1
+    NetPktPeerInfo p[NET_PLAYERS_MAX - 1];
 };
 
 // One saved character the host offers (the list chunk). The roster is compact, so the entries PKT_ROSTER carries are
@@ -166,6 +203,11 @@ struct NetPktStatus {
     unsigned char inBattle; // 1 while the game is in a ship battle
     unsigned char isHost;
     unsigned char flag; // the sender's nationality, 0..4 (the mod called this field pad)
+    unsigned char slot;       // the sender's slot (0 the host, 1..3 a joiner) -- the mesh's identity (Phase 4's
+                              // scaling); the receiver matches the sender's address against its table's slot
+    unsigned char characterId; // the sender's chosen character model (0 = default): STATUS carries it, so every
+                               // machine knows every peer's model (JOIN carries it too, for the host's first copy)
+    unsigned char duel;       // 1 = the sender can run the sword duel (as JOIN's)
     unsigned int battleMatch; // the match id of the battle in progress, 0 = none
     unsigned int echoMs;      // the sender_ms of the last STATUS from the other side, 0 = none yet
     unsigned int echoHold;    // how long ago that STATUS was received, ms
@@ -305,7 +347,7 @@ struct NetPktDiscover {
 struct NetPktAnnounce {
     NetPktHdr h;
     char name[NET_NAME_LEN];
-    int players; // 1 or 2
+    int players; // 1..NET_PLAYERS_MAX, the session's size (Phase 4's scaling)
     int port;    // the port to join
 };
 

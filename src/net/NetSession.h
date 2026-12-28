@@ -1,16 +1,23 @@
 #ifndef NET_NETSESSION_H
 #define NET_NETSESSION_H
 
-// The PvP session: one game, one peer, on the game thread. Ported from DENYHAX's Pirates! PvP mod
-// (github.com/DENYHAX/sidmeierspirates-pvp, MIT) -- the state machine, the handshake, the ping echo and the LAN
+// The PvP session: one game, up to NET_PLAYERS_MAX players, on the game thread. Ported from DENYHAX's Pirates! PvP
+// mod (github.com/DENYHAX/sidmeierspirates-pvp, MIT) -- the state machine, the handshake, the ping echo and the LAN
 // discovery are its design (src/pvp.c's Session and net_thread). The mod ran all of it on its own thread behind a
 // CRITICAL_SECTION, with the menu's commands queued between the threads; we own the game loop, so there is one
 // thread, no lock, and the Net_Cmd* calls act at once.
 //
+// The mod was 1:1; Phase 4's scaling (2026-12-28, wire version 7) makes the session N-player: the host is slot 0
+// and assigns joiners slots 1..3, the host is the hub of membership (it sends the PKT_PEERS snapshots on every
+// change) but the data path is a mesh -- every machine talks to every other player directly, STATUS and battles
+// included. The host's roster's join-time identity assignment is scrapped with it: every joiner brings their own
+// career save's identity, and the host assigns no character.
+//
 // Not ported: the STUN public-IP probe (LAN-first), pvp.ini persistence, the window-title updates, and the
-// boarding and duel packets' handling -- the wire format for those is in NetProto.h, and the chunks that use them
-// come later. What this does: hosting, joining, the JOIN/WELCOME/REJECT handshake, STATUS with the ping echo,
-// LEAVE, LAN discovery, and the battle chunk's plumbing below -- the armed match and the STATE/FIRE/ABORT packets.
+// boarding packets' handling -- the wire format for those is in NetProto.h, and the chunks that use them come
+// later. What this does: hosting, joining, the JOIN/WELCOME/REJECT handshake, STATUS with the ping echo, the
+// membership snapshots, LEAVE, LAN discovery, and the battle chunk's plumbing below -- the armed match and the
+// STATE/FIRE/ABORT packets.
 
 #include "net/NetProto.h"
 
@@ -41,6 +48,30 @@ struct NetFoundGame {
     int players;
 };
 
+// One other player in the session (Phase 4's scaling): what this side knows of them, from their STATUS (their
+// slot, name, model, nation, duel capability and overworld presence) and the membership snapshot (their address).
+// The view's peers[] carries one of these per connected player besides this side; the flat peer* fields below are
+// the first of them, for the game layer that predates the mesh (two players' worth of behavior -- the overworld's
+// flagship, the attack prompt, the duel -- reads those until the N-player game layer lands).
+struct NetPeerView {
+    int slot; // 0 the host, 1..3 a joiner -- the mesh's identity, and the top bits of the slot's match ids
+    char name[NET_NAME_LEN];
+    unsigned char characterId; // their chosen character model (0 = default)
+    int flag;                  // nationality, the wire's 0..4
+    int duelOn;                // 1 = they can run the sword duel
+    char addr[48];             // ip:port
+    int where;                 // eNetWhere
+    int inBattle;
+    unsigned int battleMatch; // the match they are in, 0 = none
+    // Their overworld presence, valid while where == NET_WHERE_OVERWORLD (sailing) or NET_WHERE_ASHORE (moored
+    // outside the port, at the last fed position) -- the same fields the flat peer* presence carries for one peer.
+    int xPosHi, yPosHi;
+    int shipType;
+    int heading;            // binary angle
+    int pingMs;             // the round trip to them, smoothed; -1 until measured
+    NetMatchInfo armed;     // their armed match (id 0 = none); the defending side's poll acts on a new id
+};
+
 struct NetView {
     int mode; // eNetMode
     int isHost;
@@ -48,14 +79,16 @@ struct NetView {
     char status[200]; // the last notable event, plain ASCII ("You are hosting on UDP port 27960.")
     char myName[NET_NAME_LEN];
     unsigned char myCharacterId; // this player's chosen character model (0 = default)
-    int myCharacterAssigned;     // 1 = the host's roster assigned this player a character (WELCOME carried it);
-                                 // the lobby syncs its copy of the identity from myName/myCharacterId/myFlag
-    int selecting;               // 1 = the host offered its roster (this joiner's token matched no slot and it made
-                                 // no character); the guest is picking one on the pick screen (the list chunk)
-    int chooseSlot;              // the guest's pick: a roster slot (0..), -1 to make a new character, -2 = none yet
-    int rosterCount;             // the offered roster's saved characters ...
-    int rosterFree;              // ... and the free slots left for a new one
-    NetRosterEntry roster[NET_ROSTER_MAX]; // the offered roster, for the guest's pick screen
+    int myCharacterAssigned;     // dead since wire version 7 (the roster's join-time assignment is scrapped: every
+                                 // joiner brings their own career save's identity, and the host assigns no
+                                 // character); always 0 now, kept for the pick screen's compile until Stage 4
+    int selecting;               // dead since version 7, as above: the host once offered its roster here
+    int chooseSlot;              // dead since version 7: the guest's roster pick
+    int rosterCount;             // dead since version 7: the offered roster's saved characters ...
+    int rosterFree;              // dead since version 7: ... and the free slots left for a new one
+    NetRosterEntry roster[NET_ROSTER_MAX]; // dead since version 7: the offered roster, for the pick screen
+    // The flat peer* fields are the first connected peer (the lowest slot besides this side's) -- the two-player
+    // reading of the session, for the game layer that predates the mesh. The N-player reading is peers[] below.
     int peerPresent;
     char peerName[NET_NAME_LEN];
     unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
@@ -71,6 +104,10 @@ struct NetView {
     int peerShipType;           // the peer's flagship ship type
     int peerHeading;            // the peer's flagship heading (binary angle)
     int pingMs;               // the round trip to the peer, smoothed; -1 until measured
+    // The N-player reading (Phase 4's scaling): every connected player besides this side, lowest slot first,
+    // nPeers of them. The overworld's N-flagship draw, the attack targeting and the per-peer hints read these.
+    int nPeers;
+    NetPeerView peers[NET_PLAYERS_MAX - 1];
     int mirror;               // the host's mirror setting, echoed in STATUS
     int hostDifficulty;       // the host's g_difficulty (0..4), from WELCOME; the guest applies it after its save
                               // load so the session runs at the host's difficulty (world + battles). 0 = not yet known
@@ -109,9 +146,8 @@ void Net_CmdSetCharacterId(unsigned char characterId);
 // a created character is what the joiner means to play, so the host's roster takes it; without one the host's saved
 // slot for the joiner's device is what they play.
 void Net_CmdSetHasCharacter(bool created);
-// The guest's roster pick (the list chunk): take over a saved character (slot 0..), or -1 to make a new one from the
-// JOIN's identity the host kept. Only meaningful while the host has offered its roster (the view's selecting); it
-// starts the CHOOSE going out every 500 ms until the host answers with a WELCOME.
+// Dead since wire version 7 (the roster's join-time assignment is scrapped; the session no longer offers a roster
+// or waits for a pick). Kept for the pick screen's compile until Stage 4 removes both.
 void Net_CmdChoose(int slot);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
@@ -130,21 +166,25 @@ void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading);
 // the peer's flagship) -- so the side that arms runs the match at once under the id it gets back, and the peer's loop
 // (the lobby's spin, or the sailing loop's poll) picks the same id up from STATUS and runs it too. ---
 
-// Arms a match (either side, peer connected): the id comes from this side's counter with this side's half of the id
-// space set (the host's ids keep the top bit clear, the guest's set it), so the two sides' ids never collide. A
-// both-attack-at-once pair runs two matches the battle's match-id gate keeps apart -- each side drops the other's
-// packets, so nothing desyncs on mismatched seeds -- and each ends by the players' own hand; the poll then converges
-// the pair onto the peer's armed match. The seed and difficulty go as given (the difficulty on the game's
-// eDifficulty scale, 0..4), and the mirror flag is this side's current setting. STATUS goes out at once, not on the
-// 250 ms tick -- the peer is waiting to start. Returns the armed match's id, or 0 when it could not (no peer): the
-// battle chunk runs the match under the id it gets back.
+// Arms a match (either side, peer connected): the id comes from this side's counter with this side's slot in the
+// top two bits (Phase 4's scaling), so no two machines' ids collide and the id says who armed. A both-attack-at-
+// once pair runs two matches the battle's match-id gate keeps apart -- each side drops the other's packets, so
+// nothing desyncs on mismatched seeds -- and each ends by the players' own hand; the poll then converges the pair
+// onto the peer's armed match. The seed and difficulty go as given (the difficulty on the game's eDifficulty scale,
+// 0..4), and the mirror flag is this side's current setting. STATUS goes out at once, not on the 250 ms tick -- the
+// peer is waiting to start. Returns the armed match's id, or 0 when it could not (no peer): the battle chunk runs
+// the match under the id it gets back.
 unsigned int Net_CmdArmMatch(int seed, int difficulty);
 // Clears this side's armed match (the side that armed; a no-op when it armed nothing). The peer's copy clears itself
 // when the peer goes.
 void Net_CmdDisarmMatch();
 // The peer's armed match's id, 0 for none (also 0 when not connected, or when it is the match this side just fought
-// -- the re-entry guard). The defending side's loop polls this and acts on a new id.
+// -- the re-entry guard). The defending side's loop polls this and acts on a new id. With the mesh (Phase 4's
+// scaling) it is the lowest-slot peer that armed one; Net_GetArmedPeerSlot says which.
 unsigned int Net_GetArmedId();
+// The slot of the peer whose armed match Net_GetArmedId returns, -1 for none (the same re-entry guard). The
+// N-player game layer reads this to know who armed -- and whom a battle's counterpart is.
+int Net_GetArmedPeerSlot();
 // The armed match's fields, as the defending side's battle setup reads them (call after a new Net_GetArmedId).
 void Net_GetArmedMatch(int* seed, int* difficulty, int* mirror);
 // Notes the match this side has fought (the battle chunk calls it on the way in): Net_GetArmedId then filters it out
@@ -156,6 +196,12 @@ void Net_NoteFoughtMatch(unsigned int matchId);
 // battleMatch id), and it gates the STATE/FIRE/ABORT packets both ways: packets for another match are dropped.
 // A non-zero id starts the match from a clean receive side (the last match's state, unread fires and call-off
 // cleared). The battle chunk calls Net_SetWhere(NET_WHERE_BATTLE) alongside, and back to where it was at the end.
+//
+// With the mesh the session also works out whom the battle is against -- the peer the STATE/FIRE/ABORT and the
+// duel packets go to: the peer whose armed or battle match id is this one, else the id's own minter (the top two
+// bits are the minter's slot), else the first peer -- and a peer's STATUS saying it is in this match corrects the
+// answer as it arrives. The N-player attack targeting (which flagship a player picks) passes its peer explicitly
+// when that chunk lands; until then one battle per machine has one obvious counterpart.
 void Net_CmdSetInBattle(unsigned int matchId);
 
 // Sends this ship's state for the peer's puppet, throttled to 20 Hz inside the session (the battle loop may call
