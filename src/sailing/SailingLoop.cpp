@@ -260,9 +260,6 @@ static bool pvp_peer_in_attack_range()
     int rough = GetRoughDistanceFromComponents(dx, dy) * 2 / 1000 / 10 / g_mapViewScale;
     bool ok = v.mode == NET_MODE_CONNECTED && v.peerPresent && v.peerWhere == NET_WHERE_OVERWORLD
               && rough < s_attackPromptRange;
-                       "ship=(%d,%d) peer=(%d,%d) ok=%d\n",
-                       v.mode, v.peerPresent, v.peerWhere, dx, dy, rough, s_attackPromptRange, g_mapViewScale,
-                       g_ships[0].xPosHi, g_ships[0].yPosHi, v.peerXPosHi, v.peerYPosHi,
     return ok;
 }
 #endif
@@ -589,7 +586,6 @@ void PlayCareer(int quickStart)
             int rough = GetRoughDistanceFromComponents(g_ships[0].xPosHi - tv.peerXPosHi,
                                                        g_ships[0].yPosHi - tv.peerYPosHi)
                         * 2 / 1000 / 10 / g_mapViewScale;
-                               g_sailingFrameCount, tv.isHost, tv.mode, tv.peerPresent, tv.peerWhere, rough,
         }
         // The overworld attack (Phase 4's first step): the defending side is pulled into the match the peer armed --
         // no prompt, the peer chose this side's flagship. A new id this side has not fought (Net_GetArmedId filters

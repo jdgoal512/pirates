@@ -10,7 +10,6 @@
 #include "audio/AudioScripts.h"
 #include "audio/GameAudio.h"
 #include "battle/ShipBattleCore.h"
-#include "core/Remarks.h"  // DIAG (local, not for commit)
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "game/GameGlobals.h"
@@ -460,8 +459,6 @@ static void PvpCreateCharacter(const char* currentName)
         s_pvpIdentity.appearance = appearance;
         s_pvpIdentity.flag = flag;
         PvpSyncIdentity();
-        OutputDebugStringF("DIAG: PvpMenu created name=%s character=%d flag=%d\n", name, appearance,
-                           flag);  // DIAG (local, not for commit)
         return;
     }
 }
@@ -473,7 +470,6 @@ int RunPvpMenu()
     // Discovery on: the guest's list fills from the hosts' answers, and a host's own broadcasts do no harm.
     Net_CmdSetDiscovery(true);
     LoadMenuFonts();
-    OutputDebugStringF("DIAG: PvpMenu enter\n");  // DIAG (local, not for commit)
     int state = PVP_STATE_LOBBY;
     int exitCode = PVP_EXIT_MENU;
     // The armed match id the guest has last acted on: the host's STATUS carries its armed match, and the guest's
@@ -494,8 +490,6 @@ int RunPvpMenu()
             s_pvpIdentity.name[NET_NAME_LEN - 1] = '\0';
             s_pvpIdentity.appearance = v.myCharacterId;
             s_pvpIdentity.flag = v.myFlag;
-            OutputDebugStringF("DIAG: PvpMenu identity assigned name=%s char=%d flag=%d\n", v.myName, v.myCharacterId,
-                               v.myFlag);  // DIAG (local, not for commit)
         }
         // The roster pick (the list chunk): while the host has offered its roster and this joiner is still joining,
         // the pick screen takes the lobby's place; once the host answers (WELCOME) or the pick is backed out of, the
@@ -533,8 +527,6 @@ int RunPvpMenu()
         unsigned int timeoutMs = spin ? PVP_SPIN_MS : (unsigned int)g_msInMenu;
         int choice = ShowMessageBox(g_hudWidth / 2 - width / 2, PVP_MENU_Y | 1, "pauseMenuBG.dds", 0, timeoutMs,
                                     NULL, NULL, -1, false, false);
-        OutputDebugStringF("DIAG: PvpMenu pass state=%d mode=%d host=%d ping=%d nFound=%d spin=%d choice=%d\n", state,
-                           v.mode, v.isHost, v.pingMs, v.nFound, spin ? 1 : 0, choice);  // DIAG (local)
         if (choice == MBR_TIMED_OUT && spin) {
             if (v.mode == NET_MODE_CONNECTED && !v.isHost) {
                 unsigned int id = Net_GetArmedId();
@@ -542,10 +534,7 @@ int RunPvpMenu()
                     int seed = 0, difficulty = 0, mirror = 0;
                     Net_GetArmedMatch(&seed, &difficulty, &mirror);
                     lastArmed = id;
-                    OutputDebugStringF("DIAG: PvpMenu guest armed id=%u seed=%d diff=%d\n", id, seed,
-                                       difficulty);  // DIAG (local)
                     int res = DoPvpBattle(id, seed, difficulty);
-                    OutputDebugStringF("DIAG: PvpMenu guest DoPvpBattle id=%u returned %d\n", id, res);  // DIAG (local)
                 }
             }
             continue;
@@ -599,13 +588,10 @@ int RunPvpMenu()
             // value is the difficulty (the overworld attack arms the same way) -- and the battle. The guest picks the
             // match up from its spin; DoPvpBattle disarms on the way out, so the next arm is a new id for both sides.
             int difficulty = g_difficulty;
-            OutputDebugStringF("DIAG: PvpMenu difficulty=%d\n", difficulty);  // DIAG (local, not for commit)
             int seed = (int)GetElapsedTimeMs();
             unsigned int id = Net_CmdArmMatch(seed, difficulty);
-            OutputDebugStringF("DIAG: PvpMenu host armed id=%u seed=%d\n", id, seed);  // DIAG (local)
             if (id != 0) {
                 int res = DoPvpBattle(id, seed, difficulty);
-                OutputDebugStringF("DIAG: PvpMenu host DoPvpBattle id=%u returned %d\n", id, res);  // DIAG (local)
             }
             continue;
         } else if (v.mode == NET_MODE_CONNECTED && choice == (v.isHost ? 2 : 1)) {
@@ -632,7 +618,6 @@ int RunPvpMenu()
     FreeMenuFonts();
     Net_CmdSetDiscovery(false);
     Net_SetWhere(NET_WHERE_MENU);
-    OutputDebugStringF("DIAG: PvpMenu leave\n");  // DIAG (local, not for commit)
     return exitCode;
 }
 
@@ -682,7 +667,7 @@ int RunPvpJoinFlow()
         if (choice == MBR_TIMED_OUT && spin) {
             continue; // no games yet, keep spinning
         }
-        if (choice == -1 || choice == MBR_ESCAPE) {
+        if (choice == -1 || choice == MBR_CANCELLED) {
             // User cancelled or backed out.
             return 0;
         }
