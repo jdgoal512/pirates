@@ -2865,6 +2865,12 @@ int DoShipBattleCore(int forReal)
                 BattleShip& puppet = g_battleShips[BATTLE_SIDE_SLOTS];
                 for (int i = 0; i < nFires; i++) {
                     if ((puppet.flags & BSF_InBattle) && puppet.hullDamage < WRECK_DAMAGE) {
+                        // Size the incoming salvo by the shooter's real loaded count -- the FIRE packet carries it
+                        // (NetFireRx.ship.loaded) -- not the puppet's locally simulated one: this side decides the
+                        // hits, so the salvo resolved here is the one the shooter started. The two machines' reload
+                        // sims drift by about a latency's worth of ramp, so a mid-reload broadside would otherwise
+                        // come out a shot or two off on this screen.
+                        puppet.cannonsLoaded = pvpFires[i].ship.loaded;
                         FireCannon(1, 0, -1, -1);
                     }
                 }
