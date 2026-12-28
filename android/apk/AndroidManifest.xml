@@ -16,6 +16,9 @@
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+    <!-- The PvP net subsystem (src/net): discovery broadcasts, JOIN/WELCOME, battle STATE/FIRE. Without this the
+         app has no network at all and every socket call fails. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
 
     <application
             android:label="Pirates Ultimate"
