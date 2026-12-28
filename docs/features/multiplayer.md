@@ -49,6 +49,10 @@ save-rooted flows never handed the session the loaded character's identity (the 
 dead lobby), fixed `7a693f2e`. Still unconfirmed: an attack in each direction, a simultaneous attack, and
 peer-gone-while-sailing.
 
+**Deployed and field-tested (2026-12-28, wire v7 + the identity fix, both machines):** the name labels read the
+saves' names, and sea battles and duels ran as before on v7. The N-player paths stay unverified past two machines —
+no third machine to join yet (item 6's test half).
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
@@ -330,7 +334,8 @@ sailing on it — but don't control fleets independently.
    - **Flagged, not solved**: guest-against-guest duels stall — the duel is host-authoritative (the guest's DUELIN
      would have no host to land on); their ship combat runs all the same. The duel authority generalises with, or
      after, the N-player game layer.
-   - Test with multiple players — the remaining half of this item
+   - Test with multiple players — the remaining half of this item: two machines verified on v7 (2026-12-28, the
+     names/battles/duels run unchanged); three or more await a third machine
 
 **Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
