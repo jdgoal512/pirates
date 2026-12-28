@@ -164,30 +164,32 @@ static double s_stormDriftCarryY;
 
 #ifdef PIRATES_PVP
 // The peer's name over their flagship -- the great pirates' identifier, applied to a player's ship (Phase 4 task
-// 4's draw half: the name is the career save's character name, riding STATUS into NetView.peerName). Drawn
-// whenever the peer's hull draws -- WorldToScreen culls the off-screen, as the ships' labels do -- in the ships'
-// labels' own style, size and tilt, so a peer's ship reads like a great pirate's. The moored peer in port gets
-// its name too.
+// 4's draw half: the name is the career save's character name, riding STATUS). Drawn whenever the peer's hull
+// draws -- WorldToScreen culls the off-screen, as the ships' labels do -- in the ships' labels' own style, size
+// and tilt, so a peer's ship reads like a great pirate's. The moored peer in port gets its name too. With the
+// mesh (Phase 4's game layer) every named peer in the session draws its label.
 static void DrawPeerNameLabel(int cameraDistance)
 {
     NetView v;
     Net_GetView(&v);
-    if (!v.peerPresent || (v.peerWhere != NET_WHERE_OVERWORLD && v.peerWhere != NET_WHERE_ASHORE)
-        || v.peerName[0] == 0) {
-        return;
-    }
-    int screenX;
-    int screenY;
-    if (!WorldToScreen(v.peerXPosHi / HI_PER_MED, v.peerYPosHi / HI_PER_MED, 30, &screenX, &screenY)) {
-        return; // off-screen, as the hull is
-    }
     int labelCloseView = g_gameFlags & GF_CloseView;
     g_hudTextSize = 50;
     g_hudTextSize = (labelCloseView ? 600 : 1200) * g_hudTextSize * g_mapViewScale / (cameraDistance + 500);
     int tilt = ANGLE_DEGREES(labelCloseView ? -90 : -70);
-    DrawWorldText(v.peerName, s_textColour, v.peerXPosHi / HI_PER_MED,
-                  v.peerYPosHi / HI_PER_MED - (g_worldTextHeading != 0 ? 0 : 500), 625, 0, tilt,
-                  g_worldTextHeading, 500, s_worldTextAlign, NULL);
+    for (int pi = 0; pi < v.nPeers; pi++) {
+        const NetPeerView* p = &v.peers[pi];
+        if ((p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE) || p->name[0] == 0) {
+            continue;
+        }
+        int screenX;
+        int screenY;
+        if (!WorldToScreen(p->xPosHi / HI_PER_MED, p->yPosHi / HI_PER_MED, 30, &screenX, &screenY)) {
+            continue; // off-screen, as the hull is
+        }
+        DrawWorldText(p->name, s_textColour, p->xPosHi / HI_PER_MED,
+                      p->yPosHi / HI_PER_MED - (g_worldTextHeading != 0 ? 0 : 500), 625, 0, tilt,
+                      g_worldTextHeading, 500, s_worldTextAlign, NULL);
+    }
 }
 #endif
 

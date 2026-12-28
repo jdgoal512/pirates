@@ -592,9 +592,10 @@ int RunPvpMenu()
             // The host's start: the armed match at this side's world difficulty -- no per-battle question; the world
             // value is the difficulty (the overworld attack arms the same way) -- and the battle. The guest picks the
             // match up from its spin; DoPvpBattle disarms on the way out, so the next arm is a new id for both sides.
+            // No target slot: the lobby's battle is against the one peer, which the counterpart derivation finds.
             int difficulty = g_difficulty;
             int seed = (int)GetElapsedTimeMs();
-            unsigned int id = Net_CmdArmMatch(seed, difficulty);
+            unsigned int id = Net_CmdArmMatch(seed, difficulty, -1);
             if (id != 0) {
                 int res = DoPvpBattle(id, seed, difficulty);
             }

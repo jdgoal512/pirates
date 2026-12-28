@@ -50,9 +50,10 @@ struct NetFoundGame {
 
 // One other player in the session (Phase 4's scaling): what this side knows of them, from their STATUS (their
 // slot, name, model, nation, duel capability and overworld presence) and the membership snapshot (their address).
-// The view's peers[] carries one of these per connected player besides this side; the flat peer* fields below are
-// the first of them, for the game layer that predates the mesh (two players' worth of behavior -- the overworld's
-// flagship, the attack prompt, the duel -- reads those until the N-player game layer lands).
+// The view's peers[] carries one of these per connected player besides this side, and the N-player game layer reads
+// it: the overworld's flagship draw and name labels, the attack prompt and the battle's identity read peers[] (and
+// the battle's counterpart slot). The flat peer* fields below are the first of them -- the two-player reading the
+// lobby keeps.
 struct NetPeerView {
     int slot; // 0 the host, 1..3 a joiner -- the mesh's identity, and the top bits of the slot's match ids
     char name[NET_NAME_LEN];
@@ -75,6 +76,8 @@ struct NetPeerView {
 struct NetView {
     int mode; // eNetMode
     int isHost;
+    int mySlot; // this side's slot (0 the host's, 1..3 a joiner's, from the WELCOME) -- the battle's placement and
+                // the mesh's identity read it (Phase 4's game layer)
     int port;
     char status[200]; // the last notable event, plain ASCII ("You are hosting on UDP port 27960.")
     char myName[NET_NAME_LEN];
@@ -88,7 +91,8 @@ struct NetView {
     int rosterFree;              // dead since version 7: ... and the free slots left for a new one
     NetRosterEntry roster[NET_ROSTER_MAX]; // dead since version 7: the offered roster, for the pick screen
     // The flat peer* fields are the first connected peer (the lowest slot besides this side's) -- the two-player
-    // reading of the session, for the game layer that predates the mesh. The N-player reading is peers[] below.
+    // reading of the session, which the lobby keeps. The N-player reading (the overworld, the attack prompt and the
+    // battle) is peers[] below.
     int peerPresent;
     char peerName[NET_NAME_LEN];
     unsigned char peerCharacterId; // the peer's chosen character model (0 = default)
@@ -171,10 +175,13 @@ void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading);
 // once pair runs two matches the battle's match-id gate keeps apart -- each side drops the other's packets, so
 // nothing desyncs on mismatched seeds -- and each ends by the players' own hand; the poll then converges the pair
 // onto the peer's armed match. The seed and difficulty go as given (the difficulty on the game's eDifficulty scale,
-// 0..4), and the mirror flag is this side's current setting. STATUS goes out at once, not on the 250 ms tick -- the
-// peer is waiting to start. Returns the armed match's id, or 0 when it could not (no peer): the battle chunk runs
-// the match under the id it gets back.
-unsigned int Net_CmdArmMatch(int seed, int difficulty);
+// 0..4), and the mirror flag is this side's current setting. targetSlot is the peer this side picked to fight (the
+// overworld attack's chosen flagship; -1 for none, the lobby's case) -- it stays local, never on the wire: the
+// session records it, and Net_CmdSetInBattle runs the battle's packets to it when this side armed the match (the
+// target's own STATUS corrects the answer as it arrives, as it does for every derived counterpart). STATUS goes out
+// at once, not on the 250 ms tick -- the peer is waiting to start. Returns the armed match's id, or 0 when it could
+// not (no peer): the battle chunk runs the match under the id it gets back.
+unsigned int Net_CmdArmMatch(int seed, int difficulty, int targetSlot);
 // Clears this side's armed match (the side that armed; a no-op when it armed nothing). The peer's copy clears itself
 // when the peer goes.
 void Net_CmdDisarmMatch();
@@ -198,11 +205,15 @@ void Net_NoteFoughtMatch(unsigned int matchId);
 // cleared). The battle chunk calls Net_SetWhere(NET_WHERE_BATTLE) alongside, and back to where it was at the end.
 //
 // With the mesh the session also works out whom the battle is against -- the peer the STATE/FIRE/ABORT and the
-// duel packets go to: the peer whose armed or battle match id is this one, else the id's own minter (the top two
-// bits are the minter's slot), else the first peer -- and a peer's STATUS saying it is in this match corrects the
-// answer as it arrives. The N-player attack targeting (which flagship a player picks) passes its peer explicitly
-// when that chunk lands; until then one battle per machine has one obvious counterpart.
+// duel packets go to: the peer whose armed or battle match id is this one, else the armer's recorded target (the
+// overworld attack's picked flagship, when this side armed the match), else the id's own minter (the top two bits
+// are the minter's slot), else the first peer -- and a peer's STATUS saying it is in this match corrects the answer
+// as it arrives. Net_GetBattlePeerSlot reads the result: the battle's identity (the enemy's nation and name) and
+// its gone-away check ask whom this battle is against.
 void Net_CmdSetInBattle(unsigned int matchId);
+// The slot the current battle's packets go to (the counterpart), -1 for none -- what Net_CmdSetInBattle worked out.
+// The battle reads it to find the counterpart in the view's peers[] (its nation, its name, its presence).
+int Net_GetBattlePeerSlot();
 
 // Sends this ship's state for the peer's puppet, throttled to 20 Hz inside the session (the battle loop may call
 // it every frame). Connected and in a battle only; the wind goes with it -- the two battles' wind random walks

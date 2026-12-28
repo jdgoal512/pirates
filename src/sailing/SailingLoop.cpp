@@ -227,8 +227,10 @@ static const int s_attackPromptRange = 150;
 static const int s_attackPromptSpread = 1000000;
 static const int s_attackPromptMaxShips = 32;
 #ifdef PIRATES_PVP
-// The peer's flagship as an attack candidate (the overworld attack): it is not a Ship -- it rides in STATUS -- so it
-// joins the "which ship shall we attack" list under this sentinel index, which the choice handler recognises.
+// A peer's flagship as an attack candidate (the overworld attack): it is not a Ship -- it rides in STATUS -- so it
+// joins the "which ship shall we attack" list under a sentinel index, which the choice handler recognises. With the
+// mesh (Phase 4's scaling) every in-range peer gets its own sentinel, the peer's slot riding in it: the sentinel is
+// s_pvpPeerCandidate - the slot (-2 - slot, slots 0..3), so no Ship index (0..) collides with one.
 static const int s_pvpPeerCandidate = -2;
 #endif
 static const int s_changeFlagshipPromptFrames = 4;
@@ -248,20 +250,28 @@ static const int s_hudClickAttack = 1;
 static const int s_hudClickFlagship = 4;
 
 #ifdef PIRATES_PVP
-// The peer's flagship is an attack candidate (the overworld attack): present, in the overworld, and within the
-// attack prompt's range -- the same rough-distance units as g_nearestShipDistance. It is not a Ship -- it rides in
-// STATUS -- so the check stands apart from the nearest-ship search. Declared in SailingLoop.h: the attack key's
-// blink (sailing/OverworldHud.cpp) shares it, so the key lights exactly when pressing it would find the peer.
+// A peer's flagship is an attack candidate (the overworld attack): connected, in the overworld, and within the
+// attack prompt's range -- the same rough-distance units as g_nearestShipDistance. A peer is not a Ship -- it rides
+// in STATUS -- so the check stands apart from the nearest-ship search. With the mesh (Phase 4's scaling) it is any
+// peer in peers[]: the blink (sailing/OverworldHud.cpp) shares the check, so the key lights exactly when pressing
+// it would find a peer, and the prompt lists every peer in range.
 bool pvp_peer_in_attack_range()
 {
     NetView v;
     Net_GetView(&v);
-    int dx = g_ships[0].xPosHi - v.peerXPosHi;
-    int dy = g_ships[0].yPosHi - v.peerYPosHi;
-    int rough = GetRoughDistanceFromComponents(dx, dy) * 2 / 1000 / 10 / g_mapViewScale;
-    bool ok = v.mode == NET_MODE_CONNECTED && v.peerPresent && v.peerWhere == NET_WHERE_OVERWORLD
-              && rough < s_attackPromptRange;
-    return ok;
+    if (v.mode != NET_MODE_CONNECTED)
+        return false;
+    for (int i = 0; i < v.nPeers; i++) {
+        const NetPeerView* p = &v.peers[i];
+        if (p->where != NET_WHERE_OVERWORLD)
+            continue;
+        int dx = g_ships[0].xPosHi - p->xPosHi;
+        int dy = g_ships[0].yPosHi - p->yPosHi;
+        int rough = GetRoughDistanceFromComponents(dx, dy) * 2 / 1000 / 10 / g_mapViewScale;
+        if (rough < s_attackPromptRange)
+            return true;
+    }
+    return false;
 }
 #endif
 
@@ -997,11 +1007,6 @@ void PlayCareer(int quickStart)
 #ifdef PIRATES_PVP
                 NetView peerView;
                 Net_GetView(&peerView);
-                bool peerCandidate = peerView.mode == NET_MODE_CONNECTED && peerView.peerPresent
-                                     && peerView.peerWhere == NET_WHERE_OVERWORLD
-                                     && GetRoughDistanceFromComponents(g_ships[0].xPosHi - peerView.peerXPosHi,
-                                                                       g_ships[0].yPosHi - peerView.peerYPosHi)
-                                            * 2 / 1000 / 10 / g_mapViewScale < s_attackPromptRange;
 #endif
                 if (shipPrompt) {
                     int nearest = GetRoughDistanceFromComponents(g_ships[0].xPosHi - g_ships[g_nearestShip].xPosHi,
@@ -1023,9 +1028,18 @@ void PlayCareer(int quickStart)
                     }
                 }
 #ifdef PIRATES_PVP
-                // The peer's flagship joins the list (the sentinel stands in for it; it is not a Ship).
-                if (peerCandidate && count < s_attackPromptMaxShips) {
-                    candidates[count++] = s_pvpPeerCandidate;
+                // Each peer's flagship joins the list (the mesh's N-player reading: every peer in the overworld and
+                // in range gets its own sentinel, the peer's slot riding in it; it is not a Ship). The per-peer gate
+                // is the check pvp_peer_in_attack_range runs -- the one the blink shares.
+                for (int pi = 0; pi < peerView.nPeers && count < s_attackPromptMaxShips; pi++) {
+                    const NetPeerView* p = &peerView.peers[pi];
+                    if (p->where != NET_WHERE_OVERWORLD)
+                        continue;
+                    int rough = GetRoughDistanceFromComponents(g_ships[0].xPosHi - p->xPosHi,
+                                                               g_ships[0].yPosHi - p->yPosHi)
+                                * 2 / 1000 / 10 / g_mapViewScale;
+                    if (rough < s_attackPromptRange)
+                        candidates[count++] = s_pvpPeerCandidate - p->slot;
                 }
 #endif
                 if (count >= 1) {
@@ -1044,15 +1058,26 @@ void PlayCareer(int quickStart)
                     for (int j = 0; j < count; j++) {
                         int i = candidates[j];
 #ifdef PIRATES_PVP
-                        if (i == s_pvpPeerCandidate) {
-                            // The peer's flagship: not a Ship, so no GetShipName -- its name rides STATUS. It takes
-                            // the same global the AI path fills (so the platform-conditional va_arg ABI of @SHIPNAME
-                            // stays identical), gender 0 and plural 0 as the DC precedent sets, and marks itself.
-                            g_sTmpShipName.text = peerView.peerName;
+                        if (i <= s_pvpPeerCandidate) {
+                            // A peer's flagship: not a Ship, so no GetShipName -- its name, nation and ship type ride
+                            // STATUS (the sentinel's slot says which peer). It takes the same global the AI path
+                            // fills (so the platform-conditional va_arg ABI of @SHIPNAME stays identical), gender 0
+                            // and plural 0 as the DC precedent sets, and marks itself.
+                            int slot = s_pvpPeerCandidate - i;
+                            const NetPeerView* p = NULL;
+                            for (int pi = 0; pi < peerView.nPeers; pi++) {
+                                if (peerView.peers[pi].slot == slot) {
+                                    p = &peerView.peers[pi];
+                                    break;
+                                }
+                            }
+                            if (p == NULL)
+                                continue; // the peer went between the list and the draw
+                            g_sTmpShipName.text = p->name;
                             g_sTmpShipName.gender = 0;
                             g_sTmpShipName.plural = 0;
                             g_textFormatter.AppendText(" @NATIONALITY @SHIPTYPE '@SHIPNAME' (peer)\n",
-                                                 (int)peerView.peerFlag, (int)peerView.peerShipType, g_sTmpShipName);
+                                                 (int)p->flag, (int)p->shipType, g_sTmpShipName);
                             continue;
                         }
 #endif
@@ -1081,15 +1106,18 @@ void PlayCareer(int quickStart)
                     if (choice != -1) {
                         if (choice < count) {
 #ifdef PIRATES_PVP
-                            if (candidates[choice] == s_pvpPeerCandidate) {
-                                // The overworld attack: arm a match with the peer -- the seed off the clock and this
-                                // side's difficulty (the world's; no per-attack prompt) -- then run the match under
-                                // the id it gets back, as the lobby's Start Battle does. The peer's loop (its sailing
-                                // poll, or its lobby spin) picks the same id up from STATUS and runs it too;
-                                // DoPvpBattle notes the match and disarms on the way out. A 0 id (the peer went
-                                // between the prompt and the pick) fights nothing.
+                            if (candidates[choice] <= s_pvpPeerCandidate) {
+                                // The overworld attack: arm a match with the picked peer -- the seed off the clock
+                                // and this side's difficulty (the world's; no per-attack prompt) -- then run the
+                                // match under the id it gets back, as the lobby's Start Battle does. The peer's slot
+                                // rides the arm (the session runs the battle's packets to it; the peer's own STATUS
+                                // corrects the counterpart as it arrives). The peer's loop (its sailing poll) picks
+                                // the same id up from STATUS and runs it too; DoPvpBattle notes the match and
+                                // disarms on the way out. A 0 id (the peer went between the prompt and the pick)
+                                // fights nothing.
+                                int slot = s_pvpPeerCandidate - candidates[choice];
                                 int seed = (int)GetElapsedTimeMs();
-                                unsigned int matchId = Net_CmdArmMatch(seed, g_difficulty);
+                                unsigned int matchId = Net_CmdArmMatch(seed, g_difficulty, slot);
                                 if (matchId != 0) {
                                     DoPvpBattle(matchId, seed, g_difficulty);
                                     if (g_lastSailingEventFrame < g_sailingFrameCount) {

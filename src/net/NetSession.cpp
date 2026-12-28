@@ -163,6 +163,12 @@ struct NetSessionState {
     unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
     int myFlag;
     NetMatchInfo armed; // this side's armed match (the side that armed runs it at once); id 0 = none
+    // The peer slot the armer picked to fight (the overworld attack's chosen flagship), -1 for none. Local only --
+    // it never rides the wire (the target's STATUS says it is in the match, which corrects the counterpart like any
+    // other); Net_CmdArmMatch validates and records it, Net_CmdSetInBattle runs the battle's packets to it when the
+    // match is this side's own. It sits outside NetMatchInfo (a wire struct), so the memsets that clear armed carry
+    // it along by hand at each site.
+    int armedTargetSlot;
     unsigned int lastFoughtMatch; // the match this side fought: Net_GetArmedId filters it out of the peers' armed
                                   // ids, so a poll after the battle does not re-enter the spent match while the
                                   // peer's disarm is still in flight.
@@ -198,6 +204,7 @@ static void net_ensure_init()
     s_net.isHost = 0;
     s_net.mySlot = 0;
     s_net.battlePeerSlot = -1;
+    s_net.armedTargetSlot = -1;
     s_net.myCharacterId = 0; // default character until the player chooses
     s_net.myHasCharacter = 0;
     s_net.chooseSlot = -2;
@@ -450,6 +457,7 @@ static void net_session_reset()
     s_net.mySlot = 0;
     s_net.battlePeerSlot = -1;
     memset(&s_net.armed, 0, sizeof s_net.armed);
+    s_net.armedTargetSlot = -1;
     s_net.lastFoughtMatch = 0;
     net_free_battle_receive();
 }
@@ -628,6 +636,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                 if (s_net.nPeers == 0) {
                     s_net.mode = NET_MODE_HOSTING;
                     memset(&s_net.armed, 0, sizeof s_net.armed);
+                    s_net.armedTargetSlot = -1;
                     s_net.lastFoughtMatch = 0;
                 }
             }
@@ -1033,6 +1042,7 @@ void Net_SessionTick()
                 if (s_net.nPeers == 0) {
                     s_net.mode = NET_MODE_HOSTING;
                     memset(&s_net.armed, 0, sizeof s_net.armed);
+                    s_net.armedTargetSlot = -1;
                     s_net.lastFoughtMatch = 0;
                 }
             }
@@ -1138,13 +1148,21 @@ enum {
     NET_STATE_INTERVAL_MS = 50,
 };
 
-unsigned int Net_CmdArmMatch(int seed, int difficulty)
+unsigned int Net_CmdArmMatch(int seed, int difficulty, int targetSlot)
 {
     net_ensure_init();
     // Either side, with a peer (the mode reads CONNECTED once the guest has joined). The overworld attack is
     // whichever player picks a peer's flagship.
     if (s_net.mode != NET_MODE_CONNECTED || net_count_peers() == 0) {
         return 0;
+    }
+    // The picked flagship (Phase 4's attack targeting): a present peer's slot other than this side's, else none.
+    // It stays local -- the wire's STATUS carries no target -- and Net_CmdSetInBattle runs the battle's packets to
+    // it when the match is this side's own; the target's own STATUS corrects the counterpart as it arrives.
+    int target = -1;
+    if (targetSlot >= 0 && targetSlot < NET_PLAYERS_MAX && targetSlot != s_net.mySlot
+        && s_net.peers[targetSlot].present) {
+        target = targetSlot;
     }
     do {
         s_net.matchCounter++;
@@ -1157,6 +1175,7 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty)
     s_net.armed.seed = (unsigned int)seed;
     s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     s_net.armed.mirror = s_net.mirror;
+    s_net.armedTargetSlot = target;
     // Out now, not on the 250 ms tick: the peer is waiting to start its side of the match.
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
@@ -1175,6 +1194,7 @@ void Net_CmdDisarmMatch()
         return; // nothing armed: no change, so no STATUS needed
     }
     s_net.armed.id = 0;
+    s_net.armedTargetSlot = -1;
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
 }
@@ -1253,6 +1273,11 @@ void Net_CmdSetInBattle(unsigned int matchId)
             break;
         }
     }
+    // The armer's own match: the peer it picked at the attack prompt (Net_CmdArmMatch's target, validated there --
+    // re-checked here in case the peer went between the arm and the battle).
+    if (slot < 0 && matchId == s_net.armed.id && s_net.armedTargetSlot >= 0
+        && s_net.armedTargetSlot != s_net.mySlot && s_net.peers[s_net.armedTargetSlot].present)
+        slot = s_net.armedTargetSlot;
     if (slot < 0 && (matchId >> 30) != (unsigned int)s_net.mySlot && (matchId >> 30) < (unsigned int)NET_PLAYERS_MAX)
         slot = (int)(matchId >> 30);
     if (slot < 0)
@@ -1275,6 +1300,12 @@ void Net_CmdSetInBattle(unsigned int matchId)
     s_net.duelStateValid = 0;
     s_net.duelEndValid = 0;
     s_net.peerDuelWeapon = -1;
+}
+
+int Net_GetBattlePeerSlot()
+{
+    net_ensure_init();
+    return s_net.battlePeerSlot;
 }
 
 void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB)
@@ -1541,6 +1572,7 @@ void Net_GetView(NetView* v)
     memset(v, 0, sizeof *v);
     v->mode = s_net.mode;
     v->isHost = s_net.isHost;
+    v->mySlot = s_net.mySlot;
     v->port = s_net.port;
     snprintf(v->status, sizeof v->status, "%s", s_net.status);
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);

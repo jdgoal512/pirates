@@ -144,6 +144,11 @@ int g_pvpMatchSeed = 0;
 // This side's net battle is the host's (DoPvpBattle sets it). The boarding keys off it: the host's boarding counter
 // runs and forces the duel, the guest's does not -- its side breaks out on the DUELSTART instead.
 static int s_bPvpBattleHost = 0;
+// The match this side's net battle runs (DoPvpBattle sets it, clears on the way out): the gone-away check compares
+// the counterpart's battle match against it -- a counterpart the STATUS says is in a different battle has left this
+// one (a contested defender picked another attacker's match, or a both-attack pair split), and the battle calls
+// itself off rather than hang over a puppet that will never move.
+static unsigned int s_pvpBattleMatch = 0;
 
 #ifdef PIRATES_PVP
 // The duel start the guest has acted on (its battle loop's poll): a new match id forces the duel, as a new armed id
@@ -648,17 +653,32 @@ int DoShipBattleCore(int forReal)
                 NetView v;
                 Net_GetView(&v);
                 if (v.mode == NET_MODE_CONNECTED) {
-                    enemy.nation = (eNation)(v.peerFlag < 0 ? 0 : (v.peerFlag > 4 ? 4 : v.peerFlag));
-                    // The placement is role-based, not machine-based: the host's ship always takes the drawn player
-                    // spot ((0,0), startHeading) and the guest's ship the drawn enemy spot (the 6000 offset, the
-                    // opposite heading), on both machines -- the seed makes both draw the same spots. The peer's
-                    // STATE carries its ship's position in its own frame, where its ship starts at (0,0), and the
-                    // puppet is pulled to that position absolutely (the shared frame both sides' cannon sims
-                    // resolve in, which is what makes the shooter's aim and the victim's FireCannon agree). Drawn
-                    // machine-symmetrically, the guest's puppet would start at the 6000 offset and be pulled to
-                    // (0,0) -- straight on top of the local player, the battle-start overlap. With the guest's two
-                    // ships' spots swapped, each side's puppet starts where its state says the peer's ship is.
-                    if (!v.isHost) {
+                    // The battle's counterpart (Net_CmdSetInBattle worked it out before the setup runs): with the
+                    // mesh (Phase 4's game layer) the enemy's identity is the counterpart peer's, not the first
+                    // peer's.
+                    int peerSlot = Net_GetBattlePeerSlot();
+                    const NetPeerView* cp = NULL;
+                    for (int i = 0; i < v.nPeers; i++) {
+                        if (v.peers[i].slot == peerSlot) {
+                            cp = &v.peers[i];
+                            break;
+                        }
+                    }
+                    int flag = cp != NULL ? cp->flag : v.peerFlag;
+                    enemy.nation = (eNation)(flag < 0 ? 0 : (flag > 4 ? 4 : flag));
+                    // The placement is role-based, not machine-based: the lower slot's ship always takes the drawn
+                    // player spot ((0,0), startHeading) and the higher slot's the drawn enemy spot (the 6000
+                    // offset, the opposite heading), on both machines -- the seed makes both draw the same spots.
+                    // The peer's STATE carries its ship's position in its own frame, where its ship starts at
+                    // (0,0), and the puppet is pulled to that position absolutely (the shared frame both sides'
+                    // cannon sims resolve in, which is what makes the shooter's aim and the victim's FireCannon
+                    // agree). Drawn machine-symmetrically, the higher slot's puppet would start at the 6000 offset
+                    // and be pulled to (0,0) -- straight on top of the local player, the battle-start overlap.
+                    // With the two ships' spots swapped on the higher slot's machine, each side's puppet starts
+                    // where its state says the peer's ship is. (Host-against-guest -- the session's first shape --
+                    // is slot 0 against slot 1: the guest swaps, as it always did.)
+                    bool swap = peerSlot >= 0 ? v.mySlot > peerSlot : !v.isHost;
+                    if (swap) {
                         int px = player.xPos;
                         int py = player.yPos;
                         player.xPos = enemy.xPos;
@@ -2815,10 +2835,20 @@ int DoShipBattleCore(int forReal)
                     }
                 }
                 // The peer is gone: left, crashed or was killed. The session drops a quiet peer at 6 s and clears it
-                // (net_reset_peer), so peerPresent falls to 0 -- that also catches a peer that left before any STATE
-                // arrived, which would otherwise hold pvpPeerAge at -1 (the staleness check below excludes it).
+                // (net_reset_peer), so the counterpart leaves the view's peers[] -- that also catches a peer that
+                // left before any STATE arrived, which would otherwise hold pvpPeerAge at -1 (the staleness check
+                // below excludes it). With the mesh (Phase 4's game layer) the check is the battle's counterpart
+                // (Net_GetBattlePeerSlot), not the first peer.
                 NetView pvpPresence;
                 Net_GetView(&pvpPresence);
+                int pvpSlot = Net_GetBattlePeerSlot();
+                const NetPeerView* pvpCp = NULL;
+                for (int i = 0; i < pvpPresence.nPeers; i++) {
+                    if (pvpPresence.peers[i].slot == pvpSlot) {
+                        pvpCp = &pvpPresence.peers[i];
+                        break;
+                    }
+                }
                 if (Net_GetPeerAbort() != 0) {
                     // The peer's call-off is a flee (Escape is the only way out of a net battle), so the box is the
                     // pursuer's head start: held for a minimum s_pvpFleeHeadStartMs -- re-shown if answered before
@@ -2833,11 +2863,16 @@ int DoShipBattleCore(int forReal)
                     } while (GetElapsedTimeMs() - fledAt < s_pvpFleeHeadStartMs);
                     g_battleEndCode = BEC_Quit;
                 }
-                // The peer's state has gone stale -- they froze, crashed or went away without leaving (the session
-                // would drop the quiet peer at 6 s, but that leaves this battle hanging over a puppet stuck where it
-                // was). Call it off, as the ABORT does. -1 (no state yet) does not count: the battle has only just
-                // started and the first STATE is on its way.
-                else if (!pvpPresence.peerPresent || pvpPeerAge > 4000) {
+                // The counterpart has left this battle: gone (above), or the STATUS says it is in a different one --
+                // a contested defender picked another attacker's match, or a both-attack pair split -- so this
+                // battle calls itself off rather than hang over a puppet that will never move. And the peer's state
+                // has gone stale -- they froze, crashed or went away without leaving (the session would drop the
+                // quiet peer at 6 s, but that leaves this battle hanging over a puppet stuck where it was). Call it
+                // off, as the ABORT does. -1 (no state yet) does not count: the battle has only just started and the
+                // first STATE is on its way.
+                else if (pvpCp == NULL
+                         || (pvpCp->inBattle && pvpCp->battleMatch != 0 && pvpCp->battleMatch != s_pvpBattleMatch)
+                         || pvpPeerAge > 4000) {
                     g_textFormatter.SetText("Your opponent has gone away.\n");
                     WordWrap(32, 0);
                     ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0,
@@ -3014,14 +3049,24 @@ int DoShipBattleCore(int forReal)
             // renders the host's and sends its own input. The flags tell Duel() which side of that it is.
             NetView pvpView;
             Net_GetView(&pvpView);
+            // The duel's opponent is the battle's counterpart (Net_GetBattlePeerSlot): with the mesh (Phase 4's
+            // game layer) its identity -- the model and the label -- is the counterpart's, not the first peer's.
+            int duelSlot = Net_GetBattlePeerSlot();
+            const NetPeerView* duelCp = NULL;
+            for (int i = 0; i < pvpView.nPeers; i++) {
+                if (pvpView.peers[i].slot == duelSlot) {
+                    duelCp = &pvpView.peers[i];
+                    break;
+                }
+            }
             g_player.appearance = (char)pvpView.myCharacterId;
-            g_duelOpponentAppearance = pvpView.peerCharacterId;
+            g_duelOpponentAppearance = duelCp != NULL ? duelCp->characterId : pvpView.peerCharacterId;
             g_duelNetHost = s_bPvpBattleHost != 0;
             g_duelNetGuest = s_bPvpBattleHost == 0;
             // The label over the opposing duelist: the duel's HUD names fighter 1 from g_strBuffer as it stands when
             // Duel() opens (savedText). The career melee leaves "<villain>'s crew" or a nation's name there before
             // calling in; PVP would leave the battle's last message, so set the peer's name here as the career does.
-            strcpy(g_strBuffer, pvpView.peerName);
+            strcpy(g_strBuffer, duelCp != NULL ? duelCp->name : pvpView.peerName);
             strcat(g_strBuffer, "'s crew");
             DuelOutcome outcome;
             const DuelOutcome* fought =
@@ -3164,6 +3209,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     g_pvpMatchSeed = seed;
     g_bPvpBattle = 1;
     s_bPvpBattleHost = v.isHost;
+    s_pvpBattleMatch = matchId; // the gone-away check compares the counterpart's battle match against it
     Net_CmdSetInBattle(matchId);
     // This side has fought this match: the poll (this side's overworld poll, or the guest's lobby spin) filters it
     // out of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's
@@ -3190,6 +3236,7 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     Net_SetWhere(NET_WHERE_PVP_MENU);
     g_bPvpBattle = 0;
     s_bPvpBattleHost = 0;
+    s_pvpBattleMatch = 0;
     g_pvpMatchSeed = 0;
     g_difficulty = savedDifficulty;  // the world returns to its own difficulty (a battle never changes it)
     return result;
