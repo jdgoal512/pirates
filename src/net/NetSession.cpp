@@ -474,6 +474,41 @@ static void net_collect_lan_ips()
     s_net.nLan = Net_CollectLanIps(s_net.lanIps, (int)sizeof s_net.lanIps, s_net.lanAddrs, 8);
 }
 
+// A loopback address (127.x; s_addr is in network order, so the first octet is the first byte in memory). A join
+// from one is a join from this machine.
+static bool net_is_loopback(unsigned int ipNetworkOrder)
+{
+    return ((const unsigned char*)&ipNetworkOrder)[0] == 127;
+}
+
+// The snapshot address of a joiner whose table address is loopback: loopback is loopback to every other player,
+// so the snapshots they apply must carry an address they can reach -- this machine's LAN addresses (net_host
+// collected them), one on the same /24 as a connected peer if there is one (the peers the joiner must reach
+// directly), else the machine's first; the port is the joiner's session socket's, the one its packets come from.
+static NetAddr net_snapshot_addr(const NetAddr& from)
+{
+    int pick = -1;
+    for (int s = 1; s < NET_PLAYERS_MAX && pick < 0; s++) {
+        NetPeerEntry* o = &s_net.peers[s];
+        if (!o->present)
+            continue;
+        const unsigned char* p = (const unsigned char*)&o->addr.ip;
+        for (int i = 0; i < s_net.nLan; i++) {
+            const unsigned char* l = (const unsigned char*)&s_net.lanAddrs[i];
+            if (l[0] == p[0] && l[1] == p[1] && l[2] == p[2]) {
+                pick = i;
+                break;
+            }
+        }
+    }
+    if (pick < 0 && s_net.nLan > 0)
+        pick = 0;
+    NetAddr out = from;
+    if (pick >= 0)
+        out.ip = s_net.lanAddrs[pick];
+    return out;
+}
+
 // Finishes a join: the slot is the joiner's (assigned here, the lowest free one -- the caller's), its identity is
 // what its JOIN brought (the host assigns no character: the save-rooted session's every joiner brings their own
 // career save), and the WELCOME carries the slot, this side's identity, the duel capability, the difficulty and
@@ -491,6 +526,20 @@ static void net_accept_join(int slot, const NetPktJoin* j, const NetAddr& from)
     e->duelOn = j->duel;
     e->lastRecv = Net_NowMs();
     e->pingMs = -1;
+    // A join from loopback is a join from this machine: the table keeps the loopback endpoint (the host talks to
+    // such a joiner on loopback, and so does it talk back -- strict matches both ways), while the snapshot text
+    // gets an address the other players can reach (net_snapshot_addr). A join also changes who is in, so every
+    // loopback joiner's snapshot address is recomputed with the new player in view -- a joiner that arrived
+    // before a peer on its subnet may now have a better match.
+    if (net_is_loopback(from.ip)) {
+        NetAddr pub = net_snapshot_addr(from);
+        Net_AddrText(pub, e->addrText, (int)sizeof e->addrText);
+    }
+    for (int s = 1; s < NET_PLAYERS_MAX; s++)
+        if (s_net.peers[s].present && s != slot && net_is_loopback(s_net.peers[s].addr.ip)) {
+            NetAddr pub = net_snapshot_addr(s_net.peers[s].addr);
+            Net_AddrText(pub, s_net.peers[s].addrText, (int)sizeof s_net.peers[s].addrText);
+        }
     s_net.nPeers = net_count_peers();
     NetPktWelcome w;
     memset(&w, 0, sizeof w);
