@@ -642,9 +642,13 @@ int DoShipBattleCore(int forReal)
             enemy.yPos *= 100;
             enemy.cannons += g_difficulty * 2;
 #ifdef PIRATES_PVP
-            // The PvP battle: the enemy is the peer's ship. Phase 1 mirrors it -- the same sloop as the player's,
-            // under the peer's flag. The seeded numbers above still drew (both sides' setups stay in step); the
-            // peer's STATE carries its ship's real state from the first packet on, puppet and all.
+            // The PvP battle: the enemy is the peer's ship. The mirror below (the sloop, 12 guns, maneuver 4) is
+            // the fallback; the counterpart's real ship type overwrites it from its STATUS shipType (item 7 -- the
+            // nation flows the same way, below). The guns and the maneuverability stay the mirror's: the peer's
+            // STATE carries its real guns (the reload logic ramps the loaded count toward them), and its turn
+            // rides the STATE's turn -- the puppet is pulled to them absolutely. The seeded numbers above still
+            // drew (both sides' setups stay in step); the peer's STATE carries its ship's real state from the
+            // first packet on, puppet and all.
             if (g_bPvpBattle) {
                 enemy.type = ST_Sloop;
                 enemy.cannons = 12;
@@ -666,6 +670,25 @@ int DoShipBattleCore(int forReal)
                     }
                     int flag = cp != NULL ? cp->flag : v.peerFlag;
                     enemy.nation = (eNation)(flag < 0 ? 0 : (flag > 4 ? 4 : flag));
+                    // The enemy's ship type is the counterpart's real ship (item 7): STATUS carries it -- the
+                    // overworld's draw takes the peer's flagship from the same field. Each side's enemy is the
+                    // other's flagship, so the two setups agree without a handshake; the overwrite consumes no
+                    // rand, so both sides' seeded streams stay in step. An out-of-range type -- a peer whose feed
+                    // lacks the field, or a DC ship a feature-off build cannot draw (the bound DcShipTypeCount
+                    // gives, as the overworld's draw does) -- keeps the sloop mirror above. The guns and the
+                    // maneuverability stay the mirror's: the peer's STATE carries its real guns (the reload logic
+                    // ramps the loaded count toward them) and its turn, and the puppet is pulled to them
+                    // absolutely.
+                    int ptype = cp != NULL ? cp->shipType : v.peerShipType;
+#ifdef PIRATES_DC
+                    if (ptype > ST_None && ptype < DcShipTypeCount()) {
+                        enemy.type = ptype;
+                    }
+#else
+                    if (ptype > ST_None && ptype < SHIP_TYPE_COUNT) {
+                        enemy.type = ptype;
+                    }
+#endif
                     // The placement is role-based, not machine-based: the lower slot's ship always takes the drawn
                     // player spot ((0,0), startHeading) and the higher slot's the drawn enemy spot (the 6000
                     // offset, the opposite heading), on both machines -- the seed makes both draw the same spots.
@@ -698,9 +721,9 @@ int DoShipBattleCore(int forReal)
                 // setup): the type, the guns from the stock, the crew and the carried hull and sail damage, the
                 // upgrades and the sail state -- full sails only as the overworld has them. The seeded draws above
                 // still ran, so both sides' streams stay in step; the peer's STATE carries the puppet's real state
-                // from the first packet on. The enemy stays the mirror above until the pre-battle handshake
-                // (docs/features/multiplayer.md item 7) carries the peer's real ship -- until then the two ships
-                // are not peers in arms.
+                // from the first packet on. The enemy is the counterpart's real ship (item 7, built above): each
+                // side's player is its own flagship and its enemy the other's -- the two ships are peers in arms,
+                // not a flagship against a mirror.
                 {
                     const Ship& flagship = g_ships[0];
                     player.type = flagship.type;
@@ -2078,13 +2101,24 @@ int DoShipBattleCore(int forReal)
 #endif
                                 bool hitSound = true;
 #ifdef PIRATES_MODERN
-                                // Cheat (cheats/CheatCommands.h): the player's ships are not hit.
-                                if ((side == 0 || (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
-                                                   ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
+                                // Cheat (cheats/CheatCommands.h): the player's ships are not hit. The difficulty
+                                // clause is single-player's accessibility mechanic; a PvP battle skips it for the
+                                // peer's shots -- both players are at the wheel and the match's difficulty is the
+                                // one they armed at, and at Adventurer with no captured flag the clause made a
+                                // peer's broadsides deal nothing. Its rand() % 4 short-circuits away in PvP, so
+                                // this machine's stream shifts from here on: owner-authoritative damage owes no
+                                // mid-battle parity (the seeded setup's parity is spent before combat, and the
+                                // shooter's sim is effects-only -- the victim's decision is what STATE carries).
+                                if ((side == 0 || g_bPvpBattle ||
+                                     (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
+                                      ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
                                     g_boardingCounter == 0 && !(side != 0 && g_bCheatInvulnerable)) {
 #else
-                                if ((side == 0 || (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
-                                                   ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
+                                // The difficulty clause is single-player's accessibility mechanic; a PvP battle
+                                // skips it for the peer's shots (the PIRATES_MODERN variant above documents it).
+                                if ((side == 0 || g_bPvpBattle ||
+                                     (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
+                                      ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
                                     g_boardingCounter == 0) {
 #endif
                                     // The PvP battle: the player's own shots are effects only against the enemy
