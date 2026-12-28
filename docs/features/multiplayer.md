@@ -12,15 +12,15 @@ awaiting its scrap. It is ported from DENYHAX's Pirates! PvP mod (MIT license) a
 - **NetProto.h (wire version 7)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
   device token and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
   snapshot), STATUS with the ping echo, the armed match and the flagship's presence, the membership snapshot (PEERS),
-  LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the
-  host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's ROSTER/CHOOSE pair (dead code,
-  awaiting scrap).
+  LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the duel
+  packets (DUELREQ/START/WPN/IN/STATE/END -- the duel is authority-run: the lower-slot duelist, `6b0a30f5`), and the
+  roster's ROSTER/CHOOSE pair (dead code, awaiting scrap).
 - **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery, the host's difficulty in
   WELCOME), N-player slots with the membership hub and the mesh data path (wire version 7: the host assigns slots
   1..3, PKT_PEERS snapshots on every change, STATUS and battles go peer-to-peer), the battle chunk's plumbing (armed
   matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the handshake,
-  the combat slices, the host-run state stream), overworld presence (Net_SetPresence), and the roster (device-token
-  lookup, ROSTER/CHOOSE, join-time selection — dead code).
+  the combat slices, the authority-run state stream -- `Net_IsDuelAuthority`, the lower-slot duelist), overworld
+  presence (Net_SetPresence), and the roster (device-token lookup, ROSTER/CHOOSE, join-time selection — dead code).
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
 - **MainMenu.cpp / PvpMenu.cpp**: the save-rooted entry — "Host Local Multiplayer" (session up, then load a save or
   make one, straight into the world) and "Join Local Multiplayer" (discovery, pick the host, load your own save, into
@@ -83,8 +83,10 @@ fighter 1 on both machines -- a v8 would carry the host's pick; decided to leave
 
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
-render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
-duel-capability byte rides JOIN/WELCOME. The chunk was scheduled right after Phase 2, ahead of the overworld, to
+render the host's state stream — no cross-machine determinism required; see the Authority Model section). On
+2026-12-28 the role generalised from "the session host" to "the duel authority" — the lower-slot duelist
+(`Net_IsDuelAuthority`, `6b0a30f5`): host-vs-guest keeps the host (slot 0 is always lowest), guest-against-guest
+hands the duel to the lower-slot guest. The duel-capability byte rides JOIN/WELCOME. The chunk was scheduled right after Phase 2, ahead of the overworld, to
 complete the battle vertical slice (Phase 2b below).
 
 **Scope**: the session scales to four players (wire version 7: slots, the membership hub, the mesh data path); the
@@ -365,11 +367,16 @@ sailing on it — but don't control fleets independently.
      both-attack pair that split no longer hangs.
    - The 4-slot NetRemotePlayer scaffolding stays unwired: the presence path reads NetView directly (a
      Phase 3 call), so it remains compatible as-is.
-   - **Flagged, not solved**: guest-against-guest duels stall — the duel is host-authoritative (the guest's DUELIN
-     would have no host to land on); their ship combat runs all the same. The duel authority generalises with, or
-     after, the N-player game layer.
+   - **Guest-against-guest duels — built (`6b0a30f5`, 2026-12-28)**: the duel's authority is the lower-slot duelist
+     (`Net_IsDuelAuthority`: `mySlot < battlePeerSlot`), not the session host. Host-vs-guest keeps the host (slot 0
+     is always lowest — nothing changes for the pairing this was built on); guest-against-guest hands the duel to
+     the lower-slot guest, which the mesh already routes peer-to-peer (NetPktPeerInfo carries every peer's address).
+     All 17 duel gates re-keyed onto the predicate; the role is battle-scoped, so the authority is a plain peer again
+     the next battle. Duel.cpp needed no change (its side mapping and deckPos flip are already generic). No wire
+     change; untested until a third machine appears.
    - Test with multiple players — the remaining half of this item: two machines verified on v7 (2026-12-28, the
-     names/battles/duels run unchanged); three or more await a third machine
+     names/battles/duels run unchanged); three or more await a third machine (the duel authority generalisation is
+     built and ready for that test)
 
 **Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
@@ -441,15 +448,17 @@ Decisions (2026-12-26, user discussion), so Phase 4 doesn't rediscover them:
 - **Divergence**: with world events broadcast by one source (the host) and applied to every copy, the copies do not
   simulate world events independently, so event ordering and RNG cannot drift. What each client simulates locally is
   only its own ship and its own viewer state.
-- **Duel sync is host-authoritative** (2026-12-26, replacing the lockstep design the wire originally carried): the
-  host runs the duel for both fighters at the fixed 32 Hz tick; the guest sends input events and renders the host's
-  state stream. Lockstep was rejected because it needs bit-exact cross-machine determinism (`/fp:fast`, the x87 and
-  RNG-stream history from the single-player duel lane, any uninitialized state) and a determinism bug recurs at every
+- **Duel sync is authority-run** (2026-12-26, replacing the lockstep design the wire originally carried; generalised
+  2026-12-28, `6b0a30f5`: the authority is the lower-slot duelist — `Net_IsDuelAuthority` — not the session host, so
+  guest-against-guest duels run on the lower-slot guest's machine): the authority runs the duel for both fighters at
+  the fixed 32 Hz tick; the other side sends input events and renders the authority's state stream. Lockstep was
+  rejected because it needs bit-exact cross-machine determinism (`/fp:fast`, the x87 and RNG-stream history from the
+  single-player duel lane, any uninitialized state) and a determinism bug recurs at every
   restart — the divergence hash only detects, never fixes. Rollback was rejected too: it recovers from late inputs,
   not broken determinism, needs expensive full-duel snapshots, and its latency-hiding buys nothing on a ~1 ms LAN.
-  The host-authoritative duel matches the rest of the design — the host already resolves world-affecting actions and
-  is the roster/save authority — at the cost of the guest's ~35–65 ms input hop (inside the duel's ~700 ms answer
-  windows) and a host-side stutter stalling the duel (accepted; the host is already the authority).
+  The authority-run duel matches the rest of the design — the authority already resolves world-affecting actions — at
+  the cost of the other side's ~35–65 ms input hop (inside the duel's ~700 ms answer windows) and an authority-side
+  stutter stalling the duel (accepted; on a ~1 ms LAN the cost is small either way).
 
 For Phase 4, the authority model becomes complex:
 - Who owns the world state? — the host, per above; open: what happens when the host leaves mid-session.
@@ -600,9 +609,10 @@ key's blink, built the flee's head start and the moored peer in port (each below
     built (`3c45cf17`, wire version 7: slots, the membership hub, the mesh data path, slot-tagged match ids; item 6
     above); the game-layer half is built (`c629ff0b`, 2026-12-28: the N-flagship draw with per-peer name labels, the
     attack targeting that picks the peer, the battle's identity/placement/gone-away off the counterpart slot; no wire
-    change -- still v7). What is left is world convergence -- deferred by the user's call (2026-12-28) -- and the
-    field test with multiple machines (three or more await a third machine). The town hints (task 4's remaining half)
-    are sequenced behind it (2026-12-28).
+    change -- still v7). The duel authority generalisation (`6b0a30f5`, 2026-12-28: the lower-slot duelist runs the
+    duel, so guest-against-guest duels work) is built for the same test; no wire change. What is left is world
+    convergence -- deferred by the user's call (2026-12-28) -- and the field test with multiple machines (three or
+    more await a third machine). The town hints (task 4's remaining half) are sequenced behind it (2026-12-28).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
     session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
     host's character, world and difficulty come from that save, and the host's world difficulty governs the session
@@ -618,7 +628,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `6b62d13f` (the incoming salvo's loaded count); the foundation commits
-  are `106b73af` and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `6b0a30f5` (the duel's authority is the lower-slot duelist); the
+  foundation commits are `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
