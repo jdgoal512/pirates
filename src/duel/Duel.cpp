@@ -1827,6 +1827,7 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     // every duel model has. The skins (Phase 2b task 4) give the two sides matching models.
                     int anim = (int)hs.anim;
                     if (fighters[i]->GetAnimationKeyTimeMs(anim, NULL) == 0) {
+                        OutputDebugStringF("DIAG: duel guest fighter %d anim %d missing, Idle\n", i, anim);
                         anim = DAN_Idle;
                     }
                     f.anim = anim;
@@ -3591,6 +3592,14 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 fs[i].crew = (short)f.crew;
             }
             Net_SendDuelState(tick, fs);
+            // Once the fight is decided, end the guest's duel on it here, every tick until the duel's own end,
+            // instead of holding it for the victory scene: the outcome rides the next packet and the guest resolves
+            // its ship on its own machine while the host plays the surrender walk and the victory scene as its local
+            // epilogue. Sent every tick so a dropped one holds the guest a tick rather than the duel; the
+            // end-of-duel send stays as the backstop, and the guest's poll does not consume, so the repeats are free.
+            if (crewResult != 0) {
+                Net_SendDuelEnd(crewResult, g_duelFighters[0].crew, g_duelFighters[1].crew, tick);
+            }
         }
 #endif
 
@@ -3840,6 +3849,11 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
             g_cameraOrbitDistance = 0x3c;
 #ifdef PIRATES_MODERN
             orbitSet = true;
+#endif
+#ifdef PIRATES_PVP
+            if (g_duelFighters[0].animLength == 0) {
+                OutputDebugStringF("DIAG: duel camera animLength 0 anim %d\n", g_duelFighters[0].anim);
+            }
 #endif
             cameraX += ((g_duelFighters[0].flags & DFF_Raised) != 0 ? 1 : -1) * g_duelRaisedShiftX *
                        g_duelFighters[0].animTime / g_duelFighters[0].animLength;
