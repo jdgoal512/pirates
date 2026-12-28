@@ -1086,17 +1086,32 @@ void DrawPeerFlagship()
         return;
     }
     const int shipType = v.peerShipType;
+    // Director's Cut: the peer can fly the Carrack or the Galleass (types 27-28, rows of g_shipTypes' DC extent). The
+    // bound is the DC ship type count, which falls back to the vanilla one while those features are off in
+    // Config.ini -- a peer's DC ship then draws with its fallback hull (DcShipKind), as a save's does, and a non-DC
+    // build's bound stays SHIP_TYPE_COUNT.
+#ifdef PIRATES_DC
+    if (shipType <= ST_None || shipType >= DcShipTypeCount()) {
+        return;
+    }
+#else
     if (shipType <= ST_None || shipType >= SHIP_TYPE_COUNT) {
         return;
     }
+#endif
     const int shipIndex = SHIP_COUNT; // the sentinel owner: no local ship has this index
-    SceneModel* model = GetShipModel(shipType, shipIndex, true);
+    SceneModel* model = GetShipModel(shipType, shipIndex, true); // DC-aware: DcShipKind picks the hull's model
     if (model == NULL) {
         return;
     }
     const int heading = v.peerHeading;
+#ifdef PIRATES_DC
+    const int kind = DcShipKind(shipType);
+    int modelSize = (DcShipTier(shipType) + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#else
     const int kind = shipType % SHIP_KINDS;
     int modelSize = (shipType / SHIP_KINDS + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#endif
     // Rocks on the swell as the flagship does (sailing/SailingRender.cpp).
 #ifdef PIRATES_MODERN
     int bob = SafeGetAxisAlignedDistance((int)(long long)(SailingTickClock() * ANGLE_DEGREES(6)), ANGLE_DEGREES(7));
@@ -1118,7 +1133,11 @@ void DrawPeerFlagship()
     model->SetPennant(100);
     model->SetShipNation(g_nationCodes[NAT_Pirate], false, true);
     if (g_shipTypes[shipType].fullModel < 0) {
+#ifdef PIRATES_DC
+        model->SetHullShader(DcSharedShipKind(shipType) != 0);
+#else
         model->SetHullShader(shipType % SHIP_KINDS != 0);
+#endif
 #ifdef PIRATES_MODERN
         s_peerSailTrimMs = GetSailTrimTimeOverFrame(shipIndex, kind, g_windFromHeading, heading, s_peerSailTrimMs,
                                                     SailingFrameTicks());

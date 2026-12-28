@@ -667,6 +667,46 @@ int DoShipBattleCore(int forReal)
                         g_cameraTargetY = g_cameraAimY;
                     }
                 }
+                // This side's own ship is its own flagship, as a real battle's is (battle/BattleSetup.cpp's player
+                // setup): the type, the guns from the stock, the crew and the carried hull and sail damage, the
+                // upgrades and the sail state -- full sails only as the overworld has them. The seeded draws above
+                // still ran, so both sides' streams stay in step; the peer's STATE carries the puppet's real state
+                // from the first packet on. The enemy stays the mirror above until the pre-battle handshake
+                // (docs/features/multiplayer.md item 7) carries the peer's real ship -- until then the two ships
+                // are not peers in arms.
+                {
+                    const Ship& flagship = g_ships[0];
+                    player.type = flagship.type;
+                    int cannons = g_player.stock[GT_Cannons];
+                    if (cannons < 0) {
+                        cannons = 0;
+                    }
+                    if (cannons > g_shipTypes[player.type].maxCannons) {
+                        cannons = g_shipTypes[player.type].maxCannons;
+                    }
+                    player.cannons = cannons;
+                    player.cannonsLoaded = cannons;
+                    int maxCrew = g_shipTypes[player.type].maxCrew;
+                    if (flagship.upgrades & SU_TripleHammocks) {
+                        maxCrew = maxCrew * 3 / 2;
+                    }
+                    int crew = flagship.crewCount;
+                    if (crew < 0) {
+                        crew = 0;
+                    }
+                    if (crew > maxCrew) {
+                        crew = maxCrew;
+                    }
+                    g_ships[0].crewCount = (short)crew;
+                    player.crewCount = crew;
+                    player.hullDamage = flagship.hullDamage;
+                    player.sailDamage = flagship.sailDamage;
+                    player.upgrades = (eShipUpgrades)flagship.upgrades;
+                    player.maneuverability = flagship.maneuverability;
+                    if (g_player.gameFlags & PGF_FullSails) {
+                        player.flags = player.flags | BSF_FullSails;
+                    }
+                }
             }
 #endif
         }
@@ -1170,6 +1210,15 @@ int DoShipBattleCore(int forReal)
                             g_battleHullModels[side][slot]->SetHullDamage(hull);
                             int sail = ship.sailDamage < 0 ? 0 : (ship.sailDamage > 100 ? 100 : ship.sailDamage);
                             g_battleHullModels[side][slot]->SetSailDamage(sail);
+                        }
+                        // The PvP battle has no ship AI -- RunBattleShipAI is the only other writer of
+                        // g_nearestEnemyRange and it does not run for the puppet -- so the HUD's "out of range"
+                        // line would read the reset's s_noEnemyRange forever. Measure the range the AI's would
+                        // be: own flagship to the peer's ship, its formula; the HUD reads it next frame, as it
+                        // reads the AI's.
+                        if (g_battleShips[0].flags & BSF_InBattle) {
+                            g_nearestEnemyRange = GetRoughDistanceFromComponents(ship.xPos - g_battleShips[0].xPos,
+                                                                                 ship.yPos - g_battleShips[0].yPos);
                         }
                     }
 
@@ -2918,11 +2967,14 @@ int DoShipBattleCore(int forReal)
             NetDuelArgs args;
             if (s_bPvpBattleHost) {
                 // The host's: its own slice from g_player, the guest's from its DUELREQ; the crews and levels from
-                // the battle's ships (the guest's, its own ship's as the host's sim sees it). The stage picks as the
-                // melee's does (a second deck when the player has ships to lose).
+                // the battle's ships (the guest's, its own ship's as the host's sim sees it). The stage: the second
+                // deck, the one ship stage with no stairs (DUEL_NO_STAIRS). The melee's deck1/deck3 rotation is out:
+                // the guest maps the host's fighter deckPos with the sign flipped (its avatar is fighter 0 there),
+                // which lands the stairs' retreat position at its negative on the guest -- a fighter backing up walks
+                // straight into the stairs instead of the retreat transition (NOTES 2026-12-28's flagged edge).
                 memset(&args, 0, sizeof args);
                 args.seed = (unsigned int)g_pvpMatchSeed;
-                args.stage = g_player.nShips > 1 ? rand() % 2 + 1 : 0;
+                args.stage = DST_ShipDeck2;
                 args.hostCrew = g_battleShips[0].crewCount;
                 args.hostLvl = g_battleShips[0].maneuverability;
                 args.guestCrew = g_battleShips[BATTLE_SIDE_SLOTS].crewCount;
