@@ -2,34 +2,40 @@
 
 ## Current State (PvP branch)
 
-The `pvp` branch is no longer a dormant foundation: **Phase 1 (battle PvP), Phase 2's character-creation chunks and
-Phase 2b (boarding → sword duel) are implemented and verified on the test machine; Phase 3 (light overworld presence)
-and the overworld attack (Phase 4's first step) are committed and compile-checked, their .16 runs pending.** It is
-ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
+The `pvp` branch is no longer a dormant foundation: **Phase 1 (battle PvP), Phase 2b (boarding → sword duel) and
+Phase 3 (light overworld presence) are implemented and verified on the test machine; the overworld attack (Phase 4's
+first step) is built; and the session is rooted in save files (2026-12-27, `948682fb`): host and guest each load a
+career save, the host's difficulty governs the session, and the overworld attack is the only way into a PvP battle.**
+The lobby's Start-Battle UI is gone and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE) is dead code
+awaiting its scrap. It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 5)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
-  device token and duel capability), STATUS with the ping echo, the armed match and the flagship's presence, LEAVE,
-  LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the
-  host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's ROSTER/CHOOSE pair.
-- **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery), the battle chunk's plumbing
-  (armed matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the
-  handshake, the combat slices, the host-run state stream), overworld presence (Net_SetPresence), and the roster
-  (device-token lookup, ROSTER/CHOOSE, join-time selection).
+- **NetProto.h (wire version 6)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
+  device token and duel capability; WELCOME now also carries the host's difficulty), STATUS with the ping echo, the
+  armed match and the flagship's presence, LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets,
+  the boarding verdict (BOARD), the host-authoritative duel packets (DUELREQ/START/WPN/IN/STATE/END), and the roster's
+  ROSTER/CHOOSE pair (dead code, awaiting scrap).
+- **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery, the host's difficulty in
+  WELCOME), the battle chunk's plumbing (armed matches on either side, STATE/FIRE/ABORT, owner-authoritative damage),
+  the duel chunk's plumbing (the handshake, the combat slices, the host-run state stream), overworld presence
+  (Net_SetPresence), and the roster (device-token lookup, ROSTER/CHOOSE, join-time selection — dead code).
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
-- **PvpMenu.cpp**: the lobby and join/battle menus — host arms and starts, guest joins, creates a character in the
-  lobby, and a first-time joiner picks from the host's roster; "Set Sail" drops the character into the overworld.
+- **MainMenu.cpp / PvpMenu.cpp**: the save-rooted entry — "Host Local Multiplayer" (session up, then load a save or
+  make one, straight into the world) and "Join Local Multiplayer" (discovery, pick the host, load your own save, into
+  your own world at the host's difficulty). The old lobby (RunPvpMenu) is no longer called from the main menu.
 - **SailingLoop.cpp / ShipBattleCore.cpp**: the overworld attack — the peer's flagship joins the attack prompt, and
   either side's sailing loop pulls its player into the match the peer armed.
 - Gated on `PIRATES_PVP` (like Director's Cut gates on `PIRATES_DC`).
 
 **Verified working (two instances on the test machine):** host/join over LAN with characters and nations exchanged; a
 seeded ship battle with owner-authoritative damage (20 Hz STATE, the victim resolves FIRE, the shooter's sim is
-effects-only); a returning player auto-loaded from the host's roster by device token; a first-time joiner offered the
-host's saved characters, taking one over or making a new one; and the full battle experience — ship battle → boarding
-→ a host-authoritative sword duel with both fighters as their characters (runs 22-25).
+effects-only); the full battle experience — ship battle → boarding → a host-authoritative sword duel with both
+fighters as their characters (runs 22-25); Phase 3's light presence — the peer's flagship on each side's own map
+(verified by eye). The roster's token/first-time-joiner paths were verified too (runs 6-7), but that model is now
+scrapped in favour of save-rooted sessions.
 
-**Not yet runtime-tested:** Phase 3's light presence — the peer's flagship on each side's own map, "Set Sail" into
-the overworld — and the overworld attack. Both are compile-checked and awaiting a .16 run.
+**Not yet runtime-tested:** the save-rooted flows end to end — the host's save difficulty reaching a guest, the
+guest's own save carrying their character and flagship, and the overworld attack as the only battle path. Built and
+awaiting a .16 run.
 
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
@@ -221,9 +227,14 @@ crosses. World convergence and the player-movement rumors move to Phase 4's full
 
 3. **Rumors about player movements** — deferred with the shared world (rumors need a shared world to read from).
 
-**Entry path** — done (2026-12-27, `d9c17231`): "Set Sail" in the connected lobby drops the character into the
-overworld (PlayCareer's own start ship; the lobby's chosen flag does not couple to it), and leaving the overworld
-lands back on the main menu.
+**Entry path** — superseded by the save-rooted session (2026-12-27). The lobby's "Set Sail" (`d9c17231`) dropped the
+character into the overworld from a lobby with no career loaded; the save-rooted flows instead enter through a career
+save load ("Host/Join Local Multiplayer" → load save → straight into the world), so Set Sail and the lobby around it
+are dead code awaiting the roster scrap (Stage 4).
+
+**What is left of Phase 3**: only the .16 runtime test of the presence path under the new flows — the peer's flagship
+on each side's map, an overworld attack in both directions, and the guest's difficulty correcting to the host's after
+WELCOME. The render itself is verified by eye.
 
 **Deliverable**: Players are visible to each other in the overworld — each side's own world, with the peer's flagship
 sailing on it — but don't control fleets independently.
@@ -236,31 +247,52 @@ sailing on it — but don't control fleets independently.
 1. **Overworld attack** — done (2026-12-27, `a68a9323`), the first step across the light-presence boundary: the
    peer's flagship joins the "which ship shall we attack" prompt; picking it arms a match and pulls both players into
    a ship battle. Machine-unique match ids (the host's keep the top bit clear, the guest's set it) let either side arm
-   at once; the defender is auto-pulled in (no prompt), and the difficulty comes from the attacker's world. The worlds
-   still do not converge: each side runs the battle from the shared seed. Compile-checked; not runtime-tested yet.
+   at once; the defender is auto-pulled in (no prompt). Since the save-rooted session the difficulty question is
+   settled without new work: the guest's `g_difficulty` corrects to the host's on WELCOME, so a match armed by either
+   side runs at the host's difficulty. The worlds still do not converge: each side runs the battle from the shared
+   seed. Built; awaiting the .16 run.
 
-2. **Independent fleets**
+2. **Independent fleets** — ownership is already real under the save-rooted session: each player's fleet, gold and
+   character come from their own career save, and each side simulates its own ships. What is left is the shared-world
+   half: seeing the peer's *fleet* (not just the flagship) move on a converged map.
    - Each player controls their own fleet
    - Fleet movement decisions made independently
 
-3. **Full state synchronization**
+3. **Full state synchronization** — the save-rooted session fixes the shape of convergence: the guest keeps their own
+   character and fleet (read from their own save) and adopts the host's *world* state — cities, AI, era, events. That
+   is already the authority model's split (world state shared, player state individual); what convergence adds is the
+   guest's world being replaced by the host's on entry. Open: what becomes of the guest's own world progress (it is
+   their save's — presumably kept on their side, untouched), and where the guest's flagship appears (positions are
+   hi-res map coordinates, so they carry over as-is). The friend-test's issue 3 — a guest attacking a fort or a port —
+   resolves here: ports have stationed troops, land battles and loyalty flips, all world state.
    - Every state change syncs: player positions, fleets, battles, towns, missions
-   - Authority model: who controls world state?
-   - Difficulty stays world-level: if career characters ever join the PvP roster, their identity travels but their
-     career difficulty does not — the roster carries name, appearance and flag only, and the host's world governs.
+   - Authority model: who controls world state? (the host, per above)
+   - Difficulty stays world-level and the host's governs: identity travels (the guest's own save's), the guest's
+     career difficulty does not — WELCOME carries the host's and the sailing loop applies it.
 
 4. **Player names in the world** — the name showing up in the sea map like the great pirates (a Requested Expansion
-   item); presence carries no name yet and the entry path applies appearance only. Pairs with peer character
-   rendering (the flagship rider's model).
+   item); presence carries no name yet and the entry path applies appearance only. The save-rooted session makes this
+   easier: the name is the career save's character name, and JOIN already carries it — what is missing is putting it
+   on the presence path (STATUS or WELCOME) and drawing it. Pairs with peer character rendering (the flagship rider's
+   model).
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
 
-6. **4-player support**
-   - Scale from 2 to 4 players
-   - Test with multiple players
+6. **4-player support** — the save-rooted session removes the hardest part of scaling: identity assignment. There is
+   no roster, no device-token lookup, no "first-time joiner picks a character" state machine — every joiner brings
+   their own save, so the host never assigns anyone anything. What scaling still needs:
+   - **The wire is 1:1**: one peer slot (`s_net.peer`, `peerPresent`, one ping, one armed match). Scaling is the
+     host as a hub with N-1 peer connections, per-peer presence and per-peer battle bookkeeping.
+   - **Match ids collide past two machines**: the top-bit scheme (host clear, guest set) is unique for exactly two
+     players. Two guests would mint the same ids. The fix is a per-player id space — an index assigned at join (two
+     bits covers 4 players) shifted into the id, or equivalently a per-peer counter half.
+   - **Battles stay pairwise**: a match is two flagships. With four players that means several 1v1 battles running at
+     once, each its own armed match; open: whether free-for-all (one battle, four ships) is ever wanted, or the game
+     stays 1v1-at-a-time.
    - The 4-slot NetRemotePlayer scaffolding stays unwired until this: the presence path reads NetView directly (a
-     Phase 3 call), so it remains compatible as-is
+     Phase 3 call), so it remains compatible as-is.
+   - Test with multiple players
 
 **Deliverable**: Full 4-player multiplayer with independent fleets (boarding and duels already done in Phase 2b).
 
@@ -268,11 +300,11 @@ sailing on it — but don't control fleets independently.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 5) has packets for battle (STATE, FIRE), boarding (BOARD), duels
-(DUEL*), and the character roster (ROSTER, CHOOSE). Character appearance rides JOIN/WELCOME (`characterId`, Phase
-1's chunk); the roster's join-time selection rides JOIN's device token and the ROSTER/CHOOSE pair (Phase 2's list
-chunk): the host offers its saved characters, and a first-time joiner - one whose token matched no slot and that
-made no character - takes one over or makes a new one. Still to add, when its phase needs it:
+The current wire format (NetProto.h, version 6) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+(DUEL*), and the character roster (ROSTER, CHOOSE — dead code, Stage 4 removes them). Character appearance rides
+JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME now also carries the host's difficulty (version 6), which the
+guest applies after its save load. The roster's join-time selection (the host offering its saved characters to a
+first-time joiner) is scrapped: every joiner brings their own career save. Still to add, when its phase needs it:
 
 - **Player stats**: May need new packets or extend STATUS
 
@@ -280,6 +312,8 @@ Reshaped along the way:
 
 - **Player position in overworld** (Phase 3, `a2d5500d`, NET_PROTO_VERSION 4 -> 5): the sender's flagship position
   (hi-res x/y), ship type and heading, only meaningful while where == NET_WHERE_OVERWORLD
+- **Host difficulty in WELCOME** (save-rooted session, `948682fb`, NET_PROTO_VERSION 5 -> 6): the host's
+  `g_difficulty` rides WELCOME; the guest's sailing loop applies it to its own world after the save load
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
@@ -363,14 +397,17 @@ yet. All of it becomes live exactly when Phase 4 gives players fleet control and
 
 The phased plan above is the original (pre-implementation) outline; the work was reorganized into battle PvP first,
 then character creation, the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
-overworld opens (Phase 2b), and Phase 3 was built as light presence. Phase 2b, Phase 3 and the overworld attack are
-committed. What is actually left, in order:
+overworld opens (Phase 2b), Phase 3 was built as light presence, and the session was re-rooted in save files
+(2026-12-27). Phase 2b, Phase 3, the overworld attack and the save-rooted session are committed. What is actually
+left, in order:
 
 **Next big chunk — runtime-testing what is committed:**
 
-1. **Phase 3 + the overworld attack on .16**: the peer's flagship on each side's map, "Set Sail" into the overworld,
-   attacking the peer's flagship in both directions, the defender's auto-pull, a simultaneous attack (the two
-   mismatched battles and the convergence onto one), and peer-gone-while-sailing.
+1. **The save-rooted session on .16**: the host's flow (menu item → save load → straight into the world, session up
+   before the save finishes), the guest's flow (discovery → pick host → own save → own world), the guest's difficulty
+   correcting to the host's after WELCOME, the peer's flagship on each side's map, attacking in both directions, the
+   defender's auto-pull, a simultaneous attack (the two mismatched battles and the convergence onto one), and
+   peer-gone-while-sailing.
 
 **Overworld attack follow-ups (from the 2026-12-27 build):**
 
@@ -380,29 +417,26 @@ committed. What is actually left, in order:
    2773). Reword it to "Your opponent has fled." and hold it for a minimum ~3 s (re-shown if dismissed early), so
    the fleeing side gets a real head start on the overworld map before the pursuer can re-arm and re-engage. Local
    only (no packets, no desync surface); no wire change. Not applied to the "gone away" box (peer crashed or timed
-   out — nobody to give a head start to). Applies to every PvP battle ending in a peer ABORT, lobby-started ones
-   included (a harmless pause). Tunable constant, 3000 ms default.
+   out — nobody to give a head start to). Applies to every PvP battle ending in a peer ABORT. Tunable constant,
+   3000 ms default.
 3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
    attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
    option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
 4. **Difficulty is a single world value — decided (2026-12-27), built**: there is no separate per-battle difficulty.
-   A match arms at the world's (`g_difficulty`) difficulty of the side that starts it: the lobby's "Start Battle"
-   now does this directly (the host's per-battle difficulty question, `PvpAskDifficulty`, is removed), and the
-   overworld attack already armed at the attacker's world difficulty. `DoPvpBattle` saves `g_difficulty` on entry
-   and restores it on exit, so a battle runs at the match's difficulty on both sides (required; both simulate from
-   the shared seed) but never permanently changes either side's world value — the non-arming side's world returns to
-   its own afterwards. Difficulty stays world-level and is not part of the per-player `g_player` refactor: a
-   character is identity (name, appearance, flag), the world is the unit of difficulty. In the lobby, where no career
-   is loaded, the host's `g_difficulty` is a menu default (Apprentice after the main menu; Journeyman once Set Sail's
-   `PlayCareer(1)` has run) — the decided direction (item 12) roots the session in the host's save, replacing these
-   defaults with a real, chosen value.
+   A match arms at the world's (`g_difficulty`) difficulty of the side that starts it; the overworld attack (now the
+   only battle path) arms at the attacker's world difficulty. `DoPvpBattle` saves `g_difficulty` on entry and
+   restores it on exit, so a battle runs at the match's difficulty on both sides (required; both simulate from the
+   shared seed) but never permanently changes either side's world value. Difficulty stays world-level and is not part
+   of the per-player `g_player` refactor: a character is identity (name, appearance, flag), the world is the unit of
+   difficulty. Under the save-rooted session the world value is the host's save's — the guest's `g_difficulty`
+   corrects to it on WELCOME, so a match armed by either side runs at the host's difficulty.
 
 **Phase 2 tail (small; still open):**
 
-5. Exercise the two untested roster pick paths — **New Character** (roster-ini write + rejoin hitting the token) and
-   **Back/Cancel** (host returns to HOSTING promptly via LEAVE). The take-over path is verified.
-6. The **host's own created identity persisting** — today it is process-scoped (the host never sends a JOIN, so it
-   never makes a PvpDevice.ini).
+5. ~~Exercise the two untested roster pick paths~~ — **superseded**: the roster model is scrapped (everyone brings
+   their own save); Stage 4 removes the pick paths, the device token and ROSTER/CHOOSE instead of testing them.
+6. ~~The host's own created identity persisting~~ — **superseded**: identity comes from the host's save now; there is
+   no lobby-created identity to persist.
 7. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
    sloop under the peer's flag. The overworld attack made the mismatch visible: the attack prompt shows the peer's
    real ship type, while the battle it starts still mirrors a sloop.
@@ -416,23 +450,22 @@ committed. What is actually left, in order:
 10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
-12. **The session is rooted in save files — decided (2026-12-27), not built**: the host loads an existing save or
-    creates a new one (signup sheet) before hosting; the host's character, world and difficulty come from that save,
-    and the host's world difficulty governs the session. At join the guest **literally loads one of their own career
-    saves** and the character info (name, appearance, skills, stats) crosses into the session — identity travels,
-    difficulty does not: the guest's career difficulty does not travel, the host's governs. This reverses the
-    deliberate "career saves never enter PvP / joining never touches single-player data" rule (NOTES 2026-12-26); it
-    takes that entry's "if that door ever opens" branch. World convergence stays Phase 4: now the guest is in their
-    own world (Phase 3), eventually the guest adopts the host's ("host owns world state"). Entangled with item 8 —
-    the per-player `g_player` refactor, which should still NOT move difficulty into the character. Open questions
-    before building: sequencing (host-save half first, the foundation?), what the guest's save load carries (identity
-    only, or also skills/stats/inventory/gold), the fate of the roster/device-token character model (replace or
-    coexist), and whether battles now run at the host's save difficulty.
+12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
+    session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
+    host's character, world and difficulty come from that save, and the host's world difficulty governs the session
+    (WELCOME carries it, wire version 6). "Join Local Multiplayer" runs discovery → pick the host → **load one of
+    the guest's own career saves** → into their own world; identity travels, difficulty does not — the sailing loop
+    corrects the guest's `g_difficulty` to the host's when WELCOME arrives. Every PvP battle now comes from an
+    overworld attack; the lobby's Start-Battle UI is gone. This reverses the deliberate "career saves never enter
+    PvP" rule (NOTES 2026-12-26). What is left of it: **Stage 4 — the roster scrap** (remove ROSTER/CHOOSE, the
+    device token, NetRoster, the `assigned*` fields and the dead lobby), and world convergence stays Phase 4.
+    Entangled with item 8 — the per-player `g_player` refactor, which should still NOT move difficulty into the
+    character.
 
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `a68a9323` (the overworld attack); the foundation commits are `106b73af`
-  and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `948682fb` (the save-rooted session); the foundation commits are
+  `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
