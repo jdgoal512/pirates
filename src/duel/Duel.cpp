@@ -1832,8 +1832,14 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     f.anim = anim;
                     f.animTime = hs.animTime;
                     f.move = (int)hs.move;
-                    f.deckPos = hs.deckPos;
-                    f.x = hs.x;
+                    // The deck position's sign runs the other way between the two slots: a fighter 0 step towards the
+                    // opponent lowers deckPos, a fighter 1's raises it (the step code at the anim ends, and the x the
+                    // draw pass recomputes from it). The host's fighter 1 is this machine's fighter 0 and its fighter
+                    // 0 is this machine's fighter 1, so the mapped deckPos negates -- raw, the guest's fighter would
+                    // step away when it steps in. x follows from the negated deckPos as the draw pass derives it.
+                    f.deckPos = -hs.deckPos;
+                    f.x = f.deckPos * g_duelStepLength + (i != 0 ? DUEL_OPPONENT_X : DUEL_PLAYER_X) +
+                          g_duelStepLength;
                     f.y = hs.y;
                     f.flags = (eDuelFighterFlags)hs.flags;
                     f.crew = (int)hs.crew;
@@ -3220,7 +3226,7 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                 anim = fighter.anim;
                 fighter.animTime = hs.animTime;
                 fighter.move = (int)hs.move;
-                fighter.deckPos = hs.deckPos;
+                fighter.deckPos = -hs.deckPos; // the slots' deckPos signs run opposite; same negation as the apply above
                 fighter.flags = (eDuelFighterFlags)hs.flags;
                 fighter.crew = (int)hs.crew;
             }

@@ -276,8 +276,10 @@ static void net_send_status()
     p.battleMatch = s_net.inBattleMatch;
     p.echoMs = s_net.peerSentMs;
     p.echoHold = s_net.peerSentMs ? Net_NowMs() - s_net.peerSentAt : 0;
+    // armed goes both ways: either side can arm a match at the overworld attack, and the receive side already
+    // acts on a peer's armed id regardless of direction. The mirror flag stays host-only (the guest tracks it).
+    p.armed = s_net.armed;
     if (s_net.isHost) {
-        p.armed = s_net.armed;
         p.mirror = s_net.mirror;
     }
     // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
@@ -610,10 +612,13 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         break;
     case PKT_DUELREQ:
         // The guest's combat slice, sent once it is in the battle (the duel chunk), so the host has it ready for the
-        // duel the boarding forces. Only this side's match; a repeat for the same match just refreshes the slice.
-        if (len >= (int)sizeof(NetPktDuelReq) && s_net.isHost && s_net.inBattleMatch != 0) {
+        // duel the boarding forces. This side's match, or the match the peer armed: a guest-armed attack's DUELREQ
+        // goes out as soon as the guest is in the battle, which can be before this side's poll has armed the match --
+        // the armed STATUS precedes it on the wire (Net_CmdArmMatch sends it at once), so peerArmed carries it. A
+        // repeat for the same match just refreshes the slice.
+        if (len >= (int)sizeof(NetPktDuelReq) && s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelReq* p = (const NetPktDuelReq*)buf;
-            if (p->match == s_net.inBattleMatch) {
+            if (p->match == s_net.inBattleMatch || p->match == s_net.peerArmed.id) {
                 s_net.peerDuelSlice = p->slice;
                 s_net.peerDuelSliceValid = 1;
             }
@@ -624,7 +629,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // match id -- it remembers the id it last acted on, so this only needs to carry the current one.
         if (len >= (int)sizeof(NetPktDuelStart) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelStart* p = (const NetPktDuelStart*)buf;
-            if (p->match != 0) {
+            // This battle's match: a past battle's late DUELSTART must not pull the guest into a stale duel.
+            if (p->match != 0 && p->match == s_net.inBattleMatch) {
                 s_net.duelStart = p->a;
                 s_net.duelStartId = p->match;
             }
@@ -649,7 +655,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // sync). The guest polls the latest once a tick; a dropped packet holds the last state one tick longer.
         if (len >= (int)sizeof(NetPktDuelState) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelState* p = (const NetPktDuelState*)buf;
-            if (p->match != 0) {
+            // The duel this side acts on: a past battle's late state must not render into this one's duel.
+            if (p->match != 0 && p->match == s_net.duelStartId) {
                 s_net.duelStateF[0] = p->f[0];
                 s_net.duelStateF[1] = p->f[1];
                 s_net.duelStateTick = p->tick;
@@ -670,7 +677,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // The duel's outcome (the duel sync): the guest's duel ends on it and maps it to the battle as its own.
         if (len >= (int)sizeof(NetPktDuelEnd) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
-            if (p->match != 0) {
+            // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on the
+            // next one's first tick (the poll does not consume, so the flag would still be set).
+            if (p->match != 0 && p->match == s_net.duelStartId) {
                 s_net.duelEndValid = 1;
                 s_net.duelEndWonLost = p->wonLost;
                 s_net.duelEndPlayerCrew = p->playerCrew;
@@ -1092,6 +1101,16 @@ void Net_CmdSetInBattle(unsigned int matchId)
         s_net.peerFireCount = 0;
         s_net.peerAbortMatch = 0;
         s_net.lastStateSent = 0;
+        // The duel sync too: a past battle's DUELEND/DUELSTATE would otherwise read as this one's and end the
+        // guest's duel on its first tick (the receive side's match gates and this clear both guard it; the poll
+        // does not consume). The guest's slice is not cleared: a guest-armed attack's DUELREQ can be accepted
+        // against peerArmed before this side's set-in-battle, and the slice only refreshes. peerDuelWeapon goes
+        // back to -1 (DUELWPN is match-gated on arrival, so only this battle's pick can set it).
+        s_net.duelStartId = 0;
+        s_net.duelInValid = 0;
+        s_net.duelStateValid = 0;
+        s_net.duelEndValid = 0;
+        s_net.peerDuelWeapon = -1;
     }
 }
 

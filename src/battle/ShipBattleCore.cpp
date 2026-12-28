@@ -642,6 +642,30 @@ int DoShipBattleCore(int forReal)
                 Net_GetView(&v);
                 if (v.mode == NET_MODE_CONNECTED) {
                     enemy.nation = (eNation)(v.peerFlag < 0 ? 0 : (v.peerFlag > 4 ? 4 : v.peerFlag));
+                    // The placement is role-based, not machine-based: the host's ship always takes the drawn player
+                    // spot ((0,0), startHeading) and the guest's ship the drawn enemy spot (the 6000 offset, the
+                    // opposite heading), on both machines -- the seed makes both draw the same spots. The peer's
+                    // STATE carries its ship's position in its own frame, where its ship starts at (0,0), and the
+                    // puppet is pulled to that position absolutely (the shared frame both sides' cannon sims
+                    // resolve in, which is what makes the shooter's aim and the victim's FireCannon agree). Drawn
+                    // machine-symmetrically, the guest's puppet would start at the 6000 offset and be pulled to
+                    // (0,0) -- straight on top of the local player, the battle-start overlap. With the guest's two
+                    // ships' spots swapped, each side's puppet starts where its state says the peer's ship is.
+                    if (!v.isHost) {
+                        int px = player.xPos;
+                        int py = player.yPos;
+                        player.xPos = enemy.xPos;
+                        player.yPos = enemy.yPos;
+                        enemy.xPos = px;
+                        enemy.yPos = py;
+                        int ph = player.heading;
+                        player.heading = enemy.heading;
+                        enemy.heading = ph;
+                        g_cameraAimX = player.xPos / 100;
+                        g_cameraAimY = player.yPos / 100;
+                        g_cameraTargetX = g_cameraAimX;
+                        g_cameraTargetY = g_cameraAimY;
+                    }
                 }
             }
 #endif
