@@ -279,10 +279,19 @@ sailing on it — but don't control fleets independently.
    built (`efe3c587`): `DrawPeerNameLabel` (sailing/SailingRender.cpp) draws the name over the peer's flagship
    whenever the hull draws — the same present/where gate as `DrawPeerFlagship` (sailing or moored; the moored peer
    gets its name too), `WorldToScreen` culling the off-screen, and the ships' own label pass supplying the style,
-   size and tilt (the persistent-ship range being the great pirates' analogue). What is left of task 4: the sea
-   map. This is the peer's identifier in the world now (2026-12-28: the overworld flagship rider was dropped from
-   the plan — the label is the original's own device for the great pirates, and simpler than anchoring a character
-   model to a moving hull).
+   size and tilt (the persistent-ship range being the great pirates' analogue). This is the peer's identifier in
+   the world now (2026-12-28: the overworld flagship rider was dropped from the plan — the label is the original's
+   own device for the great pirates, and simpler than anchoring a character model to a moving hull).
+   - **The sea map stays the original's — no live peer markers; hints in town instead (decided 2026-12-28, not
+     built)**: the user's call — it should stay harder to find fellow pirates, so the peer gets no marker on the
+     sea chart (the original's map persistently shows your own ship only; the great pirates appear through quest
+     event rows and the tracked ship's route overlay). What replaces it: hints in town — the peer's last spotted
+     place and time, as tavern rumors. The sketch: the sighting is recorded locally when the peer's flagship is
+     seen on this side's overworld (no wire — you only know what you saw), its hi-res position named by the
+     nearest town, dated in game time (`g_elapsedGameTicks`, the HUD's `@MONTH @NUM, @NUM`); the most recent
+     sighting per peer is the hint. Open: the hint's exact home (tavern rumor line vs map event row), staleness
+     (expire after N game days, or keep until a new sighting), and whether a peer moored in a port counts as a
+     sighting of that town.
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
@@ -504,7 +513,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
    both machines draw each fighter from the same .kfm. The overworld half — the flagship rider — was dropped from
    the plan the same day (user's call): the name label above the peer's ship (task 4) is the identifier, as the
    great pirates' labels are in the original, and the original's sailing ships carry no rider to be faithful to.
-10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
+10. **Top-pirates-list** integration and **rumors** about player movements — the rumor half is task 4's town
+    hints (the last-spotted decision, 2026-12-28), not a separate feature.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
