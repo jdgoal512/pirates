@@ -53,6 +53,16 @@ peer-gone-while-sailing.
 saves' names, and sea battles and duels ran as before on v7. The N-player paths stay unverified past two machines —
 no third machine to join yet (item 6's test half).
 
+**The game layer is built (2026-12-28, `c629ff0b`):** Phase 4's N-player half — every peer's flagship draws on each
+side's map (with its name label), the attack prompt lists every peer in range and arms the picked peer's slot (the
+session records it locally; no wire change, the wire stays v7, so it deploys onto the v7 machines without
+coordination). The battle's identity (the enemy's nation, the duel's opponent) and its gone-away check read the
+battle's counterpart (`Net_GetBattlePeerSlot`); the placement is slot-based (the lower slot takes the player spot);
+and a battle the counterpart has left -- a contested defender, or a both-attack pair that split -- calls itself off
+instead of hanging over a puppet that will never move. With two machines the behavior is the two-player behavior it
+always was; the N paths become observable with a third machine. World convergence deferred (the user's call,
+2026-12-28).
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
@@ -320,15 +330,21 @@ sailing on it — but don't control fleets independently.
      (`NET_PLAYERS_MAX` 4, `REJ_FULL` when full); the host is the hub of membership — WELCOME embeds the joiner's
      first snapshot and `PKT_PEERS` re-sends it to every player on every change (join, leave, timeout) — but the
      data path is a mesh: STATUS, battles and duels go to each peer directly (`battlePeerSlot`, worked out from the
-     armed/battle match id, else the id's minter, else the first peer, and corrected by a peer's STATUS). `NetView`
+     armed/battle match id, else the armer's recorded target, else the id's minter, else the first peer, and
+     corrected by a peer's STATUS). `NetView`
      keeps the flat `peer*` fields as the first peer (the two-player reading the game layer predating the mesh
      reads) and gains `peers[]`, one `NetPeerView` per connected player; `Net_GetArmedPeerSlot` says who armed.
    - **Match ids carry the minter's slot** in their top two bits (`(slot << 30) | counter`), so no two machines' ids
      collide and the id says who armed.
    - **Battles stay pairwise**: a match is two flagships. With four players that means several 1v1 battles running at
      once, each its own armed match; open: whether free-for-all (one battle, four ships) is ever wanted, or the game
-     stays 1v1-at-a-time. The N-player attack targeting (which flagship a player picks) passes its peer into
-     `Net_CmdSetInBattle` when that chunk lands; until then one battle per machine has one obvious counterpart.
+     stays 1v1-at-a-time.
+   - **The attack targeting is built (`c629ff0b`, 2026-12-28)**: the prompt lists every peer in range, and the picked
+     peer's slot rides the arm (`Net_CmdArmMatch` takes it and records it locally -- no wire field); `Net_CmdSetInBattle`
+     runs the battle's packets to it when the match is this side's own, and the target's STATUS corrects the
+     counterpart as it arrives. The gone-away check is the counterpart's and calls a battle off when the counterpart's
+     STATUS says it is in a different one -- a contested defender runs the lowest-slot attacker's match, and a
+     both-attack pair that split no longer hangs.
    - The 4-slot NetRemotePlayer scaffolding stays unwired: the presence path reads NetView directly (a
      Phase 3 call), so it remains compatible as-is.
    - **Flagged, not solved**: guest-against-guest duels stall — the duel is host-authoritative (the guest's DUELIN
@@ -550,9 +566,11 @@ key's blink, built the flee's head start and the moored peer in port (each below
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step). The wire half is
     built (`3c45cf17`, wire version 7: slots, the membership hub, the mesh data path, slot-tagged match ids; item 6
-    above); what is left is the game-layer half — the N-flagship overworld draw, the attack targeting that picks
-    which peer a battle is against, world convergence — and the field test with multiple machines. The town hints
-    (task 4's remaining half) are sequenced behind it (2026-12-28).
+    above); the game-layer half is built (`c629ff0b`, 2026-12-28: the N-flagship draw with per-peer name labels, the
+    attack targeting that picks the peer, the battle's identity/placement/gone-away off the counterpart slot; no wire
+    change -- still v7). What is left is world convergence -- deferred by the user's call (2026-12-28) -- and the
+    field test with multiple machines (three or more await a third machine). The town hints (task 4's remaining half)
+    are sequenced behind it (2026-12-28).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
     session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
     host's character, world and difficulty come from that save, and the host's world difficulty governs the session
@@ -568,7 +586,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `3c45cf17` (the n-player wire); the foundation commits are
+- **Current PvP branch**: `pvp` branch, HEAD `c629ff0b` (Phase 4's game layer); the foundation commits are
   `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
