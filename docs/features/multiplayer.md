@@ -44,8 +44,10 @@ peer-gone-while-sailing.
 
 **Field-tested again (2026-12-28, after the fix batch):** the name label over the peer's flagship (sailing and
 moored), the moored peer in port, the duel's drive-off endings (the guest's fighter ends with the host's scene) and
-ships sinking under hull damage all verified working. Still unconfirmed: an attack in each direction, a simultaneous
-attack, and peer-gone-while-sailing.
+ships sinking under hull damage all verified working. One caveat the test found: every name read "Captain" — the
+save-rooted flows never handed the session the loaded character's identity (the only identity-sync caller was the
+dead lobby), fixed `7a693f2e`. Still unconfirmed: an attack in each direction, a simultaneous attack, and
+peer-gone-while-sailing.
 
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
