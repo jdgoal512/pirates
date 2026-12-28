@@ -434,9 +434,24 @@ void TextFormatter::ExpandTokens(String** in, String** out, va_list args) {
                     (*out)->AppendChar((char)va_arg(args, int));
                 }
                 break;
-            case TTK_LIST:
-                value = variable->values->GetBase() + va_arg(args, int);
+            case TTK_LIST: {
+                // Defense in depth: the list is made by the token's first value (values is NULL until then), and the
+                // argument indexes it unchecked -- a format string assuming more values than text.ini's token has
+                // would read past the array. Clamp into the list; leave the token empty when there is none.
+                int listIndex = va_arg(args, int);
+                if (variable->values != NULL) {
+                    int listCount = variable->values->GetSize();
+                    if (listCount > 0) {
+                        if (listIndex < 0) {
+                            listIndex = 0;
+                        } else if (listIndex >= listCount) {
+                            listIndex = listCount - 1;
+                        }
+                        value = variable->values->GetBase() + listIndex;
+                    }
+                }
                 break;
+            }
             case TTK_GENERIC:
             case TTK_PERSON:
             case TTK_MALE:
