@@ -272,13 +272,15 @@ sailing on it — but don't control fleets independently.
    - Difficulty stays world-level and the host's governs: identity travels (the guest's own save's), the guest's
      career difficulty does not — WELCOME carries the host's and the sailing loop applies it.
 
-4. **Player names in the world** — the name showing up in the sea map like the great pirates (a Requested Expansion
-   item); presence carries no name yet and the entry path applies appearance only. The save-rooted session makes this
-   easier: the name is the career save's character name, and JOIN already carries it — what is missing is putting it
-   on the presence path (STATUS or WELCOME) and drawing it. This is the peer's identifier in the world now
-   (2026-12-28: the overworld flagship rider was dropped from the plan — the label is the original's own device for
-   the great pirates, and simpler than anchoring a character model to a moving hull; the moored peer flagship is the
-   natural first place for it).
+4. **Player names in the world** — the name showing up above the peer's ship like the great pirates' (a Requested
+   Expansion item), and on the sea map. The name is already on the wire: the save-rooted session feeds the career
+   save's character name (`Net_CmdSetName` from `g_playerName`, menu/PvpMenu.cpp's PvpSyncIdentity), STATUS carries
+   it both ways, and `Net_GetView` hands it over as `peerName` (net/NetSession.cpp) — what is missing is only the
+   draw: the label over the peer's flagship, for which the ships' own label pass (sailing/SailingRender.cpp's
+   near/cursor/hover labels, the persistent-ship range being the great pirates' analogue) is the machinery to
+   reuse. This is the peer's identifier in the world now (2026-12-28: the overworld flagship rider was dropped from
+   the plan — the label is the original's own device for the great pirates, and simpler than anchoring a character
+   model to a moving hull; the moored peer flagship is the natural first place for it).
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
