@@ -289,9 +289,10 @@ sailing on it — but don't control fleets independently.
      place and time, as tavern rumors. The sketch: the sighting is recorded locally when the peer's flagship is
      seen on this side's overworld (no wire — you only know what you saw), its hi-res position named by the
      nearest town, dated in game time (`g_elapsedGameTicks`, the HUD's `@MONTH @NUM, @NUM`); the most recent
-     sighting per peer is the hint. Open: the hint's exact home (tavern rumor line vs map event row), staleness
-     (expire after N game days, or keep until a new sighting), and whether a peer moored in a port counts as a
-     sighting of that town.
+     sighting per peer is the hint. Decided 2026-12-28: the hint keeps until a new sighting (no expiry); a moored
+     peer counts as a sighting of its town; the home is the tavern rumor line (the sketch's recommendation — the
+     map's event rows stay quest-driven). Built after the n-player portion (item 11): with N peers the hint is
+     per-peer by nature, and the scaling is the user's priority (2026-12-28).
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
@@ -516,7 +517,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
 10. **Top-pirates-list** integration and **rumors** about player movements — the rumor half is task 4's town
     hints (the last-spotted decision, 2026-12-28), not a separate feature.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
-    (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
+    (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step). The next
+    chunk after the field test; the town hints (task 4's remaining half) are sequenced behind it (2026-12-28).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
     session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
     host's character, world and difficulty come from that save, and the host's world difficulty governs the session
