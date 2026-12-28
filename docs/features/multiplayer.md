@@ -69,6 +69,18 @@ always loaded as a sloop" was the mirror doing its job, and the guns the peer re
 way), and the peer's shots no longer pass the single-player difficulty gate (at Adventurer with no captured flag
 they used to deal nothing). No wire change; both ride the next deploy.
 
+**The duel waits for both weapon picks (2026-12-28, `9c54fb75`):** `DUELWPN` -- "the weapon each fighter picks
+before the steel" -- rode the wire unused since the wire chunk: the host received the guest's pick, but nothing sent
+it and nothing read it, so the guest always fought with the setup's default weapon. Now the guest sends its pick
+right after the weapon screen, and the host holds a "waiting for your opponent to choose a weapon..." box (re-shown
+if answered early, the flee head start's pattern -- `RenderFrame` pumps the session, so the poll sees the pick while
+the box is up) until the pick lands or the peer goes; the host then runs fighter 1 with the weapon the guest drew
+(the sim's lunge/parry timing and the HUD name follow it). The fight starts only when both have picked; the guest
+waits in the scene until the host streams. No wire change (v7); the Apprentice has no screen on either side (the
+guest runs the host's difficulty), so neither sends nor waits. The host-to-guest direction stays out: the guest's
+drawing of the host fighter's weapon keeps its defaulted model, and the sword models stay the nations' defaults for
+fighter 1 on both machines -- a v8 would carry the host's pick; decided to leave it.
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
@@ -388,7 +400,8 @@ Reshaped along the way:
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
-  were
+  were -- `DUELWPN`, the pre-steel weapon pick, rode unused until `9c54fb75` gave it its sender and consumer (the
+  guest's pick; the host waits for it before the fight starts)
 
 ### Authority Model
 
@@ -597,7 +610,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `b87fd587` (the enemy ship and the peer-shot gate); the foundation
-  commits are `106b73af` and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `9c54fb75` (the duel's weapon-pick gate); the foundation commits are
+  `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
