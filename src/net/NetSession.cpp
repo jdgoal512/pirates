@@ -283,8 +283,9 @@ static void net_send_status()
         p.mirror = s_net.mirror;
     }
     // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
-    // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. Only the receiver acts
-    // on it while the where says NET_WHERE_OVERWORLD; otherwise it rides along unused.
+    // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. The receiver acts on
+    // it while the where says NET_WHERE_OVERWORLD (drawn sailing) or NET_WHERE_ASHORE (drawn moored outside the
+    // port, at the last fed position); otherwise it rides along unused.
     p.xPosHi = s_net.myXPosHi;
     p.yPosHi = s_net.myYPosHi;
     p.shipType = s_net.myShipType;

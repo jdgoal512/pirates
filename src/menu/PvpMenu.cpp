@@ -107,6 +107,10 @@ static const char* PvpWhereText(int where)
         return "in the PvP menu";
     case NET_WHERE_BATTLE:
         return "in a battle";
+    case NET_WHERE_OVERWORLD:
+        return "sailing";
+    case NET_WHERE_ASHORE:
+        return "in port";
     default:
         return "somewhere else";
     }

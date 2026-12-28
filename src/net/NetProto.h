@@ -60,6 +60,12 @@ enum eNetWhere {
     NET_WHERE_BATTLE = 2,
     NET_WHERE_OVERWORLD = 3, // sailing the overworld (Phase 3): the flagship's position rides STATUS while this is
                              // the where, so the peer's map can draw it sailing (NetPktStatus's presence fields)
+    NET_WHERE_ASHORE = 4,    // in a port town (the moored-peer follow-up, docs/features/multiplayer.md item 3): the
+                             // peer's flagship renders moored outside the port at its last fed position and is
+                             // non-attackable -- the attack prompt and the attack range check both ask for
+                             // NET_WHERE_OVERWORLD, so an ashore peer cannot be attacked into a battle its machine
+                             // (in town, its poll not running) would fight as a ghost puppet. EnterPort sets it;
+                             // the sailing loop feeds NET_WHERE_OVERWORLD again the frame it runs after the town.
 };
 
 #pragma pack(push, 1)
@@ -169,9 +175,10 @@ struct NetPktStatus {
                               // arms carries the host's mirror
     unsigned int boardMatch;  // a boarding happened in this match, 0 = no (the boarding chunk)
     int boardHostWins;        // ... and the melee's verdict, host side (the boarding chunk)
-    // Overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it sailing. Only meaningful
-    // while where == NET_WHERE_OVERWORLD; the receiver draws the peer's flagship on these only in that state. The
-    // position and heading are the Ship's own fields (hi-res x/y, binary angle); the type is its ship type.
+    // Overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it sailing. Meaningful while
+    // where == NET_WHERE_OVERWORLD (drawn sailing) or NET_WHERE_ASHORE (drawn moored outside the port, at the last
+    // fed position); otherwise the receiver ignores it. The position and heading are the Ship's own fields (hi-res
+    // x/y, binary angle); the type is its ship type.
     int xPosHi, yPosHi;   // the flagship's position (hi-res, the Ship's xPosHi/yPosHi)
     int shipType;         // the flagship's ship type (the Ship's type, an index into g_shipTypes)
     unsigned int heading; // the flagship's heading (binary angle, the Ship's heading)
