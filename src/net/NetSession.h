@@ -236,14 +236,23 @@ int Net_ReadPeerFires(NetFireRx* out, int max);
 // The match id the peer called off, 0 for none. One-shot: reading it clears it, so the battle's poll acts once.
 unsigned int Net_GetPeerAbort();
 
-// --- The duel chunk's plumbing (Phase 2b: boarding → sword duel). The duel is host-authoritative (decided
-// 2026-12-26): the host runs both fighters and streams their state; the guest sends inputs and renders. The combat
-// slice is what the duel reads from g_player beyond the handshake's appearance/name/nation (docs/features/multiplayer.md
-// Phase 2b task 1); the game code fills it and passes it in -- the session never touches g_player, as it never
-// touches the battle's ships either (Net_SendState takes the ship state the battle reads). ---
+// --- The duel chunk's plumbing (Phase 2b: boarding → sword duel). The duel has one authority (decided
+// 2026-12-26, generalised 2026-12-28): the lower-slot duelist of the battle runs both fighters and streams their
+// state; the other side sends inputs and renders. In a host-vs-guest battle that is the host (slot 0, always the
+// lowest); a guest-against-guest battle hands it to the lower-slot guest -- Net_IsDuelAuthority works it out on
+// both sides, no handshake. The rest of this block keeps the host/guest shorthand for authority/non-authority.
+// The combat slice is what the duel reads from g_player beyond the handshake's appearance/name/nation
+// (docs/features/multiplayer.md Phase 2b task 1); the game code fills it and passes it in -- the session never
+// touches g_player, as it never touches the battle's ships either (Net_SendState takes the ship state the battle
+// reads). ---
 
-// The guest's combat slice, sent as a DUELREQ (guest side) once it is in the battle, so the host has it ready when
-// the boarding forces the duel. The host stores it and reads it back with Net_GetPeerDuelSlice.
+// The duel's authority: the lower-slot duelist of this battle, 0 if there is no battle counterpart yet (the
+// predicate reads Net_CmdSetInBattle's battlePeerSlot). Deterministic and symmetric: both sides compute it
+// independently and agree, and it is a battle-scoped role -- when the battle ends the authority is just a peer
+// again, nothing to revert.
+int Net_IsDuelAuthority();
+// The non-authority's combat slice, sent as a DUELREQ once it is in the battle, so the authority has it ready when
+// the boarding forces the duel. The authority stores it and reads it back with Net_GetPeerDuelSlice.
 void Net_SendDuelReq(unsigned int match, const NetDuelSlice* slice);
 // The peer's duel slice the host received (host side); fills out and returns 1 if one has arrived, 0 if not.
 int Net_GetPeerDuelSlice(NetDuelSlice* out);

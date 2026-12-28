@@ -141,8 +141,10 @@ static const int s_debugFrameMs = 100;
 // so every check below falls to the battle's usual course.
 int g_bPvpBattle = 0;
 int g_pvpMatchSeed = 0;
-// This side's net battle is the host's (DoPvpBattle sets it). The boarding keys off it: the host's boarding counter
-// runs and forces the duel, the guest's does not -- its side breaks out on the DUELSTART instead.
+// This side's net battle holds the duel's authority (DoPvpBattle sets it -- the lower-slot duelist, so the host in
+// a host-vs-guest battle, the lower-slot guest in a guest-against-guest one). The boarding keys off it: the
+// authority's boarding counter runs and forces the duel, the other side's does not -- it breaks out on the DUELSTART
+// instead.
 static int s_bPvpBattleHost = 0;
 // The match this side's net battle runs (DoPvpBattle sets it, clears on the way out): the gone-away check compares
 // the counterpart's battle match against it -- a counterpart the STATUS says is in a different battle has left this
@@ -2347,8 +2349,9 @@ int DoShipBattleCore(int forReal)
                 if (((shipDistance < s_boardingRange && touching && enemy.crewCount != 0 && player.crewCount != 0) ||
                      g_boardingCounter != 0) &&
                     enemy.hullDamage < WRECK_DAMAGE && player.hullDamage < WRECK_DAMAGE) {
-                    // The counter runs for the original's battle and the host's net battle; the guest's does not (its
-                    // ships collide and part, and its side breaks out on the DUELSTART instead -- see below).
+                    // The counter runs for the original's battle and the duel authority's net battle; the other
+                    // side's does not (its ships collide and part, and it breaks out on the DUELSTART instead -- see
+                    // below).
                     if (!(g_gameFlags & GF_Paused) && (!g_bPvpBattle || s_bPvpBattleHost)) {
 #ifdef PIRATES_MODERN
                         // The first frame of the touch makes it 1 (it holds the ships together from then on, as the
@@ -2368,10 +2371,10 @@ int DoShipBattleCore(int forReal)
                         g_textFormatter.SetText("The ships collide with a mighty crash!\n");
 #ifdef PIRATES_PVP
                         if (g_bPvpBattle) {
-                            // The duel the boarding forces (Phase 2b): the host calls it here -- DUELSTART goes out
-                            // with the duel's setup and the duel block below fights it out. No surrender, no melee,
-                            // no message box: the outcome is the duel's. (Only the host's counter runs, so only the
-                            // host reaches this; the guest breaks out on the DUELSTART from its poll.)
+                            // The duel the boarding forces (Phase 2b): the authority calls it here -- DUELSTART goes
+                            // out with the duel's setup and the duel block below fights it out. No surrender, no
+                            // melee, no message box: the outcome is the duel's. (Only the authority's counter runs,
+                            // so only it reaches this; the other side breaks out on the DUELSTART from its poll.)
                             goto pvpDuel;
                         }
 #endif
@@ -3047,20 +3050,21 @@ int DoShipBattleCore(int forReal)
 #ifdef PIRATES_PVP
     pvpDuel:
         // The boarding duel (Phase 2b): the duel the boarding forces, fought out on deck as the real ship battle's
-        // melee does -- EndBattleScene, then the duel, then the outcome maps to the battle's. The host reaches this
-        // block from its boarding trigger (DUELSTART goes out with the duel's setup); the guest from its battle
-        // loop's poll (the setup came with the DUELSTART). The host-authoritative sync below (PKT_DUELIN /
-        // PKT_DUELSTATE) makes the host run the duel and the guest render it.
+        // melee does -- EndBattleScene, then the duel, then the outcome maps to the battle's. The authority reaches
+        // this block from its boarding trigger (DUELSTART goes out with the duel's setup); the non-authority from its
+        // battle loop's poll (the setup came with the DUELSTART). The authoritative sync below (PKT_DUELIN /
+        // PKT_DUELSTATE) makes the authority run the duel and the non-authority render it.
         {
             EndBattleScene();
             NetDuelArgs args;
             if (s_bPvpBattleHost) {
-                // The host's: its own slice from g_player, the guest's from its DUELREQ; the crews and levels from
-                // the battle's ships (the guest's, its own ship's as the host's sim sees it). The stage: the second
-                // deck, the one ship stage with no stairs (DUEL_NO_STAIRS). The melee's deck1/deck3 rotation is out:
-                // the guest maps the host's fighter deckPos with the sign flipped (its avatar is fighter 0 there),
-                // which lands the stairs' retreat position at its negative on the guest -- a fighter backing up walks
-                // straight into the stairs instead of the retreat transition (NOTES 2026-12-28's flagged edge).
+                // The authority's: its own slice from g_player, the non-authority's from its DUELREQ; the crews and
+                // levels from the battle's ships (the non-authority's, its own ship's as this sim sees it). The stage:
+                // the second deck, the one ship stage with no stairs (DUEL_NO_STAIRS). The melee's deck1/deck3
+                // rotation is out: the non-authority maps the authority's fighter deckPos with the sign flipped (its
+                // avatar is fighter 0 there), which lands the stairs' retreat position at its negative on the
+                // non-authority -- a fighter backing up walks straight into the stairs instead of the retreat
+                // transition (NOTES 2026-12-28's flagged edge).
                 memset(&args, 0, sizeof args);
                 args.seed = (unsigned int)g_pvpMatchSeed;
                 args.stage = DST_ShipDeck2;
@@ -3072,12 +3076,13 @@ int DoShipBattleCore(int forReal)
                 args.guestNat = g_battleShips[BATTLE_SIDE_SLOTS].nation;
                 pvp_fill_duel_slice(&args.host);
                 if (!Net_GetPeerDuelSlice(&args.guest)) {
-                    // The guest's slice never arrived (its battle had barely started): it fights without its items.
+                    // The non-authority's slice never arrived (its battle had barely started): it fights without its
+                    // items.
                     memset(&args.guest, 0, sizeof args.guest);
                 }
                 Net_CmdStartDuel(&args);
             } else {
-                args = s_pvpDuelStartArgs;  // the host's setup, from the DUELSTART the poll took
+                args = s_pvpDuelStartArgs;  // the authority's setup, from the DUELSTART the poll took
             }
             // This side's fighter is the duel's fighter 0 (the engine reads this side's g_player for it); the peer's
             // is fighter 1. The skins (Phase 2b task 4): fighter 0 fights as this side's session character
@@ -3085,8 +3090,9 @@ int DoShipBattleCore(int forReal)
             // (g_duelOpponentAppearance, which the duel swaps into the opponent model's path) -- both machines then
             // draw each fighter from the same .kfm. No character on either side (0) leaves both as before: the
             // player model and the nation's default opponent.
-            // The duel sync (Phase 2b task 3): the host runs both fighters and streams their state, the guest
-            // renders the host's and sends its own input. The flags tell Duel() which side of that it is.
+            // The duel sync (Phase 2b task 3): the authority runs both fighters and streams their state, the
+            // non-authority renders the authority's and sends its own input. The flags tell Duel() which side of
+            // that it is.
             NetView pvpView;
             Net_GetView(&pvpView);
             // The duel's opponent is the battle's counterpart (Net_GetBattlePeerSlot): with the mesh (Phase 4's
@@ -3248,16 +3254,21 @@ int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
     g_difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     g_pvpMatchSeed = seed;
     g_bPvpBattle = 1;
-    s_bPvpBattleHost = v.isHost;
     s_pvpBattleMatch = matchId; // the gone-away check compares the counterpart's battle match against it
     Net_CmdSetInBattle(matchId);
+    // The duel's authority: the lower-slot duelist (Net_IsDuelAuthority), worked out here -- after the battle's
+    // counterpart is known, which is what the predicate reads (Net_CmdSetInBattle sets it). Not v.isHost: a
+    // guest-against-guest battle hands the duel to the lower-slot guest, while a host-vs-guest battle keeps it with
+    // the host (slot 0 is always lowest), so nothing changes for the pairing this was built on. It is a battle-scoped
+    // role: cleared on the way out, and the authority is a plain peer again the next battle.
+    s_bPvpBattleHost = Net_IsDuelAuthority();
     // This side has fought this match: the poll (this side's overworld poll, or the guest's lobby spin) filters it
     // out of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's
     // disarming STATUS is still in flight.
     Net_NoteFoughtMatch(matchId);
-    // The guest's combat slice for the duel the boarding forces: it goes out now, so the host holds it ready (the
-    // call is a no-op on the host). A duel start still pending from a past battle is stale here -- mark it seen, so
-    // the poll only acts on this battle's.
+    // The non-authority's combat slice for the duel the boarding forces: it goes out now, so the authority holds it
+    // ready (the call is a no-op on the authority). A duel start still pending from a past battle is stale here --
+    // mark it seen, so the poll only acts on this battle's.
     NetDuelSlice slice;
     pvp_fill_duel_slice(&slice);
     Net_SendDuelReq(matchId, &slice);

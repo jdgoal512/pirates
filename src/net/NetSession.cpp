@@ -712,12 +712,15 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELREQ:
-        // The guest's combat slice, sent once it is in the battle (the duel chunk), so the host has it ready for
-        // the duel the boarding forces. This side's match, or a peer's armed match: a guest-armed attack's
+        // The non-authority's combat slice, sent once it is in the battle (the duel chunk), so the authority has it
+        // ready for the duel the boarding forces. This side's match, or a peer's armed match: a guest-armed attack's
         // DUELREQ goes out as soon as the guest is in the battle, which can be before this side's poll has armed
         // the match -- the armed STATUS precedes it on the wire (Net_CmdArmMatch sends it at once). A repeat for
-        // the same match just refreshes the slice.
-        if (len >= (int)sizeof(NetPktDuelReq) && s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+        // the same match just refreshes the slice. No role gate here: the slice can land before this side's battle
+        // counterpart is worked out (Net_IsDuelAuthority reads that), and only the authority polls the slice --
+        // one stored on the wrong side is inert. The packet reaches the counterpart alone (unicast to the battle's
+        // address), which once its battle is set is the authority.
+        if (len >= (int)sizeof(NetPktDuelReq) && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelReq* p = (const NetPktDuelReq*)buf;
             if (p->match == s_net.inBattleMatch || net_peer_armed(p->match)) {
                 s_net.peerDuelSlice = p->slice;
@@ -726,9 +729,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELSTART:
-        // The duel authority's setup, sent when the boarding forces the duel (the duel chunk). The guest acts on
-        // a new match id -- it remembers the id it last acted on, so this only needs to carry the current one.
-        if (len >= (int)sizeof(NetPktDuelStart) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+        // The duel authority's setup, sent when the boarding forces the duel (the duel chunk). The non-authority
+        // acts on a new match id -- it remembers the id it last acted on, so this only needs to carry the current
+        // one. (Mid-battle, so the authority predicate's counterpart is set.)
+        if (len >= (int)sizeof(NetPktDuelStart) && !Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelStart* p = (const NetPktDuelStart*)buf;
             // This battle's match: a past battle's late DUELSTART must not pull the guest into a stale duel.
             if (p->match != 0 && p->match == s_net.inBattleMatch) {
@@ -738,10 +742,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELIN:
-        // The guest's fighter input for the host-authoritative duel (the duel sync): the move the guest's fighter
-        // asked for this tick and the one it has queued. The host polls the latest once a tick and runs it as
-        // fighter 1's; only this side's match, and the latest wins (a missed tick is carried by the next).
-        if (len >= (int)sizeof(NetPktDuelIn) && s_net.isHost && s_net.inBattleMatch != 0) {
+        // The non-authority's fighter input for the authoritative duel (the duel sync): the move the non-authority's
+        // fighter asked for this tick and the one it has queued. The authority polls the latest once a tick and runs
+        // it as fighter 1's; only this side's match, and the latest wins (a missed tick is carried by the next).
+        if (len >= (int)sizeof(NetPktDuelIn) && Net_IsDuelAuthority() && s_net.inBattleMatch != 0) {
             const NetPktDuelIn* p = (const NetPktDuelIn*)buf;
             if (p->match == s_net.inBattleMatch) {
                 s_net.duelInTick = p->tick;
@@ -752,10 +756,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELSTATE:
-        // The duel authority's state of both fighters for one tick, for the guest to render with no simulation
-        // (the duel sync). The guest polls the latest once a tick; a dropped packet holds the last state one tick
-        // longer.
-        if (len >= (int)sizeof(NetPktDuelState) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+        // The duel authority's state of both fighters for one tick, for the non-authority to render with no
+        // simulation (the duel sync). The non-authority polls the latest once a tick; a dropped packet holds the
+        // last state one tick longer.
+        if (len >= (int)sizeof(NetPktDuelState) && !Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelState* p = (const NetPktDuelState*)buf;
             // The duel this side acts on: a past battle's late state must not render into this one's duel.
             if (p->match != 0 && p->match == s_net.duelStartId) {
@@ -767,8 +771,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELWPN:
-        // The weapon the guest picked before the steel (the duel sync): the host runs fighter 1 with it.
-        if (len >= (int)sizeof(NetPktDuelWpn) && s_net.isHost && s_net.inBattleMatch != 0) {
+        // The weapon the non-authority picked before the steel (the duel sync): the authority runs fighter 1 with
+        // it.
+        if (len >= (int)sizeof(NetPktDuelWpn) && Net_IsDuelAuthority() && s_net.inBattleMatch != 0) {
             const NetPktDuelWpn* p = (const NetPktDuelWpn*)buf;
             if (p->match == s_net.inBattleMatch) {
                 s_net.peerDuelWeapon = p->weapon;
@@ -776,8 +781,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         }
         break;
     case PKT_DUELEND:
-        // The duel's outcome (the duel sync): the guest's duel ends on it and maps it to the battle as its own.
-        if (len >= (int)sizeof(NetPktDuelEnd) && !s_net.isHost && s_net.mode == NET_MODE_CONNECTED) {
+        // The duel's outcome (the duel sync): the non-authority's duel ends on it and maps it to the battle as its
+        // own.
+        if (len >= (int)sizeof(NetPktDuelEnd) && !Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
             const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
             // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on
             // the next one's first tick (the poll does not consume, so the flag would still be set).
@@ -1308,6 +1314,19 @@ int Net_GetBattlePeerSlot()
     return s_net.battlePeerSlot;
 }
 
+int Net_IsDuelAuthority()
+{
+    net_ensure_init();
+    // The duel's authority is the lower-slot duelist of the battle (2026-12-28): deterministic and symmetric, so
+    // both sides work it out independently -- no handshake, no new wire. A host-vs-guest battle keeps it with the
+    // host (slot 0 is always lowest); a guest-against-guest battle hands it to the lower-slot guest. It is a
+    // battle-scoped role, not a session one: when the battle ends the authority is a plain peer again, nothing to
+    // revert. It reads the battle's counterpart, so it is only meaningful once Net_CmdSetInBattle has run.
+    if (s_net.mode != NET_MODE_CONNECTED || s_net.battlePeerSlot < 0)
+        return 0;
+    return s_net.mySlot < s_net.battlePeerSlot;
+}
+
 void Net_SendState(const NetShipState* s, int windSpeed, unsigned int windA, unsigned int windB)
 {
     net_ensure_init();
@@ -1402,8 +1421,10 @@ unsigned int Net_GetPeerAbort()
 void Net_SendDuelReq(unsigned int match, const NetDuelSlice* slice)
 {
     net_ensure_init();
-    // The guest's, for the battle it is in. The duel authority keeps the slice for the duel the boarding forces.
-    if (!slice || s_net.isHost || s_net.mode != NET_MODE_CONNECTED || match == 0)
+    // The non-authority's, for the battle it is in. The duel authority keeps the slice for the duel the boarding
+    // forces. (Called from DoPvpBattle right after Net_CmdSetInBattle, so the counterpart -- and the predicate --
+    // are set.)
+    if (!slice || Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || match == 0)
         return;
     const NetAddr* to = net_battle_addr();
     if (!to)
@@ -1430,9 +1451,9 @@ int Net_CmdStartDuel(const NetDuelArgs* args)
 {
     net_ensure_init();
     // The duel authority's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates
-    // it both ways. (Host-authoritative for now -- a guest-against-guest battle has no authority to run the duel
-    // until that generalises; its ship combat runs all the same.)
-    if (!args || !s_net.isHost || s_net.mode != NET_MODE_CONNECTED || net_count_peers() == 0
+    // it both ways. The authority is the lower-slot duelist (Net_IsDuelAuthority) -- the host in a host-vs-guest
+    // battle, the lower-slot guest in a guest-against-guest one; either way exactly one side sends the setup.
+    if (!args || !Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || net_count_peers() == 0
         || s_net.inBattleMatch == 0)
         return 0;
     const NetAddr* to = net_battle_addr();
@@ -1450,7 +1471,8 @@ int Net_CmdStartDuel(const NetDuelArgs* args)
 unsigned int Net_GetDuelStart(NetDuelArgs* out)
 {
     net_ensure_init();
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED)
+    // The non-authority polls the start the authority sent; the authority has its own setup and never acts on this.
+    if (Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED)
         return 0;
     if (out)
         *out = s_net.duelStart;
@@ -1460,10 +1482,10 @@ unsigned int Net_GetDuelStart(NetDuelArgs* out)
 void Net_SendDuelWpn(int weapon)
 {
     net_ensure_init();
-    // The guest's, for the duel the authority's DUELSTART armed: the match id ties the pick to that duel (the
-    // host's receive gate matches it against its inBattleMatch, which the DUELSTART carried), and the battle's
-    // counterpart is the authority.
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
+    // The non-authority's, for the duel the authority's DUELSTART armed: the match id ties the pick to that duel
+    // (the authority's receive gate matches it against its inBattleMatch, which the DUELSTART carried), and the
+    // battle's counterpart is the authority.
+    if (Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
         return;
     const NetAddr* to = net_battle_addr();
     if (!to)
@@ -1479,27 +1501,28 @@ void Net_SendDuelWpn(int weapon)
 int Net_GetPeerDuelWpn(int* weapon)
 {
     net_ensure_init();
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.peerDuelWeapon < 0)
+    // The authority reads the pick the non-authority sent (Duel's setup waits for it before the steel).
+    if (!Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || s_net.peerDuelWeapon < 0)
         return 0;
     if (weapon)
         *weapon = s_net.peerDuelWeapon;
     return 1;
 }
 
-// The duel sync (Phase 2b task 3): the host-authoritative duel's channels and its outcome. The guest sends its
-// fighter's resolved move once a tick (Net_SendDuelIn); the host polls the latest (Net_GetDuelIn) and runs it as
-// fighter 1's. The host sends its state of both fighters once a tick (Net_SendDuelState); the guest polls the
-// latest (Net_GetDuelState) and renders it with no simulation of its own. The host sends the outcome once the
-// fight decides (Net_SendDuelEnd); the guest polls it (Net_GetDuelEnd) and ends its duel on it. As with the rest
-// of the duel plumbing the net layer owns the match id (the guest's from its DUELSTART, the host's from its
-// battle), so the duel does not pass one; the *Valid flags gate the polls, and a poll does not consume (a lost
-// packet holds the last input or state one tick longer rather than dropping it).
+// The duel sync (Phase 2b task 3): the authoritative duel's channels and its outcome. The non-authority sends its
+// fighter's resolved move once a tick (Net_SendDuelIn); the authority polls the latest (Net_GetDuelIn) and runs it
+// as fighter 1's. The authority sends its state of both fighters once a tick (Net_SendDuelState); the non-authority
+// polls the latest (Net_GetDuelState) and renders it with no simulation of its own. The authority sends the outcome
+// once the fight decides (Net_SendDuelEnd); the non-authority polls it (Net_GetDuelEnd) and ends its duel on it.
+// As with the rest of the duel plumbing the net layer owns the match id (the non-authority's from its DUELSTART,
+// the authority's from its battle), so the duel does not pass one; the *Valid flags gate the polls, and a poll does
+// not consume (a lost packet holds the last input or state one tick longer rather than dropping it).
 void Net_SendDuelIn(int tick, int move, int queuedMove)
 {
     net_ensure_init();
-    // The guest's, for the duel the authority's DUELSTART armed: the match id it acts on ties the input to that
-    // duel, and the battle's counterpart is the authority.
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
+    // The non-authority's, for the duel the authority's DUELSTART armed: the match id it acts on ties the input to
+    // that duel, and the battle's counterpart is the authority.
+    if (Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
         return;
     const NetAddr* to = net_battle_addr();
     if (!to)
@@ -1517,7 +1540,8 @@ void Net_SendDuelIn(int tick, int move, int queuedMove)
 int Net_GetDuelIn(int* tick, int* move, int* queuedMove)
 {
     net_ensure_init();
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelInValid)
+    // The authority reads the non-authority's fighter input.
+    if (!Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || !s_net.duelInValid)
         return 0;
     if (tick)
         *tick = s_net.duelInTick;
@@ -1533,7 +1557,7 @@ void Net_SendDuelState(int tick, const NetDuelFighterState f[2])
     net_ensure_init();
     // The duel authority's, mid-battle with its peer: the duel belongs to the battle match, so the match id gates
     // it.
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !f || s_net.inBattleMatch == 0)
+    if (!Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || !f || s_net.inBattleMatch == 0)
         return;
     const NetAddr* to = net_battle_addr();
     if (!to)
@@ -1551,7 +1575,8 @@ void Net_SendDuelState(int tick, const NetDuelFighterState f[2])
 int Net_GetDuelState(NetDuelFighterState f[2], int* tick)
 {
     net_ensure_init();
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelStateValid)
+    // The non-authority renders the authority's state; the authority simulates and never acts on this.
+    if (Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || !s_net.duelStateValid)
         return 0;
     if (f) {
         f[0] = s_net.duelStateF[0];
@@ -1565,7 +1590,8 @@ int Net_GetDuelState(NetDuelFighterState f[2], int* tick)
 void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames)
 {
     net_ensure_init();
-    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
+    // The authority's: the duel decided on its screen, and the non-authority ends its duel on it.
+    if (!Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || s_net.inBattleMatch == 0)
         return;
     const NetAddr* to = net_battle_addr();
     if (!to)
@@ -1584,7 +1610,8 @@ void Net_SendDuelEnd(int wonLost, int playerCrew, int enemyCrew, int frames)
 int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew)
 {
     net_ensure_init();
-    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || !s_net.duelEndValid)
+    // The non-authority ends its duel on the authority's outcome.
+    if (Net_IsDuelAuthority() || s_net.mode != NET_MODE_CONNECTED || !s_net.duelEndValid)
         return 0;
     if (wonLost)
         *wonLost = s_net.duelEndWonLost;
