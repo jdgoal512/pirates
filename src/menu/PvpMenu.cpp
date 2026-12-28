@@ -668,13 +668,21 @@ int RunPvpJoinFlow()
             continue; // no games yet, keep spinning
         }
         if (choice == -1 || choice == MBR_CANCELLED) {
-            // User cancelled or backed out.
+            // Escape (or the game quitting): back out.
             return 0;
         }
-        // User picked a game (choice 0..nFound-1). Join it.
+        // The options after the games: "Enter Address Manually" (choice nFound) then "Back" (anything else). The old
+        // lobby had both; the join flow's first cut handled only the game picks and dropped them.
         if (choice >= 0 && choice < v.nFound) {
             Net_CmdJoin(v.found[choice].addr);
             // The session is now joining; the next loop iteration will wait for WELCOME.
+        } else if (choice == v.nFound) {
+            char addr[PVP_ADDR_MAX + 1];
+            if (PvpEnterText("Join address:  ", true, "", addr, sizeof addr)) {
+                Net_CmdJoin(addr);
+            }
+        } else {
+            return 0;
         }
     }
 }
