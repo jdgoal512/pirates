@@ -255,6 +255,14 @@ int Net_CmdStartDuel(const NetDuelArgs* args);
 // acts on a new id (as it does on a new Net_GetArmedId); it remembers the id it last acted on, so this does not
 // clear. A new id means "the boarding forced a duel -- leave the battle and join it."
 unsigned int Net_GetDuelStart(NetDuelArgs* out);
+// The weapon the guest picked before the steel (guest side): sent once the pick is in, so the host runs the duel
+// with the weapon the guest actually drew -- DUELWPN rode the wire unused until the duel's pick block sent it. The
+// host waits for it before the fight starts (Duel's pick block holds a "waiting" box until it lands or the peer
+// goes); it rides the duel's match id, the guest's DUELSTART's, which the host's inBattleMatch is.
+void Net_SendDuelWpn(int weapon);
+// The weapon the guest picked the host received (host side): fills out and returns 1 once a DUELWPN has arrived,
+// 0 until then. Does not consume -- the host reads it once, at the duel's setup.
+int Net_GetPeerDuelWpn(int* weapon);
 
 // --- The duel sync (Phase 2b task 3): the host-authoritative duel's runtime channels. The host runs both fighters
 // at the duel's 32 Hz and streams their state; the guest sends only its own fighter's resolved move and renders the

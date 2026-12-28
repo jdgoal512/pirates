@@ -1457,6 +1457,35 @@ unsigned int Net_GetDuelStart(NetDuelArgs* out)
     return s_net.duelStartId;
 }
 
+void Net_SendDuelWpn(int weapon)
+{
+    net_ensure_init();
+    // The guest's, for the duel the authority's DUELSTART armed: the match id ties the pick to that duel (the
+    // host's receive gate matches it against its inBattleMatch, which the DUELSTART carried), and the battle's
+    // counterpart is the authority.
+    if (s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.duelStartId == 0)
+        return;
+    const NetAddr* to = net_battle_addr();
+    if (!to)
+        return;
+    NetPktDuelWpn p;
+    memset(&p, 0, sizeof p);
+    net_fill_hdr(&p.h, PKT_DUELWPN);
+    p.match = s_net.duelStartId;
+    p.weapon = weapon;
+    net_send_to(*to, &p, sizeof p);
+}
+
+int Net_GetPeerDuelWpn(int* weapon)
+{
+    net_ensure_init();
+    if (!s_net.isHost || s_net.mode != NET_MODE_CONNECTED || s_net.peerDuelWeapon < 0)
+        return 0;
+    if (weapon)
+        *weapon = s_net.peerDuelWeapon;
+    return 1;
+}
+
 // The duel sync (Phase 2b task 3): the host-authoritative duel's channels and its outcome. The guest sends its
 // fighter's resolved move once a tick (Net_SendDuelIn); the host polls the latest (Net_GetDuelIn) and runs it as
 // fighter 1's. The host sends its state of both fighters once a tick (Net_SendDuelState); the guest polls the

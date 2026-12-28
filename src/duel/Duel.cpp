@@ -987,6 +987,45 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
             } else {
                 g_duelWeapons[0] = weapon > DW_Cutlass ? DW_Cutlass : weapon;
             }
+#ifdef PIRATES_PVP
+            // The duel does not start until both sides have picked (decided 2026-12-28). The guest's pick goes to
+            // the authority now -- the host runs fighter 1 with the weapon the guest actually drew; without it the
+            // guest fought with the setup's default whatever the screen said. The host waits for the guest's pick
+            // before the fight starts: the guest's fight is state-driven, so it sits in the scene until the host
+            // streams, and the two begin together on the host's signal. The held box re-shows if answered before
+            // the pick lands (the flee head start's pattern) -- RenderFrame pumps the session, so the poll sees the
+            // pick while the box is up. The peer gone ends the wait without an outcome: the duel loop's gone-away
+            // check takes it from there, as it does mid-duel; quitting ends it too, by the loop's quit check. The
+            // Apprentice has no screen on either side (the guest runs the host's difficulty), so neither sends nor
+            // waits, and the fight keeps its defaulted weapons.
+            if (g_duelNetGuest) {
+                Net_SendDuelWpn(g_duelWeapons[0]);
+            }
+            if (g_duelNetHost) {
+                int peerWeapon = -1;
+                if (!Net_GetPeerDuelWpn(&peerWeapon)) {
+                    for (;;) {
+                        g_textFormatter.SetText("Waiting for your opponent to choose a weapon...\n");
+                        WordWrap(40, 0);
+                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1,
+                                       0, 0);
+                        if (g_bQuitting || Net_GetPeerDuelWpn(&peerWeapon)) {
+                            break;
+                        }
+                        NetView waitView;
+                        Net_GetView(&waitView);
+                        if (!waitView.peerPresent) {
+                            break;
+                        }
+                    }
+                }
+                if (peerWeapon >= 0) {
+                    // The guest's fighter fights with what the guest drew: the host's sim runs it with the weapon
+                    // (the lunge and parry timing), and the HUD names it. The clamp is the screen's.
+                    g_duelWeapons[1] = peerWeapon > DW_Cutlass ? DW_Cutlass : peerWeapon;
+                }
+            }
+#endif
         }
     } else {
         g_duelWeapons[0] = DW_Longsword;
