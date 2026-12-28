@@ -594,8 +594,17 @@ key's blink, built the flee's head start and the moored peer in port (each below
 
 **The larger items (later phases):**
 
-8. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
-   save/load. This was the original Phase 2's first task; deferred as "the big one."
+8. ~~The **per-player `g_player` refactor**~~ — **superseded** (2026-12-28): the roster model that motivated it is
+   scrapped (every joiner brings their own save), so the save-rooted session already delivers per-player character
+   data — each machine is one player, one save, and the `g_player` global *is* that player's, loaded from their own
+   career save. What multiplayer consumes of a character needs no refactor: the duel's `NetDuelSlice` is a live
+   projection of already-saved fields (special items, the fencing pick, rank, appearance) with crew/level/nation from
+   the battle and handshake, the enemy ship rides STATUS, and the overworld carries the name label and flagship
+   presence — so the slice-persistence this item parked is redundant (derived from saved data; nothing to persist).
+   Difficulty stays world-level regardless (item 4): a character is identity, the world is the unit of difficulty. If
+   a future feature ever needs indexed character data (spectators, character switching, world convergence resolving
+   per-player interactions), build it as a scoped alias refactor (`g_player` as an accessor for the current
+   character) — not a big-bang rewrite of the ~730 references across 68 files.
 9. **Peer character rendering** — done (2026-12-28). The duel half landed with Phase 2b's faithful skins,
    field-verified: the duel handshake carries each side's appearance and name, fighter 0 fights as this side's
    session character and fighter 1 as the peer's (`g_duelOpponentAppearance`, ShipBattleCore.cpp:3044-3045), and
@@ -622,8 +631,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
     overworld attack; the lobby's Start-Battle UI is gone. This reverses the deliberate "career saves never enter
     PvP" rule (NOTES 2026-12-26). What is left of it: **Stage 4 — the roster scrap** (remove ROSTER/CHOOSE, the
     device token, NetRoster, the `assigned*` fields and the dead lobby), and world convergence stays Phase 4.
-    Entangled with item 8 — the per-player `g_player` refactor, which should still NOT move difficulty into the
-    character.
+    The per-player `g_player` refactor it was entangled with (item 8) is superseded — the save-rooted session already
+    delivers per-player character data; difficulty stays world-level (item 4) either way.
 
 ## References
 
