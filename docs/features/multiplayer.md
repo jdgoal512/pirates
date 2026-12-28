@@ -63,6 +63,12 @@ instead of hanging over a puppet that will never move. With two machines the beh
 always was; the N paths become observable with a third machine. World convergence deferred (the user's call,
 2026-12-28).
 
+**The two retest items are fixed (2026-12-28, `b87fd587`):** the enemy ship is the peer's real ship (item 7 --
+the setup overwrites `enemy.type` from the counterpart's STATUS `shipType`; the field report's "the opponent's ship
+always loaded as a sloop" was the mirror doing its job, and the guns the peer really carries ride STATE either
+way), and the peer's shots no longer pass the single-player difficulty gate (at Adventurer with no captured flag
+they used to deal nothing). No wire change; both ride the next deploy.
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
@@ -489,11 +495,14 @@ key's blink, built the flee's head start and the moored peer in port (each below
   The blink now shares the prompt's gate (the function is declared in SailingLoop.h): the key lights exactly when
   pressing it would find the peer. (`g_hudClickAction` — the mouse-click HUD-button path — is dead in the original
   image too, SailingLoop.h's hover ids 8-15 set by nothing; not the report's cause, left as is.)
-- **The peer's shots pass the single-player difficulty gate — noted, undecided**: a side != 0 ball must pass
-  `rand() % 4 <= g_bPersistentFoe + g_difficulty` (or the captured-ship flag / above-Adventurer difficulty) at
-  ShipBattleCore.cpp:2056-2062 before any damage rolls; at Adventurer with no captured flag the peer's broadsides
-  deal nothing. An accessibility mechanic applied to a human peer's shots; whether PvP should skip it is open
-  (NOTES 2026-12-28).
+- **The peer's shots pass the single-player difficulty gate — fixed (`b87fd587`)**: a side != 0 ball used to have to
+  pass `rand() % 4 <= g_bPersistentFoe + g_difficulty` (or the captured-ship flag / above-Adventurer difficulty)
+  before any damage rolls; at Adventurer with no captured flag the peer's broadsides dealt nothing. An accessibility
+  mechanic applied to a human peer's shots; a PvP battle now skips the clause for them (both players are at the
+  wheel and armed the match's difficulty). The clause's `rand()` short-circuits away in PvP, shifting that machine's
+  stream — owner-authoritative damage owes no mid-battle parity. Single-player unchanged; both variants carry the
+  skip. The Apprentice cannon-disable clause (HIT_Cannon's `g_difficulty != DIF_Apprentice || side == 0`) is the
+  same class of mechanic and stays as is for now — noted, not part of the decision.
 - **The never-sunk enemy — closed, no change**: the dismasted-but-afloat ship sat at hull 76 < `WRECK_DAMAGE`
   (100), carried from the guest's save (the flagship overwrite keeps the carried hull/sail damage, per the user).
   Dismast-only ships stay afloat by the original's design, and hull hits do land (a fresh-start control battle went
@@ -545,11 +554,13 @@ key's blink, built the flee's head start and the moored peer in port (each below
    their own save); Stage 4 removes the pick paths, the device token and ROSTER/CHOOSE instead of testing them.
 6. ~~The host's own created identity persisting~~ — **superseded**: identity comes from the host's save now; there is
    no lobby-created identity to persist.
-7. The **ship-type / nation pre-battle handshake** — narrowed 2026-12-28: the nation already flows (STATUS's flag →
-   `enemy.nation`, ShipBattleCore.cpp:645) and the peer's `shipType` already rides STATUS (NetProto.h:176, fed to
-   the attack prompt at FleetAndLandmarks.cpp:1088). What is left is the battle side: `enemy.type` stays the sloop
-   mirror (ShipBattleCore.cpp:638) until the battle setup consumes `peerShipType` — the attack prompt shows the
-   peer's real ship type, while the battle it starts still mirrors a sloop.
+7. ~~The **ship-type / nation pre-battle handshake**~~ — **built (`b87fd587`, 2026-12-28)**: the nation already
+   flowed (STATUS's flag → `enemy.nation`), the peer's `shipType` already rides STATUS, and the battle setup now
+   overwrites `enemy.type` with the counterpart's real ship type (the bound `DcShipTypeCount` where it applies, the
+   sloop mirror for an out-of-range type). No handshake was needed: each side's enemy is the other's flagship, and
+   both sides read the type from STATUS — the two setups agree on their own. The guns and the maneuverability stay
+   the mirror's until the wire carries them (STATE already carries the peer's guns and turn, and the puppet is
+   pulled to them).
 
 **The larger items (later phases):**
 
@@ -586,7 +597,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `c629ff0b` (Phase 4's game layer); the foundation commits are
-  `106b73af` and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `b87fd587` (the enemy ship and the peer-shot gate); the foundation
+  commits are `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
