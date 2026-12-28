@@ -627,6 +627,10 @@ int RunPvpMenu()
 int RunPvpJoinFlow()
 {
     Net_SetWhere(NET_WHERE_PVP_MENU);
+    // The save-rooted guest always brings a character -- the career save it is about to load. JOIN must carry that
+    // (created), or the host offers its roster and waits for a CHOOSE this flow never sends: the guest spins on
+    // "Joining..." forever (the ROSTER resets the join timeout each time). The roster model is Stage 4's scrap.
+    Net_CmdSetHasCharacter(true);
     Net_CmdSetDiscovery(true);
     LoadMenuFonts();
     char text[2048];
