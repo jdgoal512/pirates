@@ -151,6 +151,13 @@ static int s_bPvpBattleHost = 0;
 static unsigned int s_pvpDuelSeenId = 0;
 static NetDuelArgs s_pvpDuelStartArgs;
 
+// The pursuer's head start after a peer's call-off (docs/features/multiplayer.md, the overworld attack's follow-up
+// 2): the "fled" box is re-shown if answered before this many ms have passed since the ABORT was seen, so the
+// fleeing side gets a real head start on the overworld map before the pursuer can re-arm and re-engage. Local only
+// (no packets, no desync surface); tunable. The "gone away" box gets no hold -- a peer that crashed or timed out
+// has nobody to give a head start to.
+static const unsigned int s_pvpFleeHeadStartMs = 3000;
+
 // The combat slice: what the duel reads from g_player beyond the handshake's appearance/name/nation (docs/features/
 // multiplayer.md Phase 2b task 1, Option A -- a narrow live slice). The battle code owns g_player, so it fills the
 // slice and hands it to the session (Net_SendDuelReq for the guest's, Net_CmdStartDuel carries the host's); the
@@ -2813,10 +2820,17 @@ int DoShipBattleCore(int forReal)
                 NetView pvpPresence;
                 Net_GetView(&pvpPresence);
                 if (Net_GetPeerAbort() != 0) {
-                    g_textFormatter.SetText("Your opponent has left the battle.\n");
-                    WordWrap(32, 0);
-                    ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0,
-                                   0);
+                    // The peer's call-off is a flee (Escape is the only way out of a net battle), so the box is the
+                    // pursuer's head start: held for a minimum s_pvpFleeHeadStartMs -- re-shown if answered before
+                    // then -- and the battle only ends after it, so the fleeing side gets a real head start on the
+                    // overworld map before the pursuer can re-arm and re-engage.
+                    unsigned int fledAt = GetElapsedTimeMs();
+                    do {
+                        g_textFormatter.SetText("Your opponent has fled.\n");
+                        WordWrap(32, 0);
+                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1,
+                                       0, 0);
+                    } while (GetElapsedTimeMs() - fledAt < s_pvpFleeHeadStartMs);
                     g_battleEndCode = BEC_Quit;
                 }
                 // The peer's state has gone stale -- they froze, crashed or went away without leaving (the session
