@@ -19,4 +19,10 @@ int RunPvpMenu();
 // cancelled. The caller then loads the guest's own save and enters the world.
 int RunPvpJoinFlow();
 
+// Hands the session this player's identity -- name, nation and character model -- from the career save that is
+// about to be loaded. The save-rooted flows call it after the save load (menu/MainMenu.cpp's host and join cases);
+// without it the session keeps its defaults ("Captain", nation 0, model 0) and the peer's name label reads the
+// default. The lobby calls it too, for a character it created.
+void PvpSyncIdentity();
+
 #endif

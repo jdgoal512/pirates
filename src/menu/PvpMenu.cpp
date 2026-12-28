@@ -64,11 +64,12 @@ struct PvpIdentity {
 };
 static PvpIdentity s_pvpIdentity = {false, "", PA_YourCharacter, NAT_Pirate};
 
-// The session's copy of who this player is: the lobby's created character when there is one, else the name from the
-// config, the flag from the allegiance (the wire's flags are the four seafaring nations', 0..4; everyone else sails
-// under the pirate flag), and the character the signup sheet chose (menu/NewGame.cpp syncs it as it is cycled; this
-// catches a loaded career's too).
-static void PvpSyncIdentity()
+// The session's copy of who this player is: the lobby's created character when there is one, else the career save's
+// -- the name the player chose, the flag from the allegiance (the wire's flags are the four seafaring nations',
+// 0..4; everyone else sails under the pirate flag), and the character model the save carries (menu/NewGame.cpp
+// syncs the model as the signup sheet cycles it; this catches a loaded career's too). The save-rooted flows call
+// it after the save load (menu/MainMenu.cpp); the lobby calls it for a created character.
+void PvpSyncIdentity()
 {
     // JOIN carries this: a created character is what the joiner means to play, so the host's roster takes it;
     // without one the host's saved slot for the device is what they play (net/NetRoster.cpp).

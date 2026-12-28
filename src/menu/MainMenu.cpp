@@ -10,7 +10,6 @@
 #include "audio/GameAudio.h"
 #include "battle/ShipBattleCore.h"
 #include "core/AssetIndex.h"
-#include "core/Remarks.h"  // DIAG (local, not for commit)
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "dance/Dance.h"
@@ -111,7 +110,6 @@ void DrawMainMenuTitle()
 void RunMainMenu()
 {
     LoadGameModels();
-    OutputDebugStringF("DIAG: RunMainMenu models\n");  // DIAG (local, not for commit)
     g_difficulty = DIF_Apprentice;
     g_joystickEnabled = 0;
     SetNavCursor();
@@ -121,7 +119,6 @@ void RunMainMenu()
         UpdateInputLogTime(false);
         input = GetInput("Menu");
     }
-    OutputDebugStringF("DIAG: RunMainMenu title done\n");  // DIAG (local, not for commit)
     for (;;) {
         g_pPauseMenu->m_open = false;
         g_pPauseMenu->m_shownPage = PMP_Status;
@@ -207,6 +204,9 @@ void RunMainMenu()
             if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
                 QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
                 QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                // The save load set the character: hand it to the session, so STATUS (and the WELCOME of any guest
+                // joining from here on) carries the save's name, nation and model -- not the session's defaults.
+                PvpSyncIdentity();
                 PushScreenState(s_careerScreenId);
                 InitializeWorld(true);
                 if (!g_bQuitting) {
@@ -227,6 +227,10 @@ void RunMainMenu()
                 if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
                     QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
                     QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                    // The save load set the character: hand it to the session. The guest joined before loading (the
+                    // join flow runs at the menu), so its JOIN carried the defaults; STATUS corrects the host's copy
+                    // with the real name and nation here (the model too, on wire version 7 and up).
+                    PvpSyncIdentity();
                     PushScreenState(s_careerScreenId);
                     InitializeWorld(true);
                     if (!g_bQuitting) {
