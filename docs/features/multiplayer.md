@@ -521,6 +521,14 @@ key's blink, built the flee's head start and the moored peer in port (each below
   Dismast-only ships stay afloat by the original's design, and hull hits do land (a fresh-start control battle went
   0 → 35); the salvo resolves in full on the victim (its own salvo loop fires the rest of the loaded guns).
   NOTES 2026-12-28. Field-confirmed 2026-12-28: ships sink under accumulated hull damage.
+- **The incoming salvo is sized by the shooter's real loaded count — fixed (`6b62d13f`)**: the victim re-simulates
+  the peer's broadside and decides the hits (owner-authoritative), but sized the salvo from the puppet's
+  locally-simulated `cannonsLoaded` — a reload ramp on the victim's clock — while the FIRE packet already carried
+  the shooter's real count (`NetShipState.loaded`), ignored. The two reload sims drift by about a latency's worth of
+  ramp, so a mid-reload broadside could come out a shot or two off on the victim's screen than on the shooter's. The
+  receive side now stamps `puppet.cannonsLoaded` from the packet before `FireCannon`, so the salvo resolved is the
+  one the shooter started. No wire change (the field already rode); single-player untouched (the PIRATES_PVP receive
+  path only).
 
 **Next big chunk — runtime-testing what is committed:**
 
@@ -610,7 +618,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `9c54fb75` (the duel's weapon-pick gate); the foundation commits are
-  `106b73af` and `a45b000c`
+- **Current PvP branch**: `pvp` branch, HEAD `6b62d13f` (the incoming salvo's loaded count); the foundation commits
+  are `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
