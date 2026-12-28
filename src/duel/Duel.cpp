@@ -2396,11 +2396,19 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
 #else
                     if (fighter.anim == DAN_Surrender && fighter.deckPos < DUEL_OPPONENT_DECK_EDGE) {
 #endif
+                        crewResult = 1;
+#ifdef PIRATES_PVP
+                        // The decision goes out before the victory scene plays inline: this path leaves the loop, so
+                        // the per-tick DUELEND below cannot fire, and without this the guest sits on its last
+                        // DUELSTATE -- frozen fighters -- through the whole epilogue until the end-of-duel backstop.
+                        if (g_duelNetHost) {
+                            Net_SendDuelEnd(crewResult, g_duelFighters[0].crew, g_duelFighters[1].crew, tick);
+                        }
+#endif
                         if (!(g_gameFlags & GF_Practice)) {
                             PlayDuelVictory(winCameraModel, stageModel, tavernInterface, smoke, fighters, crew, props,
                                             duelProps, options);
                         }
-                        crewResult = 1;
                         goto duelOver;
                     }
                 } else if (fighter.anim == DAN_Surrender && fighter.deckPos > DUEL_PLAYER_DECK_EDGE) {
@@ -2411,6 +2419,15 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                         }
                     }
                     crewResult = -1;
+#ifdef PIRATES_PVP
+                    // As above: the decision goes out at the decision, before the defeat scene plays inline (this
+                    // path leaves the loop). The GardenPool branch below continues the loop, where the per-tick send
+                    // would carry it a tick later -- sending here too ends the guest's duel one tick sooner, the same
+                    // trade the decouple makes.
+                    if (g_duelNetHost) {
+                        Net_SendDuelEnd(crewResult, g_duelFighters[0].crew, g_duelFighters[1].crew, tick);
+                    }
+#endif
                     if (g_duelLocation != DST_GardenPool) {
                         if (!(g_gameFlags & GF_Practice)) {
                             PlayDuelDefeat(loseCameraModel, stageModel, tavernInterface, smoke, fighters, enemyCrew,
@@ -3000,6 +3017,14 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     if (i == 0 && front >= 80) {
 #endif
                         if (!g_bDuelOpponentSurrenders) {
+                            crewResult = 1;
+#ifdef PIRATES_PVP
+                            // As above: the decision goes out before the victory scene plays inline (this path leaves
+                            // the loop, so the per-tick DUELEND cannot fire).
+                            if (g_duelNetHost) {
+                                Net_SendDuelEnd(crewResult, g_duelFighters[0].crew, g_duelFighters[1].crew, tick);
+                            }
+#endif
                             if (!(g_gameFlags & GF_Practice)) {
                                 if (g_duelIntro == DUEL_INTRO_RAMPARTS) {
                                     SceneModelPtr uberSword = new SceneModel(g_spCutsceneRoot, "uber_sword.kfm", 0, 0,
@@ -3011,7 +3036,6 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                                                     props, duelProps, options);
                                 }
                             }
-                            crewResult = 1;
                             goto duelOver;
                         }
                         g_duelFighters[1].flags = g_duelFighters[1].flags | DFF_FightOver;
