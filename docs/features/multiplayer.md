@@ -42,6 +42,11 @@ battle path) started the battle. What the retest left open: the duel's loser fre
 (root-caused, Next Steps below), and two list items remain unconfirmed — a simultaneous attack and
 peer-gone-while-sailing.
 
+**Field-tested again (2026-12-28, after the fix batch):** the name label over the peer's flagship (sailing and
+moored), the moored peer in port, the duel's drive-off endings (the guest's fighter ends with the host's scene) and
+ships sinking under hull damage all verified working. Still unconfirmed: an attack in each direction, a simultaneous
+attack, and peer-gone-while-sailing.
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). The
@@ -452,8 +457,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
   the loop (crew zero / front at 1760/1766, the surrender-anim variant at 3017, the crew wipe at 3115) already
   release the guest a tick after the decision. Fix, as planned: `crewResult` is set and `Net_SendDuelEnd` sent
   before the inline epilogue on the three `goto duelOver` paths — the decouple's documented trade (the guest ends
-  on the next packet, the host plays its scene as its local epilogue) extended to the drive-off endings. Retest:
-  drive the opponent off the deck edge; the guest's fighter should end with the host's scene, not after it.
+  on the next packet, the host plays its scene as its local epilogue) extended to the drive-off endings. Retested
+  2026-12-28: verified — the guest's fighter ends with the host's scene, not after it.
 - **The on-screen attack key stays dark when only the peer is in range — fixed (`1ed0a09e`)**: the field report's
   "attack button not toggling" (NOTES 2026-12-27). The keypad's numpad-5 blink read only `g_nearestShipDistance`
   (the nearest AI Ship); the peer's flagship rides STATUS and is not a Ship, so with only the peer in range the
@@ -470,7 +475,7 @@ key's blink, built the flee's head start and the moored peer in port (each below
   (100), carried from the guest's save (the flagship overwrite keeps the carried hull/sail damage, per the user).
   Dismast-only ships stay afloat by the original's design, and hull hits do land (a fresh-start control battle went
   0 → 35); the salvo resolves in full on the victim (its own salvo loop fires the rest of the loaded guns).
-  NOTES 2026-12-28.
+  NOTES 2026-12-28. Field-confirmed 2026-12-28: ships sink under accumulated hull damage.
 
 **Next big chunk — runtime-testing what is committed:**
 
