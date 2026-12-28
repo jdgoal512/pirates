@@ -59,7 +59,15 @@ void OverworldHudDraw()
 {
     String tooltip;
     unsigned int keys = 0;
-    if (g_nearestShipDistance > s_hudShipNearDistance) {
+    // The attack key blinks while a ship is near. The peer's flagship is not a Ship -- the nearest-ship distance
+    // never sees it -- so under a session the blink asks the peer directly: it lights exactly when pressing the
+    // key would find the peer (the attack prompt's own gate, sailing/SailingLoop.cpp).
+#ifdef PIRATES_PVP
+    bool shipNear = g_nearestShipDistance <= s_hudShipNearDistance || pvp_peer_in_attack_range();
+#else
+    bool shipNear = g_nearestShipDistance <= s_hudShipNearDistance;
+#endif
+    if (!shipNear) {
         keys = s_hudKeyNoShipNear;
     } else if (g_sailingFrameCount & 8) {
         keys = KPH_Num5;

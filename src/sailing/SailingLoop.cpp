@@ -250,8 +250,9 @@ static const int s_hudClickFlagship = 4;
 #ifdef PIRATES_PVP
 // The peer's flagship is an attack candidate (the overworld attack): present, in the overworld, and within the
 // attack prompt's range -- the same rough-distance units as g_nearestShipDistance. It is not a Ship -- it rides in
-// STATUS -- so the check stands apart from the nearest-ship search.
-static bool pvp_peer_in_attack_range()
+// STATUS -- so the check stands apart from the nearest-ship search. Declared in SailingLoop.h: the attack key's
+// blink (sailing/OverworldHud.cpp) shares it, so the key lights exactly when pressing it would find the peer.
+bool pvp_peer_in_attack_range()
 {
     NetView v;
     Net_GetView(&v);
