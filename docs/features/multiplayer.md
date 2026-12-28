@@ -81,6 +81,15 @@ guest runs the host's difficulty), so neither sends nor waits. The host-to-guest
 drawing of the host fighter's weapon keeps its defaulted model, and the sword models stay the nations' defaults for
 fighter 1 on both machines -- a v8 would carry the host's pick; decided to leave it.
 
+**Disengage and the boarding duel verified (2026-12-28, `ae4f76ed`, tablet vs. guest):** sailing away ends a net
+battle for both sides -- a draw, the peer's side on the abort under the flee head start above -- and the boarding
+duel fires, the ships locking and the sword duel running, so the guest-vs-guest "ships pass through each other" is
+resolved. The retest shipped the authority re-derive and a fresh tablet build together, so which change resolved the
+boarding is not isolated; the stale-authority cache class is fixed structurally either way, and the tablet runs a
+current build. It also confirms the cross-subnet guest→tablet STATE route: the tablet's counter runs on its own
+`touching` against the guest's ship, fed by the guest's STATE. Still unconfirmed: a simultaneous attack,
+peer-gone-while-sailing, and an attack in each direction.
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). On
