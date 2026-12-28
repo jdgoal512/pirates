@@ -33,9 +33,11 @@ fighters as their characters (runs 22-25); Phase 3's light presence — the peer
 (verified by eye). The roster's token/first-time-joiner paths were verified too (runs 6-7), but that model is now
 scrapped in favour of save-rooted sessions.
 
-**Not yet runtime-tested:** the save-rooted flows end to end — the host's save difficulty reaching a guest, the
-guest's own save carrying their character and flagship, and the overworld attack as the only battle path. Built and
-awaiting a .16 run.
+**Runtime-tested (2026-12-28, PC vs. tablet):** the save-rooted flows ran end to end on .16 and the SM-P613 — each
+side's own save roots its world, the peer's flagship draws on each side's map, and the overworld attack (the only
+battle path) started the battle. What the retest left open: the duel's loser freezes through the winner's epilogue
+(root-caused, Next Steps below), and two list items remain unconfirmed — a simultaneous attack and
+peer-gone-while-sailing.
 
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
@@ -232,9 +234,9 @@ character into the overworld from a lobby with no career loaded; the save-rooted
 save load ("Host/Join Local Multiplayer" → load save → straight into the world), so Set Sail and the lobby around it
 are dead code awaiting the roster scrap (Stage 4).
 
-**What is left of Phase 3**: only the .16 runtime test of the presence path under the new flows — the peer's flagship
-on each side's map, an overworld attack in both directions, and the guest's difficulty correcting to the host's after
-WELCOME. The render itself is verified by eye.
+**What is left of Phase 3**: the presence path ran under the new flows in the 2026-12-28 retest (the peer's flagship
+on each side's map; the battles came from overworld attacks). Still unconfirmed from the list: an attack in each
+direction and peer-gone-while-sailing. The render itself is verified by eye.
 
 **Deliverable**: Players are visible to each other in the overworld — each side's own world, with the peer's flagship
 sailing on it — but don't control fleets independently.
@@ -250,7 +252,7 @@ sailing on it — but don't control fleets independently.
    at once; the defender is auto-pulled in (no prompt). Since the save-rooted session the difficulty question is
    settled without new work: the guest's `g_difficulty` corrects to the host's on WELCOME, so a match armed by either
    side runs at the host's difficulty. The worlds still do not converge: each side runs the battle from the shared
-   seed. Built; awaiting the .16 run.
+   seed. Built; field-tested 2026-12-28 (the retest's battles came from it).
 
 2. **Independent fleets** — ownership is already real under the save-rooted session: each player's fleet, gold and
    character come from their own career save, and each side simulates its own ships. What is left is the shared-world
@@ -398,8 +400,32 @@ yet. All of it becomes live exactly when Phase 4 gives players fleet control and
 The phased plan above is the original (pre-implementation) outline; the work was reorganized into battle PvP first,
 then character creation, the boarding/duel chunk was pulled out of Phase 4 to complete the battle slice before the
 overworld opens (Phase 2b), Phase 3 was built as light presence, and the session was re-rooted in save files
-(2026-12-27). Phase 2b, Phase 3, the overworld attack and the save-rooted session are committed. What is actually
-left, in order:
+(2026-12-27). Phase 2b, Phase 3, the overworld attack and the save-rooted session are committed; the 2026-12-28
+field retest (PC vs. tablet) ran the whole slice. What is actually left, in order:
+
+**Open from the 2026-12-28 field retest (the live ones first):**
+
+- **The duel's loser freezes until the winner's epilogue ends — root-caused, fix not applied**: the per-tick
+  `Net_SendDuelEnd` (Duel.cpp:3600, the `27e78bcc` decouple) only fires on loop ticks, but three decision paths
+  play their epilogue inline and then `goto duelOver` (4238), skipping the loop: the opponent driven off the deck
+  edge (`PlayDuelVictory` at 2400), the player driven off (`PlayDuelDefeat` at 2416), and the opponent driven all
+  the way back at front >= 80 without the surrender option (`PlayDuelVictory` at 3007/3010). While the host is
+  inside those scenes it sends nothing; the guest re-applies its last DUELSTATE every tick — fighters frozen —
+  until the end-of-duel backstop send (4349) lands: "froze until the winner was finished". The paths that continue
+  the loop (crew zero / front at 1760/1766, the surrender-anim variant at 3017, the crew wipe at 3115) already
+  release the guest a tick after the decision. Fix: set `crewResult` and send `Net_SendDuelEnd` before the inline
+  epilogue on the three `goto duelOver` paths — the decouple's documented trade (the guest ends on the next packet,
+  the host plays its scene as its local epilogue) extended to the drive-off endings.
+- **The peer's shots pass the single-player difficulty gate — noted, undecided**: a side != 0 ball must pass
+  `rand() % 4 <= g_bPersistentFoe + g_difficulty` (or the captured-ship flag / above-Adventurer difficulty) at
+  ShipBattleCore.cpp:2056-2062 before any damage rolls; at Adventurer with no captured flag the peer's broadsides
+  deal nothing. An accessibility mechanic applied to a human peer's shots; whether PvP should skip it is open
+  (NOTES 2026-12-28).
+- **The never-sunk enemy — closed, no change**: the dismasted-but-afloat ship sat at hull 76 < `WRECK_DAMAGE`
+  (100), carried from the guest's save (the flagship overwrite keeps the carried hull/sail damage, per the user).
+  Dismast-only ships stay afloat by the original's design, and hull hits do land (a fresh-start control battle went
+  0 → 35); the salvo resolves in full on the victim (its own salvo loop fires the rest of the loaded guns).
+  NOTES 2026-12-28.
 
 **Next big chunk — runtime-testing what is committed:**
 
@@ -407,7 +433,9 @@ left, in order:
    before the save finishes), the guest's flow (discovery → pick host → own save → own world), the guest's difficulty
    correcting to the host's after WELCOME, the peer's flagship on each side's map, attacking in both directions, the
    defender's auto-pull, a simultaneous attack (the two mismatched battles and the convergence onto one), and
-   peer-gone-while-sailing.
+   peer-gone-while-sailing. The 2026-12-28 retest confirmed the save-rooted flows, the peer's flagship draw, the
+   overworld attack and the defender's auto-pull. Still unconfirmed: an attack in each direction, a simultaneous
+   attack, and peer-gone-while-sailing.
 
 **Overworld attack follow-ups (from the 2026-12-27 build):**
 
@@ -443,16 +471,20 @@ left, in order:
    their own save); Stage 4 removes the pick paths, the device token and ROSTER/CHOOSE instead of testing them.
 6. ~~The host's own created identity persisting~~ — **superseded**: identity comes from the host's save now; there is
    no lobby-created identity to persist.
-7. The **ship-type / nation pre-battle handshake** — the peer's real ship type and nation; today the enemy mirrors a
-   sloop under the peer's flag. The overworld attack made the mismatch visible: the attack prompt shows the peer's
-   real ship type, while the battle it starts still mirrors a sloop.
+7. The **ship-type / nation pre-battle handshake** — narrowed 2026-12-28: the nation already flows (STATUS's flag →
+   `enemy.nation`, ShipBattleCore.cpp:645) and the peer's `shipType` already rides STATUS (NetProto.h:176, fed to
+   the attack prompt at FleetAndLandmarks.cpp:1088). What is left is the battle side: `enemy.type` stays the sloop
+   mirror (ShipBattleCore.cpp:638) until the battle setup consumes `peerShipType` — the attack prompt shows the
+   peer's real ship type, while the battle it starts still mirrors a sloop.
 
 **The larger items (later phases):**
 
 8. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
    save/load. This was the original Phase 2's first task; deferred as "the big one."
-9. **Peer character rendering** — draw the remote player's actual model (the duel opponent and the overworld flagship
-   rider).
+9. **Peer character rendering** — the duel half is done (Phase 2b's faithful skins, field-verified 2026-12-28): the
+   duel handshake carries each side's appearance and name, fighter 0 fights as this side's session character and
+   fighter 1 as the peer's (`g_duelOpponentAppearance`, ShipBattleCore.cpp:3044-3045), and both machines draw each
+   fighter from the same .kfm. What is left: the overworld flagship's rider.
 10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
@@ -471,7 +503,7 @@ left, in order:
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `948682fb` (the save-rooted session); the foundation commits are
+- **Current PvP branch**: `pvp` branch, HEAD `27e78bcc` (the duel's decision-time end); the foundation commits are
   `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
