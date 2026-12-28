@@ -275,8 +275,10 @@ sailing on it — but don't control fleets independently.
 4. **Player names in the world** — the name showing up in the sea map like the great pirates (a Requested Expansion
    item); presence carries no name yet and the entry path applies appearance only. The save-rooted session makes this
    easier: the name is the career save's character name, and JOIN already carries it — what is missing is putting it
-   on the presence path (STATUS or WELCOME) and drawing it. Pairs with peer character rendering (the flagship rider's
-   model).
+   on the presence path (STATUS or WELCOME) and drawing it. This is the peer's identifier in the world now
+   (2026-12-28: the overworld flagship rider was dropped from the plan — the label is the original's own device for
+   the great pirates, and simpler than anchoring a character model to a moving hull; the moored peer flagship is the
+   natural first place for it).
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
@@ -492,10 +494,12 @@ key's blink, built the flee's head start and the moored peer in port (each below
 
 8. The **per-player `g_player` refactor** — true per-player character data (appearance, skills, stats, inventory) and
    save/load. This was the original Phase 2's first task; deferred as "the big one."
-9. **Peer character rendering** — the duel half is done (Phase 2b's faithful skins, field-verified 2026-12-28): the
-   duel handshake carries each side's appearance and name, fighter 0 fights as this side's session character and
-   fighter 1 as the peer's (`g_duelOpponentAppearance`, ShipBattleCore.cpp:3044-3045), and both machines draw each
-   fighter from the same .kfm. What is left: the overworld flagship's rider.
+9. **Peer character rendering** — done (2026-12-28). The duel half landed with Phase 2b's faithful skins,
+   field-verified: the duel handshake carries each side's appearance and name, fighter 0 fights as this side's
+   session character and fighter 1 as the peer's (`g_duelOpponentAppearance`, ShipBattleCore.cpp:3044-3045), and
+   both machines draw each fighter from the same .kfm. The overworld half — the flagship rider — was dropped from
+   the plan the same day (user's call): the name label above the peer's ship (task 4) is the identifier, as the
+   great pirates' labels are in the original, and the original's sailing ships carry no rider to be faithful to.
 10. **Top-pirates-list** integration, **sea-map names** (Phase 4 task 4) and **rumors** about player movements.
 11. **Phase 4 — full 4-player**: independent fleets, full state sync + world-event authority model, scaling 2→4
     (boarding and duels are done in Phase 2b; the overworld attack is done as Phase 4's first step).
