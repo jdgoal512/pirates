@@ -518,6 +518,7 @@ set(GAME_SOURCES
   src/game/GameGlobals.cpp
   src/game/GameObjects.cpp
   src/game/GameState.cpp
+  src/game/PlayerAppearance.cpp
   src/game/MonthlyUpdate.cpp
   src/dc/DcWorld.cpp
   src/dc/DcTavern.cpp
@@ -556,6 +557,7 @@ set(GAME_SOURCES
   src/menu/OptionsMenu.cpp
   src/menu/LoadSaveMenu.cpp
   src/menu/MainMenu.cpp
+  src/menu/PvpMenu.cpp
   src/sailing/SailingLoop.cpp
   src/scene/PirateCaptainEncounter.cpp
   src/scene/MaroonAndPrison.cpp
@@ -702,5 +704,8 @@ set(GAME_SOURCES
   src/sneak/SneakDemo.cpp
   src/sneak/SneakAroundTown.cpp
   src/sneak/SneakDraw.cpp
+  src/net/NetRoster.cpp
+  src/net/NetSession.cpp
+  src/net/NetSock.cpp
   src/platform/EvalTimelock.cpp
   src/platform/D3DXGuids.cpp)

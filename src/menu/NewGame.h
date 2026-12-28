@@ -17,6 +17,10 @@ enum eSignupItem {
     SI_Era = SI_Skill + 5,                // + the era: 1600, 1620, 1640, 1660, 1680
     SI_EraEnd = SI_Era + 5,
     SI_Continue = 16,
+#ifdef PIRATES_DC
+    SI_AppearanceLeft = 17,               // the appearance arrows' click regions (docs/features/player_model.md)
+    SI_AppearanceRight = 18,
+#endif
 };
 
 const int SIGNUP_CHOICE_COUNT = 5;
@@ -27,6 +31,11 @@ const int SIGNUP_FIRST_YEAR = 1600;
 const int SIGNUP_ERA_YEARS = 20;
 // The pause menu button id of the sheet's Continue button.
 const int SIGNUP_CONTINUE_BUTTON = 15;
+#ifdef PIRATES_DC
+// The appearance arrows' pause menu button ids (docs/features/player_model.md).
+const int SIGNUP_APPEARANCE_LEFT_BUTTON = 16;
+const int SIGNUP_APPEARANCE_RIGHT_BUTTON = 17;
+#endif
 
 extern int g_signupCursor;                    // the item under the cursor or the keys, -1 for none
 extern bool g_signupChoicesEnabled;           // false: the sheet asks for the name only

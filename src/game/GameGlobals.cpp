@@ -893,6 +893,12 @@ int g_duelWeapons[DUEL_FIGHTER_COUNT];
 DuelFighter g_duelFighters[DUEL_FIGHTER_COUNT];
 unsigned int g_duelMoveMask;
 bool g_duelTwoPlayers;
+#ifdef PIRATES_PVP
+bool g_duelNetHost;
+bool g_duelNetGuest;
+int g_duelOpponentAppearance;
+bool g_duelPeerGone;
+#endif
 int g_duelAnimResults[DUEL_ANIM_RESULT_COUNT];
 int g_duelIntro;
 int g_duelOpponentLevel;

@@ -40,9 +40,13 @@
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
 #include "platform/SdlHost.h"
 #endif
+#ifdef PIRATES_PVP
+#include "menu/PvpMenu.h"
+#include "net/NetSession.h"
+#endif
 
 enum {
-    MAIN_MENU_CHOICE_COUNT = 16,  // choices past the table are ignored
+    MAIN_MENU_CHOICE_COUNT = 18,  // choices past the table are ignored
     MENU_TEXT_SIZE = 100,
     MENU_TITLE_Y = 12,
     MENU_Y = 70,
@@ -56,7 +60,11 @@ enum {
 
 // The action of each choice of the menu box; a load named on the command line is choice 1.
 static signed char s_mainMenuActions[MAIN_MENU_CHOICE_COUNT] = {
-    MMA_NewCareer, MMA_LoadGame, MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
+    MMA_NewCareer, MMA_LoadGame,
+#ifdef PIRATES_PVP
+    MMA_PvpHost, MMA_PvpJoin,
+#endif
+    MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
 };
 static const float s_titleScreenSeconds = 5.0f;
 static const int s_careerScreenId = SCREEN_DRAW_ALL;
@@ -141,8 +149,15 @@ void RunMainMenu()
         int choice;
         if (g_commandLineSaveFile.Length() == 0) {
             LoadMenuFonts();
+#ifdef PIRATES_PVP
+            g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Host Local Multiplayer\n Join "
+                                    "Local Multiplayer\n Change Your System "
+                                    "Options\n Visit The Firaxis Website\n Visit The Hall Of Champions\n View "
+                                    "Credits\n Quit\n");
+#else
             g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Change Your System Options\n Visit The "
                               "Firaxis Website\n Visit The Hall Of Champions\n View Credits\n Quit\n");
+#endif
             int width = (int)MeasureTextScaled(NULL, g_strBuffer);
             g_bNoCopyrightNotice = false;
             choice = ShowMessageBox(g_hudWidth / 2 - width / 2, MENU_Y, "pauseMenuBG.dds", 0, g_msInMenu,
@@ -180,6 +195,53 @@ void RunMainMenu()
                 PopScreenState();
             }
             break;
+#ifdef PIRATES_PVP
+        case MMA_PvpHost: {
+            // Host a local multiplayer session: start the session (broadcasting for discovery), load a save (or make
+            // a new one), enter the world. The session runs in the background; guests can join anytime. The host's
+            // difficulty comes from the save and is sent to guests via WELCOME.
+            Net_CmdHost(NET_DEFAULT_PORT);
+            if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
+                QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
+                QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                // The save load set the character: hand it to the session, so STATUS (and the WELCOME of any guest
+                // joining from here on) carries the save's name, nation and model -- not the session's defaults.
+                PvpSyncIdentity();
+                PushScreenState(s_careerScreenId);
+                InitializeWorld(true);
+                if (!g_bQuitting) {
+                    PlayCareer(1);
+                }
+                // The save load set g_difficulty; tell the session so WELCOME carries it to guests.
+                Net_CmdSetDifficulty(g_difficulty);
+                PopScreenState();
+            }
+            break;
+        }
+        case MMA_PvpJoin: {
+            // Join a local multiplayer session: discover hosts, pick one, join, load own save, enter the world at
+            // the host's difficulty. The guest's world is initialized from their own save; WELCOME carries the
+            // host's difficulty, and the sailing loop applies it.
+            if (RunPvpJoinFlow()) {
+                // Joined: load the guest's own save and enter the world.
+                if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
+                    QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
+                    QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);
+                    // The save load set the character: hand it to the session. The guest joined before loading (the
+                    // join flow runs at the menu), so its JOIN carried the defaults; STATUS corrects the host's copy
+                    // with the real name and nation here (the model too, on wire version 7 and up).
+                    PvpSyncIdentity();
+                    PushScreenState(s_careerScreenId);
+                    InitializeWorld(true);
+                    if (!g_bQuitting) {
+                        PlayCareer(1);
+                    }
+                    PopScreenState();
+                }
+            }
+            break;
+        }
+#endif
         case MMA_DuelTest:
             QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
             DuelTestMenu();

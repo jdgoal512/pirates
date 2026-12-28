@@ -1,6 +1,7 @@
 #include "battle/BattleCannon.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "audio/AudioScripts.h"
 #include "audio/GameAudio.h"
@@ -22,6 +23,10 @@
 #include "game/GameState.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
+#include "net/NetProto.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 #include "quest/VillainQuests.h"
 #include "render/HudDraw.h"
 #include "render/SceneGraph.h"
@@ -92,6 +97,16 @@ static __forceinline int DuskEscapeBonus()
         bonus = 1000;
     }
     return bonus;
+}
+
+// The range a PvP battle slips away past (2026-12-28): the original's player-escape threshold -- the escape
+// hundreds (the wider firing hundreds while balls fly), less the time since a shot and the dusk bonus, in battle
+// units (the original compares range/100 against the hundreds times two). The battle loop's shipDistance is the
+// AI's range -- the same flagship-to-flagship rough distance -- so it compares against this directly.
+int PvpEscapeRange()
+{
+    int hundreds = g_sidesFiring == 0 ? s_playerEscapeHundreds : s_playerEscapeFiringHundreds;
+    return (hundreds - g_framesSinceCannonFire - DuskEscapeBonus()) * 200;
 }
 
 static __forceinline bool IsLandAhead(const BattleShip& ship, int heading)
@@ -249,7 +264,9 @@ void MoveBattleShip(int side, int slot, bool playerSteered)
     if (ship.upgrades & SU_CottonSails) {
         speed += speed / 4;
     }
-    if (side != 0) {
+    // The enemy's speed is tuned by the difficulty; the PvP puppet's is the peer's own ship's (its STATE carries it),
+    // so it is not tuned here.
+    if (side != 0 && !g_bPvpBattle) {
         if (speed > 300 && g_difficulty < DIF_Adventurer) {
             speed = (g_difficulty + 3) * (speed - 300) / 5 + 300;
         }
@@ -503,6 +520,32 @@ int FireCannon(int side, int slot, int x, int y)
     if (firstShot) {
         PlayCannonBallSound(ship.selectedShotType, &g_cannonBallSounds[side][slot][i], g_cannonBallModels[side][slot][i]);
     }
+#ifdef PIRATES_PVP
+    // The PvP battle: a broadside the player started goes out as a FIRE packet. The peer's side spawns it from the
+    // puppet at the player's ship and resolves the hits against it -- the damage is the victim's to decide
+    // (NetSession.h). The peer's own packets come back the same way; this side's shots never write the puppet.
+    if (g_bPvpBattle && side == 0 && firstShot) {
+        static unsigned int s_pvpFireSeq = 0;
+        NetShipState st;
+        memset(&st, 0, sizeof st);
+        st.x = ship.xPos;
+        st.y = ship.yPos;
+        st.heading = (unsigned int)ship.heading;
+        st.speed = ship.speed;
+        st.turn = ship.turnRate;
+        st.rudder = ship.helm;
+        st.tgthead = ship.steerHeading;
+        st.guns = ship.cannons;
+        st.crew = ship.crewCount;
+        st.hull = ship.hullDamage;
+        st.sail = ship.sailDamage;
+        st.loaded = ship.cannonsLoaded;
+        st.shot = ship.selectedShotType;
+        st.flags = ship.flags;
+        st.type = ship.type;
+        Net_SendFire(++s_pvpFireSeq, &st);
+    }
+#endif
     return -1;
 }
 

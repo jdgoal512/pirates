@@ -24,6 +24,11 @@ void EnterPort(int cityIndex);
 // After a ship moves: whether it is in view of the player (SF_InView) and its fade in or out, removing ships that
 // have been out of view too long or crowd the view; then its model, wake, smoke and flags for this frame.
 void DrawMapShip(int shipIndex);
+#ifdef PIRATES_PVP
+// Another player's flagship on this side's map (Phase 3 light presence): sailing/SailingRender.cpp draws it after
+// the flagship, from the peer's presence in the last STATUS. Nothing when the peer is absent or elsewhere.
+void DrawPeerFlagship();
+#endif
 // A ship the player can sail up to: in view, at sea and afloat.
 bool IsShipApproachable(int shipIndex);
 // Takes the ship out of the player's fleet with its share of the cargo and its crew.

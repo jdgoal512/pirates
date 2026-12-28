@@ -5422,6 +5422,373 @@ the reflection target left out, ANISOTROPIC on the water colour map (stages 2 an
   DcSharedShipKind, and every gameplay table (PoS, speed row, collision, tier, oars, crew bar) keys on her kind or
   type, untouched. Her pedia picture is unchanged for now.
 
+## 2026-12-25: the PvP net foundation (port of DENYHAX's mod, branch `pvp`)
+
+- The foundation of battle-only PvP, ported natively from DENYHAX's sidmeierspirates-pvp (MIT; attribution in
+  every file header; the extraction notes are docs/prior/pvp_notes.md). Ours-to-ours only, not wire-compatible
+  with the mod. Scope settled with the user: the session - host/join, handshake, STATUS/ping, LEAVE, LAN
+  discovery - and nothing that touches the GPU. The battle and duel chunks come after; the wire format for them
+  is already in NetProto.h so they need no format revision. Branch `pvp` off `ultimate` at f8cef0c7; committed
+  106b73af, compile-checked on the Android build only.
+- What disappears in the port: the mod's whole hook machinery (signature resolver, Steam shim, IAT/inline hooks,
+  the version.dll proxy) - we own every function, so there is nothing to hook. Its net_thread on its own thread
+  behind a CRITICAL_SECTION, with the menu's commands queued between the threads, becomes one Net_SessionTick on
+  the game thread: no locks, no command queue, the Net_Cmd* calls act at once. Its timings are kept (JOIN every
+  500 ms with a 10 s timeout, STATUS every 250 ms, peer-lost after 6 s, discovery every 1 s with a 3.5 s expiry,
+  LEAVE sent three times, port 27960).
+- What is dropped on purpose, each noted in the code: the STUN public-IP probe (LAN-first; a public match is a
+  later decision), pvp.ini persistence (settings live where the game's settings live, undecided), the
+  window-title updates (no title churn), the text_sha compatibility hash (replaced by NET_PROTO_VERSION 1; a
+  mismatch is refused with REJ_VERSION - ours is ours-to-ours, there is nothing to interoperate with), and the
+  SIO_UDP_CONNRESET ioctl (these sockets are never connect()ed, so it cannot fire there). The mod passed socket
+  error codes to its events; ours name the port instead.
+- The wire format is complete now: all sixteen packet types as packed structs in NetProto.h, sizes pinned by
+  static_asserts - in NetSession.cpp, not the header, because the header is included by builds that never compile
+  the net code and cl 13.10 has no static_assert. The plain C types (unsigned char/short/int) follow the tree's
+  habit of no <stdint.h> anywhere in src/. NetSession handles handshake/STATUS/LEAVE/discovery and ignores the
+  battle packets in its switch default; the STATE/FIRE/BOARD/DUEL* structs mirror the mod's fields.
+- Platform split, settled by reading the tree rather than guessing: _WIN32 is MSVC-only (the non-Windows builds
+  define WIN32/_WINDOWS/PIRATES_LINUX/PIRATES_ANDROID/PIRATES_MACOS but not _WIN32; precedent WinMain.cpp:1918).
+  NetSock.cpp is `#if defined(_WIN32)`: Windows takes winsock2.h, then ws2tcpip.h, then windows.h - the one safe
+  order, windows.h first would pull the old winsock.h - and POSIX takes sys/socket.h and friends directly. No
+  winshim socket layer is needed: the Android force-include chain (pirates_android.h -> pirates_linux.h -> Wine's
+  winbase.h) never pulls Wine's winsock.h, so the two worlds' declarations never meet in one translation unit.
+  NetSocket is a pointer-sized integer (fits Winsock's SOCKET and a POSIX int on x86 and x64; invalid is all-ones
+  on both); the sockets are never connect()ed, and a zeroed handle is a valid socket number on POSIX, so every
+  entry point goes through net_ensure_init() rather than relying on zero-initialisation.
+- The subsystem gates on PIRATES_PVP, as the Director's Cut gates on PIRATES_DC: whole files after their own
+  header include, so the matching build (cl 13.10) and the gate - which never define it - compile them to empty
+  translation units. The modern configs define it (pirates.vcxproj's modern PreprocessorDefinitions,
+  linux/common.cmake for Linux/Android/macOS), and ws2_32.lib joins the modern link line only; the matching
+  config needs no socket library because it links no socket symbols. Nothing calls the session yet, so it is
+  dormant everywhere it builds; the menu chunk is the first caller.
+- Compile status: the Android build (the only full build on this machine) passes with the POSIX branch - the two
+  net objects carry the real symbols, and the unity TU (NetSession.cpp + NetSock.cpp, one directory each) has no
+  static-name collisions. The Windows branch is not compile-verifiable here (no MSVC, no mingw); it rests on
+  careful reading - the winsock2 include order, the int* vs socklen_t* recvfrom lengths per branch, the u_long
+  for ioctlsocket, and (int) casts where sizeof meets an int parameter (the tree's own precedent,
+  DcVillains.cpp:332). The first Windows build is the real test of that branch.
+- Later chunks, in order, each its own commit: the PvP menu (host/join/discovery list, the NetView copy-out,
+  Net_SessionInit/Shutdown at game init/exit), the battle chunk (the puppet ship's STATE at 20 Hz, FIRE for the
+  effects, the host's armed match in STATUS), the boarding verdict, the duel lockstep (the DUEL* packets and
+  s_duelOn from the duel setting), and ABORT for when the two ships get too far apart.
+
+## 2026-12-26: the first callers - the session lifecycle and the PvP menu (branch `pvp`)
+
+- The session is no longer dormant. The lifecycle: Net_SessionInit() after LoadConfigFile in WinMain (Winsock up
+  before the first host or join pays for it), Net_SessionShutdown() at the top of ShutdownEngine - which covers
+  both exit paths, the normal one and the early g_bQuitting one - and Net_SessionTick() at the top of
+  RenderFrame. RenderFrame is the one funnel every loop draws through (the menu, the overworld, the pause screens,
+  battle, every message box), so one call drives the session everywhere, and the session's timings - the 500 ms
+  join retries, the 250 ms STATUS, the 6 s peer loss, the 1 s discovery broadcasts - ride the frame clock the way
+  the mod's 5 ms net_thread did.
+- The menu: "Play PvP" in the main menu, after "Load A Game" so the command-line load stays choice 1. Every piece
+  of it gates on PIRATES_PVP like the rest of the subsystem - the text line, the s_mainMenuActions entry, the
+  switch case. src/menu/PvpMenu.cpp/.h is the lobby: a ShowMessageBox over pauseMenuBG, rebuilt from Net_GetView
+  each pass, with one option set per session mode - idle offers host/join/back; hosting shows the port and the
+  LAN addresses with cancel/back; joining shows the address with cancel/back; connected shows the peer's name,
+  flag, address, ping and where they are, with leave/back. The join sub-screen lists what LAN discovery has found
+  as options, then "Enter Address Manually", then back.
+- The discovery list is a snapshot: found[] expires 3.5 s after the last announce, and ShowMessageBox's text is
+  set once per pass, so the list shows what was found when the screen opened - back out and in again to refresh.
+  Joining a stale address just times out after 10 s with "No answer from ...", which is clear enough.
+- The address field follows menu/NewGame.cpp's EnterShipName (the picture behind, the dialog frame, the cursor's
+  blink, the wait-for-a-key loop - GetRawInput does not block): it takes letters, digits, dots and colons, and
+  shrinks to fit as it grows the way EnterPlayerName's name does. NamePicker stays away - its grid has no cells
+  for the dots and colons an address needs - under a TextEntryScope, so the on-screen keyboard runs where there
+  is one (the tablet types addresses through it) and typed keys do not make the pad the device in use. Escape
+  cancels; an empty Enter beeps and stays open, as the signup sheet's does.
+- Network strings go in only as %s arguments, never as a format: a peer's name could hold a '%', and
+  g_textFormatter.SetText and snprintf both take formats. The lobby's text is built with snprintf into a local
+  buffer and handed to SetText as "%s".
+- Identity syncs at the door: Net_CmdSetName from g_playerName (the config's MyName; the session keeps "Captain"
+  when it is empty), Net_CmdSetFlag from g_player.allegiance - the wire's flags are the four seafaring nations,
+  0..4, so Indian, Jesuit, Venice and none sail under the pirate flag - and Net_CmdSetCharacterId from
+  g_player.appearance; NewGame.cpp syncs the character as the signup sheet cycles it, and this catches a loaded
+  career's too. Net_SetWhere(NET_WHERE_PVP_MENU) while the screen is open and NET_WHERE_MENU when it closes;
+  discovery on while open, off when it closes - discOn only drives our own broadcasts, so a host left running
+  still answers joins.
+- The session outlives the screen: back while hosting or connected leaves it running (STATUS keeps flowing, the
+  peer sees us "at the main menu"), and re-entering the lobby finds it; leave ends it. The battle chunk will set
+  NET_WHERE_BATTLE and the STATUS inBattle flag from the battle's own state.
+- Compile status: the Android build passes both ways - with PIRATES_PVP (the lobby and its callers) and without
+  it (PvpMenu.cpp an empty translation unit, the menu's eighth line gone; checked by dropping the define from
+  linux/common.cmake for one build and reverting it). That also settles the foundation entry's flagged-unverified
+  half: the gate holds in both directions now. The Windows branch of the menu code rests on the same reading
+  argument as the foundation's - no MSVC on this machine.
+- Next, the battle chunk, in the foundation entry's order. Two things it needs that the session does not have
+  yet: a host-side arm-match command (nothing sets s_net.armed - STATUS echoes it to the guest, but no code
+  starts a match), and the guest acting on a new armed.id. Then the puppet ship: the peer's STATE at 20 Hz read
+  into the battle's ship record, FIRE for the effects, ABORT when the ships get too far apart or a side leaves.
+- One correction to docs/features/multiplayer.md, flagged rather than edited: its Phase 1 task 3 says player
+  position sync is "already in STATUS packet" - it is not. NetPktStatus carries no position; overworld flagship
+  presence, the top pirates list and the rumors all wait on a position sync the wire format does not have yet,
+  and those are Phase 3's own work. The menu chunk is what Phase 1's battle PvP hangs on, and it is in.
+
+## 2026-12-26: the session's battle plumbing - armed matches and STATE/FIRE/ABORT (branch `pvp`)
+
+- The session now carries the battle chunk's packets, so the chunk itself is pure battle logic. The host arms a
+  match - Net_CmdArmMatch(seed, difficulty): an id from the session's counter (0 skipped, the wire's 0 means none),
+  the seed and the game's eDifficulty (0..4, not the mod's three), and the host's mirror flag - and STATUS goes out
+  at once rather than on the 250 ms tick, the guest waiting to start. The guest polls Net_GetArmedId and acts on a
+  new id; the peer going
+  clears the armed match (net_reset_peer), as it clears the battle's receive side with it.
+- The damage model, settled here because the mod never mapped it (its hit resolution is one of the two things its
+  notes say were never resolved, docs/prior/pvp_notes.md:35): **owner-authoritative**. Each side owns its own
+  flagship: it sends that ship's state at 20 Hz (Net_SendState, throttled inside the session), hull, sail, crew,
+  guns, loaded and shot included, and the peer's puppet snaps its damage fields to whatever arrives. The shooter's
+  cannonball simulation against the puppet is effects only - muzzle flashes, impacts on the puppet - and never
+  writes the puppet's damage. The victim's side resolves the incoming fire: FIRE packets (Net_SendFire, one per
+  broadside, carrying the firing ship's state at the shot; Net_ReadPeerFires copies the unread ones out oldest
+  first from a 16-deep ring) tell the victim's battle that a broadside was started and from where, and the victim's
+  own cannonball physics resolves the hits against its own ship. So a ship's hull is decided on exactly one machine
+  - the one that owns it - and the two sides can never disagree about it; the mod's per-PC broadside spread
+  divergence (docs/prior/pvp_notes.md:42) stops mattering, because each side only ever simulates the broadsides
+  fired *at* it, with its own spread, and the shooter sees the result in the owner's next STATE.
+- What that costs, said plainly: the shooter does not see its own hits land until the victim's STATE arrives
+  (~50 ms plus the ping), and a shot the shooter's simulation shows as a miss can land anyway (the victim's spread
+  differs) - the standard state-sync trade, and the one the mod's design implies anyway once its puppet pose comes
+  from the network. STATE carries the wind too: the two battles' wind random walks diverge, and the puppet's drift
+  between states is read against the sender's wind.
+- ABORT is one packet either way (Net_SendAbort; Net_GetPeerAbort is one-shot, reading clears) for the calls the
+  mod's hook_AIDecide made - the ships too far apart, the peer leaving mid-battle. The battle chunk ends the battle
+  on it with the mod's message; the session never ends a battle by itself, it only reports. inBattleMatch gates the
+  three packets both ways - a packet for another match is dropped - and STATUS carries it as the inBattle flag and
+  the battleMatch id, so the lobby and the peer's screen can see a battle under way.
+- Both gate configurations compile (with and without PIRATES_PVP); the chunk that drives this API - the seeded
+  battle setup, the puppet, the FIRE effects, the call-offs - is the next commit.
+
+## 2026-12-26: the battle chunk and the menu's start - seeded setup, the puppet, FIRE/ABORT (branch `pvp`)
+
+- The battle itself is in. DoPvpBattle(matchId, seed, difficulty) (battle/ShipBattleCore.cpp) runs
+  DoShipBattleCore(0) under the armed match: it sets g_bPvpBattle and g_pvpMatchSeed, puts the session in
+  battle (Net_CmdSetInBattle, NET_WHERE_BATTLE), and on the way out sends the ABORT, takes this side out of
+  battle, disarms (host only, a no-op on the guest) and returns to NET_WHERE_PVP_MENU. The menu's host path
+  (PvpMenu.cpp): Start Battle on the connected lobby asks the simulator's own three-option difficulty question
+  (Argh! / Aaargh!! / Aaaaaaaaaargh!, 0..2), arms the match with a seed from the clock, and runs it. The guest's
+  connected lobby spins on the armed match instead: the box times out every 250 ms - a STATUS's period, and
+  ShowMessageBox ticks the session through RenderFrame - so the loop can check between draws, and it runs
+  DoPvpBattle when Net_GetArmedId shows an id it has not played yet (the guest's armed copy is overwritten by
+  every STATUS, so it tracks the last id it acted on). DoPvpBattle disarms on the way out, so the match is
+  spent and the next arm is a new id for both sides.
+- The setup is seeded and identical on both sides: srand(g_pvpMatchSeed) after BeginBattleScene - which reseeds
+  for its own models - and before the battle's first draw, so the enemy type roll, the nation, the crew and the
+  extra-crew draw are the same numbers on both PCs. The puppet's cosmetic fields are overwritten after those
+  draws, keeping the rand stream in step: Phase 1 mirrors the enemy to the player's sloop, under the peer's flag
+  (the enemy's real ship type and the peer's nation need a pre-battle handshake - a later chunk). What the
+  gameplay draws after the setup diverges, and the STATE packets settle it.
+- The puppet (side 1) is driven by the peer's STATE, not the ship AI: RunBattleShipAI is skipped for it,
+  MoveBattleShip dead-reckons it from the peer's last state (helm, turn, speed), and the frame's puppet-apply
+  closes the drift - position and heading lerp a quarter of the gap a frame, snapping past 50000 units (a rejoin,
+  or the two coming apart) - while the damage fields (hull, sail, crew, guns, loaded, shot) snap straight to what
+  the peer's PC owns. The puppet's local hull step-up and the difficulty speed scaling are skipped for it, and its
+  hull and sails show the damage the STATE carries. The wind rides the STATE too but is not applied to the puppet
+  tonight: the two battles' wind random walks diverge, and the 20 Hz snap corrects the drift (a later chunk reads
+  the puppet's drift against the sender's wind properly).
+- The damage model runs as the plumbing entry settled it: the player's own shots are effects only against the
+  puppet - the hit block's damage switch is skipped for side 0 under g_bPvpBattle, so the shooter's cannonballs
+  flash and impact but never write the puppet's hull - and FireCannon sends the player's started broadsides
+  (firstShot) as FIRE packets. The peer's broadsides arrive as FIRE packets; the battle spawns them from the
+  puppet (FireCannon(1, 0, -1, -1), which auto-targets this side's ship) and resolves the hits against it, so the
+  victim decides its own damage and its STATE carries the result home. A ship's hull is decided on exactly one
+  machine - the one that owns it.
+- The battle ends on the peer's ABORT (the mod's message), on the peer's state going stale past 4 s (they froze
+  or went away without leaving; the session would drop them at 6 s, which would leave the battle hanging over a
+  puppet stuck where it was), or on a sinking. No play-again question and no boarding melee in PvP: the ships
+  collide and part (the boarding counter never starts, so the capture and its own play-again dialog are
+  unreachable), BEC_PlayAgain is never set, and the battle's loop runs once. Both gate configurations compile.
+- Where the branches stand: `ultimate` @ 5a118805 (the Director's Cut's Galleass oars back to 150) and `pvp` @
+  7aaab8d0 diverged at 581af39e; the merge is the user's call and was not made overnight. The Windows branch of
+  the net and menu code is not compile-verifiable here (no MSVC on this machine); the first Windows build is the
+  real test, as with the menu chunk.
+- To test: two instances on one machine - host one, join the other to 127.0.0.1:27960 (LAN discovery finds it on
+  the same subnet, or the address is typed by hand). Cross-subnet - Windows and the tablet on different subnets -
+  needs the address typed by hand, because discovery is a same-subnet broadcast; on the tablet that runs through
+  the on-screen keyboard (TextEntryScope), which is the pad-only gap, and a WireGuard route between the two is
+  the plan for it.
+- Later chunks, flagged here so they are not lost: the enemy's real ship type and the peer's nation (a
+  pre-battle handshake; Phase 1 mirrors the sloop); the winner's victory screen on the peer - today the ABORT's
+  "opponent has left" stands in for it, and which message a side sees, the sinking's or the ABORT's, is a race on
+  the wire; the salvo size - one FIRE packet per broadside, so the victim spawns one cannonball per incoming
+  broadside, and salvos land small but symmetric; and the narrow race where the guest's session drops between the
+  host's arm and the guest's spin, leaving the host's puppet stateless - its battle would hang, and the 4 s stale
+  check does not cover "no state ever".
+
+## 2026-12-26: the Windows test - the lobby's text fix, two net bugs, Escape in a net battle (branch `pvp`)
+
+- The lobby text, corrected: the entry above says the lobby's built text was "handed to SetText as \"%s\"". It was
+  not, and SetText could not have done that: g_textFormatter.SetText is the game's own formatter, not printf - its
+  format uses @ tokens, and a coincidental "%s" came out literally on screen, which the first headless Windows run
+  showed. RunPvpMenu now copies the built text straight into g_strBuffer (strncpy plus the terminator) and measures
+  it with MeasureTextScaled. The peer-name rule still holds for snprintf; nothing peer-supplied reaches a format
+  string.
+- Arm/disarm while connected: Net_CmdArmMatch and Net_CmdDisarmMatch were checking for NET_MODE_HOSTING, but the
+  menu calls them once the guest is connected (NET_MODE_CONNECTED, peer present). The box now also refreshes while
+  waiting: hosting, joining, a connected guest waiting for the arm, and the join list while it is empty each spin
+  with a 250 ms timeout (the status period) so the loop can see a login, the ping or a new armed id; the connected
+  host's box freezes once ping reads so its highlight persists. All the lobby boxes pass defaultOption -1.
+- The packet receive timeout, a real bug the Windows run exposed: Net_SessionTick took t = Net_NowMs() at the top,
+  then packet handling stamped s_net.lastRecv = Net_NowMs() later in the same tick. Whenever the clock ticked
+  between the two reads, the unsigned t - lastRecv wrapped to ~4 billion and the next check declared "Lost the
+  connection" - on the first run it dropped both sides right after the JOIN/WELCOME, and the guest's 500 ms join
+  retry reconnected at the 6 s mark. The test is now the signed difference, (int)(t - s_net.lastRecv) > 6000, the
+  same wrap-safe style Net_GetPeerState uses.
+- Escape in a PvP battle no longer opens the System Options pause menu: that menu blocks the battle loop, so this
+  side stops sending STATE and the peer's 4 s stale check calls the match off, and its Abandon/Quit Game entries
+  return past DoPvpBattle's ABORT and disarm. Escape in a net battle now sets BEC_Quit and leaves through
+  DoPvpBattle - ABORT to the peer, disarm, back to the PvP lobby. Single-player is unchanged.
+- A rematch in the same session read the previous battle's STATE: Net_CmdSetInBattle(non-zero) now clears the
+  battle receive side (peerStateAt, the fire ring, peerAbortMatch, the 20 Hz state throttle). Without that the
+  first frame of battle 2 had an age of 4-7 s and both sides got "Your opponent has gone away." at once.
+- The Windows test itself: `python build.py --dev -p x64` on .16, two instances in build\pvp\{host,guest}
+  launched detached via WMI (/headlesstest /script=host.txt|guest.txt, 6 s stagger). Walked the whole loop:
+  host Host A Game (hosting box refreshes, reports both LAN addresses) -> guest Play PvP -> Join A Game (LAN
+  discovery lists Incognito) -> pick host -> connected (ping 0-1 ms, host box freezes) -> host Start Battle ->
+  Argh! -> arm id 1 seed 33062 -> both sides enter the same seeded battle (Pirate Sloop 12 guns, crew 83 vs
+  Spanish Sloop, the mirror sloop under the peer's flag) -> state at 20 Hz with puppet ages 2-53 ms and the puppet
+  tracking the peer's ship -> host fires twice (FIRE seq 1-4) and guest spawns incoming broadsides on each
+  (rxFIRE 1-4) -> host Escape leaves battle 1 (ABORT, disarm id 1, lobby), guest gets "Your opponent has left the
+  battle.", Enter returns to lobby -> host starts battle 2 (arm id 2 seed 76558), guest's lobby sees the new id
+  and enters on its own -> both sync from frame one, both fire (host tx seq 5-6/rx guest seq 1-2, guest rx seq
+  5-6/tx seq 1-2), and the battle kept syncing for another ~3 minutes after the script ended. Build output
+  pirates64.exe + pdb copied to both run dirs; the exe is not in the repo.
+- Flagged for the user, not changed in the repo: .16 runs headless in session 0 with no logged-in display, so
+  stock d3d9 cannot create a device; the two test run dirs carry DXVK 3.2.1 plus dxvk.conf with
+  d3d9.enumerateByDisplays = False (test-only). The retail game on .16 would hit the same wall with no logged-in
+  display. A key pressed near a 250 ms spin timeout can be lost because ShowMessageBox calls FlushInput on entry
+  and exit - the test scripts avoid keys while the box spins; holding the highlight across spins would be a later
+  menu fix. The guest keeps LAN discovery broadcasting while connected and in battle (four DISCOVERs a second reach
+  the host); harmless noise, but Net_CmdSetDiscovery(false) on joining would stop it. The victory/winner screen is
+  still the ABORT's "opponent has left" on the peer, as the previous entry flagged; Escape exercises that path.
+- Both gate configurations still compile the same way; the Windows DIAG logging used for this run is local-only
+  and uncommitted (src/core/Remarks.cpp, CityEconomy.cpp, MainMenu.cpp, PvpMenu.cpp, NetSession.cpp,
+  ShipBattleCore.cpp, BattleCannon.cpp, HeadlessScript.cpp, WinMain.cpp).
+
+## 2026-12-26: Phase 2's first chunk - the character created in the PvP lobby (branch `pvp`)
+
+- The lobby's idle screen gains Create Character (option 2: Host / Join / Create Character / Back). The name is
+  typed like the signup sheet's - prefilled with the session's name, letters, digits and spaces, the empty Enter
+  beeping and staying - and then a cycler picks the character (Left/Right, the signup sheet's pool,
+  game/PlayerAppearance.h) and the nation (Up/Down, the wire's five flags). Enter accepts, Backspace retypes the
+  name, Escape backs out without touching what the session sends. The accept writes the session's identity - the
+  name, flag and characterId JOIN/WELCOME and STATUS already carry - and PvpSyncIdentity prefers it over the
+  career's and the config's. The peer's connected box now shows their Character line beside Flag and Player; the
+  battle's enemy nation follows the flag as it always did. The pick lives as long as the process: nothing saves it
+  yet, and the career keeps its own ship, skills and save - this is who the session says the player is.
+- PvpEnterAddress generalised to PvpEnterText (prompt, the address's dots and colons or a name's spaces, a
+  prefill): the address field is the one caller's old shape. The cycler's box is drawn by hand over the menu's
+  picture - ShowMessageBox cannot see the arrow keys - sized to its widest line and shrinking to fit, the address
+  field's way; the lobby's box itself is untouched.
+- The Windows test (run6b, two instances on .16 as before): the host created Blackbeard/English (DIAG
+  `PvpMenu created name=Incognito character=1 flag=1`), hosted; the guest typed onto its prefilled name, created
+  Bart Roberts/Pirate (`character=2 flag=4`), joined from the LAN list. The host's box read
+  `Player: Incognitoxx / Character: Bart Roberts / Flag: Pirate`, the guest's `Player: Incognito /
+  Character: Blackbeard / Flag: English`, ping 0 ms, STATUS steady. The clean copy (no DIAG) builds on .16 with
+  zero errors; the file is PIRATES_PVP-only, so the without-the-define gate is unchanged.
+- A test-harness quirk the run exposed, flagged not fixed: a script's character key types twice on Windows.
+  HeadlessScript posts WM_CHAR itself and the game's message loop's TranslateMessage makes one from the
+  WM_KEYDOWN too, so `key x` arrived as "xx" (the guest's name shows it). Linux/macOS post the pair in one step
+  for the same reason (the SDL host runs no TranslateMessage). Either branch could stop posting the character and
+  let the other side make it; that is HeadlessScript's business, not the menu's.
+- What Phase 2 still owes, per docs/features/multiplayer.md: the per-player refactor of g_player (the big one),
+  the created identity's persistence, and the remote character actually drawn - the duel's opponent and the
+  overworld's flagship rider, which land with the boarding duel and Phase 3. The wire already carries everything
+  this chunk sends.
+
+## 2026-12-26: Phase 2's second chunk - the host's character roster (branch `pvp`)
+
+- The host is the save authority for the characters on it (docs/features/multiplayer.md): a roster in
+  PvpRoster.ini beside the saves - never a career save, so joining never touches the client's own single-player
+  data - holds the saved characters, keyed by the device token in PvpDevice.ini. The token is 16 hex digits, made
+  on first run from a local xorshift seeded by the clock and the tick count - deliberately not rand(): the token
+  is made lazily, possibly mid-game, and the game's RNG must not move under it. It is a LAN bearer token, not a
+  credential (the user's own caveat when this was designed): anyone holding the file plays the character.
+- The wire (NET_PROTO_VERSION 2, a mismatch refused with REJ_VERSION): JOIN carries the token, the flag and
+  `created`; WELCOME carries the assigned identity back. A token that matches a slot loads it as itself - the
+  host's save is the authority - unless the joiner made its character this session (`created`), when the joiner's
+  identity takes the slot; a token with no slot is made from what the joiner brought. The guest applies the
+  assignment over what it sent, and the lobby syncs its copy of the identity from the view; the host's view of the
+  peer is the assigned identity too, since STATUS carries no character id and JOIN is the only place it could be
+  set. The roster's list and empty-slot selection is the follow-up chunk - a first-time joiner auto-creates its
+  slot from JOIN until then.
+- The unity build bit twice here, both found by the .16 build and both fixed. NetRoster.cpp's ini chain pulls
+  game/GameTypes.h and its <windows.h> in, and the unity build merges it into the net translation unit ahead of
+  NetSession.cpp - so winsock's BSD-compat macros (WinSock2.h's `s_net = S_un.S_un_b.s_b1`, plus s_host/s_impno/
+  s_lh) reached the session's `s_net` variable before it compiled and clobbered it. The earlier TU only worked
+  because NetSession.cpp compiled before anything pulled winsock in; winsock2.h itself defines the macros, so
+  include order was never the fix - NetSession.cpp now undefs them, and NetRoster.cpp takes winsock2.h before any
+  windows.h so the old winsock.h does not collide with NetSock.cpp's winsock2.h further down the TU. And
+  IniFile::PutInt/SetInt take `const int*`, not values.
+- The Windows test (run7, two phases on .16, My Games\{host,guest} fresh): phase 1 - the guest created Bart
+  Roberts/Pirate (`Incognitoxx`), joined; the host's DIAG read `roster slot=0 ... created=1`, PvpRoster.ini was
+  written (Count=1, Token0=b568d7ad3b0f8535, Name0=Incognitoxx, Character0=2, Flag0=4) and the guest's
+  PvpDevice.ini carried the same token; the host's box read `Player: Incognitoxx / Character: Bart Roberts /
+  Flag: Pirate`. Phase 2 - both restarted; the host hosted directly (no creation) and the guest joined directly
+  (no creation); the host's DIAG read `got JOIN name=Incognito` then `roster slot=0 name=Incognitoxx char=2
+  flag=4 created=0` - the saved slot kept - and the guest's read `welcome assigned` and `PvpMenu identity
+  assigned name=Incognitoxx char=2 flag=4`; the host's box again showed the saved character. A returning player
+  is loaded as themselves, which is what the previous entry's "the created identity's persistence" owed.
+- A harness quirk the first phase-2 attempt exposed: the lobby has no initial highlight, so the first `down` is
+  option 0 (Host A Game) - one down tried to host on the port the host already held and never reached Join; Join
+  takes two downs (that attempt sat in the lobby the whole run). Same family as the previous entry's highlight
+  notes.
+- The clean copy (no DIAG) builds on .16 with zero errors; the .16 DIAG edits were restored after. The Windows
+  DIAG logging stays local-only and uncommitted on both machines (the same nine files as the previous entry).
+- What Phase 2 still owes: the roster's list/selection screen (the follow-up chunk), the per-player refactor of
+  g_player (the big one), the host's own created identity persisting (the roster keys joiners; the host's
+  character is still process-scoped - it never sends a JOIN, so it never makes a PvpDevice.ini), and the remote
+  character actually drawn - the duel's opponent and the overworld's flagship rider. The deferred pre-battle
+  handshake (the peer's real ship type and nation) is still deferred.
+
+## 2026-12-26: Phase 2's third chunk - the roster's list and selection (branch `pvp`)
+
+- The guest-side half of the roster (docs/features/multiplayer.md): when a joiner's device token matches no slot
+  and it made no character this session, the host offers its roster instead of auto-creating, and the joiner
+  picks - a saved character to take over, a new one while a slot is free, or back. The trigger is token-miss +
+  created=0 only; a token that hit, or a joiner that created a character, is still assigned without being asked.
+- Wire version 3: PKT_ROSTER (host->guest: the count, the free count, and 8 x 27-byte entries - name, character
+  id, flag, and a runtime-only inUse that is never true at a join) and PKT_CHOOSE (guest->host: the slot, -1 to
+  make a new character from the identity the joiner kept in JOIN). NET_ROSTER_MAX moves to NetProto.h so both
+  sides share it; NetRosterEntry/NetPktRoster/NetPktChoose carry static_asserts (27/240/20 bytes) and the
+  600-byte receive buffer still fits the ROSTER.
+- A take-over plays the slot's identity but does not re-key the slot - the slot stays under its original token, so
+  this is per-session play, not ownership theft; a returning player's device still loads it. Making a new
+  character is the exception: Net_RosterAssign re-keys the pending joiner's token onto the new slot, so the next
+  join with that token loads it. The host's view of the peer (peerName/peerCharacterId/peerFlag) is set from the
+  assigned identity - the same thing WELCOME carries - through a net_welcome helper the auto-assign and
+  pick-resolve paths share, so the host's lobby shows the player as the character it plays; the slot's in-use
+  bookkeeping stays with the caller.
+- Reliability rides the join's own shape. While the guest browses (chooseSlot still -2), its 500 ms JOIN re-send
+  keeps going out, which re-offers the roster, keeps the host's wait alive, and resets joinStarted so browsing
+  never trips the join's own timeout. Once a slot is picked, CHOOSE retransmits about every 500 ms with its own
+  10 s deadline, and the host, which has heard nothing for 15 s, drops the pending joiner (net_reset_peer) and
+  goes back to waiting. Back or Cancel on the pick sends LEAVE - net_do_leave now covers the JOINING+selecting
+  state - so the host's wait ends at once instead of running out the deadline.
+- The host counts the pending joiner as its peer: a host awaiting a choice treats the joiner's keepalive JOIN as
+  from the peer (fromPeer), so it refreshes the wait rather than resetting the peer, and it hears the CHOOSE.
+  Without this every keepalive JOIN reset the pending selection and the CHOOSE never arrived.
+- run8 -> run9: the pick's box must not spin while the player browses. ShowMessageBox rebuilds its text on every
+  spin iteration, and the rebuild takes the highlight away - a 250 ms spin cycle orphaned the down and landed the
+  enter on a box with nothing selected (run8: the enter came back MBR_CANCELLED, the handler read it as Back, and
+  the joiner left with LEAVE). The join list already avoids this by staying put once the games are found; the
+  pick does the same now - it spins only while waiting on the host (before the roster arrives, and after the pick
+  while the answer is on its way) and stays put while the player chooses. A spin=1 pass line during CHOOSE looked
+  like a contradiction until it read as what it was: a state=LOBBY pass from before the roster arrived - the
+  first spin, which is correct.
+- Verified in run9 on .16: a guest with a fresh device token (PvpDevice.ini deleted) joins a host holding one
+  saved character (slot 0: Incognitoxx/Bart Roberts/Pirate). The host's DIAG read `got JOIN fromPeer=0` ->
+  `offered roster`, then the keepalive JOINs as `fromPeer=1` (refresh, not reset), then `choose slot=0 chosen=0
+  name=Incognitoxx char=2 flag=4`, then `peer connected`. The guest's box showed the pick (Incognitoxx (Bart
+  Roberts, Pirate) / New Character / Back), its down+enter landed on the stationary box, and after the WELCOME
+  both lobbies agreed: the guest saw "You joined Incognito's game", the host saw "Incognitoxx joined your game /
+  Bart Roberts / Pirate", with the ping flowing and Start Battle offered. The clean copy (no DIAG) builds on .16
+  with zero errors.
+- Phase 2 still owes: the per-player refactor of g_player (the big one), the remote character actually drawn (the
+  duel's opponent and the overworld's flagship rider), and the deferred pre-battle handshake (the peer's real ship
+  type and nation). The host's own created identity still does not persist - the roster keys joiners, and the
+  host's character is process-scoped (it never sends a JOIN, so it never makes a PvpDevice.ini); run9's guest box
+  showed the host's default identity until it creates one.
+
 ## 2026-12-26: the Galleass's downwind band eased - the heavy warships' top, no frigate pace (DC)
 
 - The Galleass's 146-191 degree band (PoS columns 7-9) came in at a frigate's 7, the one sail stat she shared

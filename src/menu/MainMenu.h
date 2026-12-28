@@ -4,7 +4,10 @@
 // The main menu: what the game runs from the title screen until it ends (PiratesApp::Idle).
 
 // The main menu's options, by the action each runs. The menu shows seven (the first seven choices of
-// s_mainMenuActions); the rest are developer screens no choice reaches.
+// s_mainMenuActions); the rest are developer screens no choice reaches. With PIRATES_PVP the menu shows eight:
+// "Play PvP" joins the list after "Load A Game" (MMA_Pvp, the PvP lobby, menu/PvpMenu.h). With the save-rooted
+// session (2026-12-27), the lobby is replaced by two items: MMA_PvpHost (host a session, load a save, enter the
+// world) and MMA_PvpJoin (discover hosts, join one, load own save, enter the world at the host's difficulty).
 enum eMainMenuAction {
     MMA_NewCareer = 0,
     MMA_DuelTest = 1,
@@ -21,6 +24,9 @@ enum eMainMenuAction {
     MMA_HallOfChampions = 12,
     MMA_Options = 13,
     MMA_Credits = 14,
+    MMA_Pvp = 15,
+    MMA_PvpHost = 16,        // host a local multiplayer session: start the session, load a save, enter the world
+    MMA_PvpJoin = 17,        // join a local multiplayer session: discover, pick host, load own save, enter world
 };
 
 // "Pirates!.bik" again, on black, then the sky colour back (the menu's timeout, when one is set).

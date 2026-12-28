@@ -25,6 +25,10 @@
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
 #include "menu/PauseMenu.h"
+#include "net/NetProto.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 #include "platform/MovieAndGamepad.h"
 #include "platform/WinMain.h"
 #include "quest/VillainQuests.h"
@@ -132,6 +136,60 @@ static const int s_noEnemyRange = 999999;
 static const int s_barrelGold = 50;
 // Each frame takes at least this long with GF_DebugMode.
 static const int s_debugFrameMs = 100;
+
+// The PvP battle (ShipBattleCore.h): DoPvpBattle sets these while a net battle runs; the non-PvP build never does,
+// so every check below falls to the battle's usual course.
+int g_bPvpBattle = 0;
+int g_pvpMatchSeed = 0;
+// This side's net battle holds the duel's authority (DoPvpBattle sets it -- the lower-slot duelist, so the host in
+// a host-vs-guest battle, the lower-slot guest in a guest-against-guest one). The boarding keys off it: the
+// authority's boarding counter runs and forces the duel, the other side's does not -- it breaks out on the DUELSTART
+// instead.
+static int s_bPvpBattleHost = 0;
+// The battle counterpart's slot when s_bPvpBattleHost was cached (DoPvpBattle sets it, the way out clears it): the
+// net layer's STATUS self-heal can correct the counterpart after that cache -- Net_CmdSetInBattle's last resort is
+// the first peer, the host -- and the boarding gate re-derives the authority off this when it moves.
+static int s_bPvpBattlePeerSlot = -1;
+// The match this side's net battle runs (DoPvpBattle sets it, clears on the way out): the gone-away check compares
+// the counterpart's battle match against it -- a counterpart the STATUS says is in a different battle has left this
+// one (a contested defender picked another attacker's match, or a both-attack pair split), and the battle calls
+// itself off rather than hang over a puppet that will never move.
+static unsigned int s_pvpBattleMatch = 0;
+
+#ifdef PIRATES_PVP
+// The duel start the guest has acted on (its battle loop's poll): a new match id forces the duel, as a new armed id
+// starts a battle (PvpMenu's lastArmed). And the setup the DUELSTART carried, for the poll to hand the duel block.
+static unsigned int s_pvpDuelSeenId = 0;
+static NetDuelArgs s_pvpDuelStartArgs;
+
+// The pursuer's head start after a peer's call-off (docs/features/multiplayer.md, the overworld attack's follow-up
+// 2): the "fled" box is re-shown if answered before this many ms have passed since the ABORT was seen, so the
+// fleeing side gets a real head start on the overworld map before the pursuer can re-arm and re-engage. Local only
+// (no packets, no desync surface); tunable. The "gone away" box gets no hold -- a peer that crashed or timed out
+// has nobody to give a head start to.
+static const unsigned int s_pvpFleeHeadStartMs = 3000;
+
+// The combat slice: what the duel reads from g_player beyond the handshake's appearance/name/nation (docs/features/
+// multiplayer.md Phase 2b task 1, Option A -- a narrow live slice). The battle code owns g_player, so it fills the
+// slice and hands it to the session (Net_SendDuelReq for the guest's, Net_CmdStartDuel carries the host's); the
+// session never touches g_player, as it never touches the battle's ships. The guest sends its slice once it is in the
+// battle, so the host holds it ready for the duel the boarding forces.
+static void pvp_fill_duel_slice(NetDuelSlice* s)
+{
+    memset(s, 0, sizeof *s);
+    s->pistols = (unsigned char)g_player.specialItems[IT_Pistols];
+    s->armour = (unsigned char)g_player.specialItems[IT_Armor];
+    s->fencingShirt = (unsigned char)g_player.specialItems[IT_FencingShirt];
+    s->swords = (unsigned char)g_player.specialItems[IT_Swords];
+    s->fencingSkill = (g_playerSkill == PS_Fencing) ? 1 : 0;
+    int nation = g_player.allegiance;
+    s->rank = (nation >= NAT_Spanish && nation <= NAT_Dutch) ? (unsigned char)g_player.promotions[nation] : 0;
+    // The duel's crew and level ride the duel args (the host sets them from the battle and the handshake), not the
+    // slice; the slice's level stays 0.
+    s->level = 0;
+    s->appearance = (unsigned char)g_player.appearance;
+}
+#endif
 
 // What a cannonball's hit does (hitEffects).
 enum eHitEffect {
@@ -393,6 +451,11 @@ int DoShipBattleCore(int forReal)
 #else
         SetCursor(oldCursor);
 #endif
+        // The PvP battle: no title, no controls tutorial and no difficulty question -- the armed match carries the
+        // difficulty (DoPvpBattle set g_difficulty) and both players are at the wheel already.
+#ifdef PIRATES_PVP
+        if (!g_bPvpBattle) {
+#endif
         g_textFormatter.SetText("Pirates!! Console Ship Battle");
         g_hudTextSize = 150;
         DrawHudText(NULL, g_strBuffer, g_hudWidth / 2, g_hudHeight / 2, g_hudTextSize, -1,
@@ -449,6 +512,9 @@ int DoShipBattleCore(int forReal)
 #endif
             return 1;
         }
+#ifdef PIRATES_PVP
+        }
+#endif
         g_pWater->Show();
         g_cameraTargetX = (g_cityStats[s_simulatorCity].xPosLo + 1) * 1000;
         g_cameraTargetY = (g_cityStats[s_simulatorCity].yPosLo - 4) * 1000;
@@ -473,6 +539,14 @@ int DoShipBattleCore(int forReal)
         g_boardingCounter = 0;
         BeginBattleScene();
         g_battleEndCode = BEC_Running;
+#ifdef PIRATES_PVP
+        // The PvP battle's setup draws its numbers from the armed match's seed, on both sides -- after the scene's
+        // loads (which reseed for their own models), before the battle's first draw. The two sides then set up the
+        // same battle; what the gameplay draws after this diverges, and the STATE packets settle it (NetSession.h).
+        if (g_bPvpBattle) {
+            srand((unsigned int)g_pvpMatchSeed);
+        }
+#endif
         g_battleFrame = rand() % 1600;
         g_framesSinceCannonFire = -500;
         g_battleCloudY = g_cameraTargetY;
@@ -573,6 +647,124 @@ int DoShipBattleCore(int forReal)
             enemy.crewCount += extraCrew;
             enemy.yPos *= 100;
             enemy.cannons += g_difficulty * 2;
+#ifdef PIRATES_PVP
+            // The PvP battle: the enemy is the peer's ship. The mirror below (the sloop, 12 guns, maneuver 4) is
+            // the fallback; the counterpart's real ship type overwrites it from its STATUS shipType (item 7 -- the
+            // nation flows the same way, below). The guns and the maneuverability stay the mirror's: the peer's
+            // STATE carries its real guns (the reload logic ramps the loaded count toward them), and its turn
+            // rides the STATE's turn -- the puppet is pulled to them absolutely. The seeded numbers above still
+            // drew (both sides' setups stay in step); the peer's STATE carries its ship's real state from the
+            // first packet on, puppet and all.
+            if (g_bPvpBattle) {
+                enemy.type = ST_Sloop;
+                enemy.cannons = 12;
+                enemy.cannonsLoaded = 12;
+                enemy.maneuverability = 4;
+                NetView v;
+                Net_GetView(&v);
+                if (v.mode == NET_MODE_CONNECTED) {
+                    // The battle's counterpart (Net_CmdSetInBattle worked it out before the setup runs): with the
+                    // mesh (Phase 4's game layer) the enemy's identity is the counterpart peer's, not the first
+                    // peer's.
+                    int peerSlot = Net_GetBattlePeerSlot();
+                    const NetPeerView* cp = NULL;
+                    for (int i = 0; i < v.nPeers; i++) {
+                        if (v.peers[i].slot == peerSlot) {
+                            cp = &v.peers[i];
+                            break;
+                        }
+                    }
+                    int flag = cp != NULL ? cp->flag : v.peerFlag;
+                    enemy.nation = (eNation)(flag < 0 ? 0 : (flag > 4 ? 4 : flag));
+                    // The enemy's ship type is the counterpart's real ship (item 7): STATUS carries it -- the
+                    // overworld's draw takes the peer's flagship from the same field. Each side's enemy is the
+                    // other's flagship, so the two setups agree without a handshake; the overwrite consumes no
+                    // rand, so both sides' seeded streams stay in step. An out-of-range type -- a peer whose feed
+                    // lacks the field, or a DC ship a feature-off build cannot draw (the bound DcShipTypeCount
+                    // gives, as the overworld's draw does) -- keeps the sloop mirror above. The guns and the
+                    // maneuverability stay the mirror's: the peer's STATE carries its real guns (the reload logic
+                    // ramps the loaded count toward them) and its turn, and the puppet is pulled to them
+                    // absolutely.
+                    int ptype = cp != NULL ? cp->shipType : v.peerShipType;
+#ifdef PIRATES_DC
+                    if (ptype > ST_None && ptype < DcShipTypeCount()) {
+                        enemy.type = ptype;
+                    }
+#else
+                    if (ptype > ST_None && ptype < SHIP_TYPE_COUNT) {
+                        enemy.type = ptype;
+                    }
+#endif
+                    // The placement is role-based, not machine-based: the lower slot's ship always takes the drawn
+                    // player spot ((0,0), startHeading) and the higher slot's the drawn enemy spot (the 6000
+                    // offset, the opposite heading), on both machines -- the seed makes both draw the same spots.
+                    // The peer's STATE carries its ship's position in its own frame, where its ship starts at
+                    // (0,0), and the puppet is pulled to that position absolutely (the shared frame both sides'
+                    // cannon sims resolve in, which is what makes the shooter's aim and the victim's FireCannon
+                    // agree). Drawn machine-symmetrically, the higher slot's puppet would start at the 6000 offset
+                    // and be pulled to (0,0) -- straight on top of the local player, the battle-start overlap.
+                    // With the two ships' spots swapped on the higher slot's machine, each side's puppet starts
+                    // where its state says the peer's ship is. (Host-against-guest -- the session's first shape --
+                    // is slot 0 against slot 1: the guest swaps, as it always did.)
+                    bool swap = peerSlot >= 0 ? v.mySlot > peerSlot : !v.isHost;
+                    if (swap) {
+                        int px = player.xPos;
+                        int py = player.yPos;
+                        player.xPos = enemy.xPos;
+                        player.yPos = enemy.yPos;
+                        enemy.xPos = px;
+                        enemy.yPos = py;
+                        int ph = player.heading;
+                        player.heading = enemy.heading;
+                        enemy.heading = ph;
+                        g_cameraAimX = player.xPos / 100;
+                        g_cameraAimY = player.yPos / 100;
+                        g_cameraTargetX = g_cameraAimX;
+                        g_cameraTargetY = g_cameraAimY;
+                    }
+                }
+                // This side's own ship is its own flagship, as a real battle's is (battle/BattleSetup.cpp's player
+                // setup): the type, the guns from the stock, the crew and the carried hull and sail damage, the
+                // upgrades and the sail state -- full sails only as the overworld has them. The seeded draws above
+                // still ran, so both sides' streams stay in step; the peer's STATE carries the puppet's real state
+                // from the first packet on. The enemy is the counterpart's real ship (item 7, built above): each
+                // side's player is its own flagship and its enemy the other's -- the two ships are peers in arms,
+                // not a flagship against a mirror.
+                {
+                    const Ship& flagship = g_ships[0];
+                    player.type = flagship.type;
+                    int cannons = g_player.stock[GT_Cannons];
+                    if (cannons < 0) {
+                        cannons = 0;
+                    }
+                    if (cannons > g_shipTypes[player.type].maxCannons) {
+                        cannons = g_shipTypes[player.type].maxCannons;
+                    }
+                    player.cannons = cannons;
+                    player.cannonsLoaded = cannons;
+                    int maxCrew = g_shipTypes[player.type].maxCrew;
+                    if (flagship.upgrades & SU_TripleHammocks) {
+                        maxCrew = maxCrew * 3 / 2;
+                    }
+                    int crew = flagship.crewCount;
+                    if (crew < 0) {
+                        crew = 0;
+                    }
+                    if (crew > maxCrew) {
+                        crew = maxCrew;
+                    }
+                    g_ships[0].crewCount = (short)crew;
+                    player.crewCount = crew;
+                    player.hullDamage = flagship.hullDamage;
+                    player.sailDamage = flagship.sailDamage;
+                    player.upgrades = (eShipUpgrades)flagship.upgrades;
+                    player.maneuverability = flagship.maneuverability;
+                    if (g_player.gameFlags & PGF_FullSails) {
+                        player.flags = player.flags | BSF_FullSails;
+                    }
+                }
+            }
+#endif
         }
 
         for (int side = 0; side < BATTLE_SIDES; side++) {
@@ -899,6 +1091,17 @@ int DoShipBattleCore(int forReal)
             }
 
             g_sidesFiring = 0;
+            // The PvP battle: the peer's ship state for this frame, and its age in ms (-1 for none yet -- also what
+            // the non-PvP battle has, and what a puppet with no state yet keeps). The loop drives the puppet (side
+            // 1) from it rather than from the ship AI.
+            NetShipState pvpPeerState;
+            memset(&pvpPeerState, 0, sizeof pvpPeerState);
+            int pvpPeerAge = -1;
+#ifdef PIRATES_PVP
+            if (g_bPvpBattle) {
+                pvpPeerAge = Net_GetPeerState(&pvpPeerState);
+            }
+#endif
             for (int side = 0; side < BATTLE_SIDES; side++) {
                 if (side != 0) {
                     g_nearestEnemyRange = s_noEnemyRange;
@@ -911,7 +1114,9 @@ int DoShipBattleCore(int forReal)
                     }
                     g_textFormatter.SetText("Cannon:@NUM Crew:@NUM Damage sail:@NUM% / hull:@NUM%", ship.cannons,
                                       ship.crewCount, ship.sailDamage, ship.hullDamage);
-                    if (side != 0) {
+                    // The PvP battle's puppet is the peer's ship: the peer steers and fires it through its packets,
+                    // so the ship AI does not run for it (its state is applied after MoveBattleShip below).
+                    if (side != 0 && !g_bPvpBattle) {
                         int turn = RunBattleShipAI(side, slot);
                         if (turn == -1) {
                             g_battleEndCode = BEC_Running;
@@ -1027,6 +1232,50 @@ int DoShipBattleCore(int forReal)
 #endif
                     if (!(g_gameFlags & GF_Paused)) {
                         MoveBattleShip(side, slot, false);
+                    }
+
+                    // The PvP battle's puppet: pull it towards the peer's ship state. MoveBattleShip above
+                    // dead-reckoned it from the peer's last state (the helm, the turn and the speed are the peer's);
+                    // this closes the drift the two battles' wind and integration leave, and snaps the damage the
+                    // peer's PC owns -- its hull, sails and crew are the peer's to decide, and this is how they get
+                    // home (NetSession.h's owner-authoritative model).
+                    if (pvpPeerAge >= 0 && side != 0 && slot == 0) {
+                        int dx = pvpPeerState.x - ship.xPos;
+                        int dy = pvpPeerState.y - ship.yPos;
+                        if (abs(dx) > 50000 || abs(dy) > 50000) {
+                            ship.xPos = pvpPeerState.x;  // a jump: snap to it (a rejoin, or the two came apart)
+                            ship.yPos = pvpPeerState.y;
+                        } else {
+                            ship.xPos += dx / 4;
+                            ship.yPos += dy / 4;
+                        }
+                        int dHeading = (int)((unsigned int)pvpPeerState.heading - (unsigned int)ship.heading);
+                        ship.heading += dHeading / 4;  // the shortest arc, a quarter of the gap a frame
+                        ship.speed = pvpPeerState.speed;
+                        ship.turnRate = pvpPeerState.turn;
+                        ship.helm = pvpPeerState.rudder;
+                        ship.steerHeading = pvpPeerState.tgthead;
+                        ship.hullDamage = pvpPeerState.hull;
+                        ship.sailDamage = pvpPeerState.sail;
+                        ship.crewCount = pvpPeerState.crew;
+                        ship.cannons = pvpPeerState.guns;
+                        ship.selectedShotType = pvpPeerState.shot;
+                        // The puppet's hull and sails show the damage the peer's STATE carries.
+                        if (g_battleHullModels[side][slot] != NULL) {
+                            int hull = ship.hullDamage < 0 ? 0 : (ship.hullDamage > 100 ? 100 : ship.hullDamage);
+                            g_battleHullModels[side][slot]->SetHullDamage(hull);
+                            int sail = ship.sailDamage < 0 ? 0 : (ship.sailDamage > 100 ? 100 : ship.sailDamage);
+                            g_battleHullModels[side][slot]->SetSailDamage(sail);
+                        }
+                        // The PvP battle has no ship AI -- RunBattleShipAI is the only other writer of
+                        // g_nearestEnemyRange and it does not run for the puppet -- so the HUD's "out of range"
+                        // line would read the reset's s_noEnemyRange forever. Measure the range the AI's would
+                        // be: own flagship to the peer's ship, its formula; the HUD reads it next frame, as it
+                        // reads the AI's.
+                        if (g_battleShips[0].flags & BSF_InBattle) {
+                            g_nearestEnemyRange = GetRoughDistanceFromComponents(ship.xPos - g_battleShips[0].xPos,
+                                                                                 ship.yPos - g_battleShips[0].yPos);
+                        }
                     }
 
                     // The ship heels with the wind on the beam and rides the swell.
@@ -1323,13 +1572,14 @@ int DoShipBattleCore(int forReal)
                     if (ship.hullDamage >= WRECK_DAMAGE) {
                         if (!(g_gameFlags & GF_Paused)) {
 #ifdef PIRATES_MODERN
-                            // 10 a nominal tick, and a crewman one tick in 6.
-                            if (!(ship.flags & BSF_Sinking)) {
+                            // 10 a nominal tick, and a crewman one tick in 6. The PvP puppet's hull is the peer's
+                            // to step (its STATE carries it home); the rest step their own.
+                            if (!(ship.flags & BSF_Sinking) && !(g_bPvpBattle && side != 0)) {
                                 StepWithCarry(ship.hullDamage, g_battleShipCarry[index].hullDamage, 10 * g_battleTicks);
                             }
                             if (ship.crewCount != 0 && ChanceOverFrame(1.0 / 6, g_battleTicks) && ship.hullDamage < 500) {
 #else
-                            if (!(ship.flags & BSF_Sinking)) {
+                            if (!(ship.flags & BSF_Sinking) && !(g_bPvpBattle && side != 0)) {
                                 ship.hullDamage += 10;
                             }
                             if (ship.crewCount != 0 && rand() % 6 == 0 && ship.hullDamage < 500) {
@@ -1354,7 +1604,9 @@ int DoShipBattleCore(int forReal)
                                     g_shipBattleOutcome = SBO_PlayerShipSunk;
                                 }
                                 int answer = 0;
-                                if (!g_bRealShipBattle) {
+                                // The PvP battle has no "play again": it ends, and the ABORT DoPvpBattle sends on
+                                // the way out ends the peer's side with it.
+                                if (!g_bRealShipBattle && !g_bPvpBattle) {
                                     g_textFormatter.AppendText("Play again?\n Arghh, No.\n OK, Sail Ho!\n");
                                     answer = ShowMessageBox(0xae, 0x134, "sinking.pcx", 0, (unsigned long)-1, NULL,
                                                                    NULL, -1, 0, 0);
@@ -1855,15 +2107,31 @@ int DoShipBattleCore(int forReal)
 #endif
                                 bool hitSound = true;
 #ifdef PIRATES_MODERN
-                                // Cheat (cheats/CheatCommands.h): the player's ships are not hit.
-                                if ((side == 0 || (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
-                                                   ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
+                                // Cheat (cheats/CheatCommands.h): the player's ships are not hit. The difficulty
+                                // clause is single-player's accessibility mechanic; a PvP battle skips it for the
+                                // peer's shots -- both players are at the wheel and the match's difficulty is the
+                                // one they armed at, and at Adventurer with no captured flag the clause made a
+                                // peer's broadsides deal nothing. Its rand() % 4 short-circuits away in PvP, so
+                                // this machine's stream shifts from here on: owner-authoritative damage owes no
+                                // mid-battle parity (the seeded setup's parity is spent before combat, and the
+                                // shooter's sim is effects-only -- the victim's decision is what STATE carries).
+                                if ((side == 0 || g_bPvpBattle ||
+                                     (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
+                                      ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
                                     g_boardingCounter == 0 && !(side != 0 && g_bCheatInvulnerable)) {
 #else
-                                if ((side == 0 || (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
-                                                   ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
+                                // The difficulty clause is single-player's accessibility mechanic; a PvP battle
+                                // skips it for the peer's shots (the PIRATES_MODERN variant above documents it).
+                                if ((side == 0 || g_bPvpBattle ||
+                                     (rand() % 4 <= g_bPersistentFoe + g_difficulty &&
+                                      ((g_hintFlags & HF_CapturedShip) || g_difficulty > DIF_Adventurer))) &&
                                     g_boardingCounter == 0) {
 #endif
+                                    // The PvP battle: the player's own shots are effects only against the enemy
+                                    // puppet -- its damage is the peer's to decide, and its STATE carries it back.
+                                    // (The peer's shots arrive as FIRE packets and are spawned from the puppet at
+                                    // this side's ship, to be resolved against it: the victim decides its own damage.)
+                                    if (!g_bPvpBattle || side != 0)
                                     switch (hitEffects[ball.shotType][rand() % 5]) {
                                         case HIT_Sails: {
                                             int sailHit = ((hitShip.flags & BSF_FullSails) ? 100 : 50) /
@@ -2077,6 +2345,22 @@ int DoShipBattleCore(int forReal)
                 }
             }
 
+#ifdef PIRATES_PVP
+            // The duel authority re-derives off the battle's counterpart when the net layer corrects it: the
+            // resolution at battle start can guess (Net_CmdSetInBattle's last resort is the first peer, the host),
+            // and the STATUS self-heal fixes the counterpart after DoPvpBattle cached s_bPvpBattleHost -- without
+            // this the guess sticks and neither side counts the boarding. It runs before the counter every frame,
+            // so the duel phase below reads the corrected authority too (the re-derive stops at the boarding's
+            // goto, and the duel's authority is fixed when the boarding fires -- no mid-duel flip).
+            if (g_bPvpBattle) {
+                int pvpPeerSlot = Net_GetBattlePeerSlot();
+                if (pvpPeerSlot != s_bPvpBattlePeerSlot) {
+                    s_bPvpBattlePeerSlot = pvpPeerSlot;
+                    s_bPvpBattleHost = Net_IsDuelAuthority();
+                }
+            }
+#endif
+
             // Boarding: the ships touch with both crews alive; after s_boardingFrames the crews fight it out.
             {
                 bool touching = ModelsCollide(g_battleHullModels[0][0], g_battleHullModels[1][0]);
@@ -2085,7 +2369,10 @@ int DoShipBattleCore(int forReal)
                 if (((shipDistance < s_boardingRange && touching && enemy.crewCount != 0 && player.crewCount != 0) ||
                      g_boardingCounter != 0) &&
                     enemy.hullDamage < WRECK_DAMAGE && player.hullDamage < WRECK_DAMAGE) {
-                    if (!(g_gameFlags & GF_Paused)) {
+                    // The counter runs for the original's battle and the duel authority's net battle; the other
+                    // side's does not (its ships collide and part, and it breaks out on the DUELSTART instead -- see
+                    // below).
+                    if (!(g_gameFlags & GF_Paused) && (!g_bPvpBattle || s_bPvpBattleHost)) {
 #ifdef PIRATES_MODERN
                         // The first frame of the touch makes it 1 (it holds the ships together from then on, as the
                         // original's); then a nominal tick a tick.
@@ -2102,6 +2389,15 @@ int DoShipBattleCore(int forReal)
                     if (g_boardingCounter > s_boardingFrames) {
                         QueuePlaySound2D(S2D_ShipBattle_Crash, -1, -1, -1, NULL, -1.0f, -1);
                         g_textFormatter.SetText("The ships collide with a mighty crash!\n");
+#ifdef PIRATES_PVP
+                        if (g_bPvpBattle) {
+                            // The duel the boarding forces (Phase 2b): the authority calls it here -- DUELSTART goes
+                            // out with the duel's setup and the duel block below fights it out. No surrender, no
+                            // melee, no message box: the outcome is the duel's. (Only the authority's counter runs,
+                            // so only it reaches this; the other side breaks out on the DUELSTART from its poll.)
+                            goto pvpDuel;
+                        }
+#endif
                         if (g_bRealShipBattle) {
                             if (rand1(player.crewCount * player.maneuverability) >
                                     (g_difficulty / 2 + 4) * enemy.crewCount * enemy.maneuverability &&
@@ -2139,6 +2435,23 @@ int DoShipBattleCore(int forReal)
 #endif
                 }
             }
+
+#ifdef PIRATES_PVP
+            // Sailing away ends a PvP battle (2026-12-28): the original's player slip-away -- the range past which
+            // "your ship slips away into the gathering dusk" -- which RunBattleShipAI never runs for a net battle,
+            // is the battle loop's own now. Either side past the range ends it for both, a draw (no capture, no
+            // plunder); the peer's side ends on this side's abort as any flee does. The range is the original's:
+            // the escape hundreds less the time since a shot and the dusk bonus, the wider while balls fly -- so it
+            // shrinks the longer a side goes without firing, and the side breaking off slips away first. The
+            // boarding counter holds the ships together, so a battle that reached it is past slipping away.
+            if (g_bPvpBattle && g_boardingCounter == 0 && !(g_gameFlags & GF_Paused) &&
+                g_shipBattleOutcome == SBO_Undecided && shipDistance > PvpEscapeRange()) {
+                g_textFormatter.SetText("As the range increases your ship slips away into the gathering dusk.\n");
+                WordWrap(32, 0);
+                g_shipBattleOutcome = SBO_Draw;
+                g_battleEndCode = BEC_Quit;
+            }
+#endif
 
             // The debris pool: things thrown overboard fly, fall into the water, float; crewmen and barrels near the
             // player's ship are picked up.
@@ -2447,6 +2760,15 @@ int DoShipBattleCore(int forReal)
                         }
                         break;
                     case BIN_Escape:
+#ifdef PIRATES_PVP
+                        // No pause menu in a net battle: it freezes this side's STATE (the peer's puppet goes stale and
+                        // their side calls the match off), and its quit paths return past DoPvpBattle's ABORT and
+                        // disarm. Escape leaves the match instead, which is what the peer's ABORT does here.
+                        if (g_bPvpBattle) {
+                            g_battleEndCode = BEC_Quit;
+                            break;
+                        }
+#endif
                         g_pPauseMenu->Run(PMP_Options, false, false, true);
                         for (int side = 0; side < BATTLE_SIDES; side++) {
                             for (int slot = 0; slot < BATTLE_MODEL_SLOTS; slot++) {
@@ -2564,6 +2886,102 @@ int DoShipBattleCore(int forReal)
                 }
             } while (key != 0 && g_battleEndCode == BEC_Running);
 
+#ifdef PIRATES_PVP
+            // The PvP battle's net, once a frame. The peer's broadsides are spawned from the puppet at this side's
+            // ship and resolved against it -- the damage is this side's to decide (NetSession.h). The peer's
+            // call-off ends the battle. And this side's ship's state goes out, for the peer's puppet.
+            if (g_bPvpBattle && g_battleEndCode == BEC_Running) {
+                // The duel the boarding forces (Phase 2b): the host's DUELSTART carries the duel's setup; the guest
+                // acts on a new match id (as it does on a new armed id) and breaks out to fight it out on deck.
+                NetDuelArgs duelArgs;
+                unsigned int duelStartId = Net_GetDuelStart(&duelArgs);
+                if (duelStartId != 0 && duelStartId != s_pvpDuelSeenId) {
+                    s_pvpDuelSeenId = duelStartId;
+                    s_pvpDuelStartArgs = duelArgs;
+                    goto pvpDuel;
+                }
+                NetFireRx pvpFires[NET_FIRE_RX];
+                int nFires = Net_ReadPeerFires(pvpFires, NET_FIRE_RX);
+                BattleShip& puppet = g_battleShips[BATTLE_SIDE_SLOTS];
+                for (int i = 0; i < nFires; i++) {
+                    if ((puppet.flags & BSF_InBattle) && puppet.hullDamage < WRECK_DAMAGE) {
+                        // Size the incoming salvo by the shooter's real loaded count -- the FIRE packet carries it
+                        // (NetFireRx.ship.loaded) -- not the puppet's locally simulated one: this side decides the
+                        // hits, so the salvo resolved here is the one the shooter started. The two machines' reload
+                        // sims drift by about a latency's worth of ramp, so a mid-reload broadside would otherwise
+                        // come out a shot or two off on this screen.
+                        puppet.cannonsLoaded = pvpFires[i].ship.loaded;
+                        FireCannon(1, 0, -1, -1);
+                    }
+                }
+                // The peer is gone: left, crashed or was killed. The session drops a quiet peer at 6 s and clears it
+                // (net_reset_peer), so the counterpart leaves the view's peers[] -- that also catches a peer that
+                // left before any STATE arrived, which would otherwise hold pvpPeerAge at -1 (the staleness check
+                // below excludes it). With the mesh (Phase 4's game layer) the check is the battle's counterpart
+                // (Net_GetBattlePeerSlot), not the first peer.
+                NetView pvpPresence;
+                Net_GetView(&pvpPresence);
+                int pvpSlot = Net_GetBattlePeerSlot();
+                const NetPeerView* pvpCp = NULL;
+                for (int i = 0; i < pvpPresence.nPeers; i++) {
+                    if (pvpPresence.peers[i].slot == pvpSlot) {
+                        pvpCp = &pvpPresence.peers[i];
+                        break;
+                    }
+                }
+                if (Net_GetPeerAbort() != 0) {
+                    // The peer's call-off is a flee (Escape is the only way out of a net battle), so the box is the
+                    // pursuer's head start: held for a minimum s_pvpFleeHeadStartMs -- re-shown if answered before
+                    // then -- and the battle only ends after it, so the fleeing side gets a real head start on the
+                    // overworld map before the pursuer can re-arm and re-engage.
+                    unsigned int fledAt = GetElapsedTimeMs();
+                    do {
+                        g_textFormatter.SetText("Your opponent has fled.\n");
+                        WordWrap(32, 0);
+                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1,
+                                       0, 0);
+                    } while (GetElapsedTimeMs() - fledAt < s_pvpFleeHeadStartMs);
+                    g_battleEndCode = BEC_Quit;
+                }
+                // The counterpart has left this battle: gone (above), or the STATUS says it is in a different one --
+                // a contested defender picked another attacker's match, or a both-attack pair split -- so this
+                // battle calls itself off rather than hang over a puppet that will never move. And the peer's state
+                // has gone stale -- they froze, crashed or went away without leaving (the session would drop the
+                // quiet peer at 6 s, but that leaves this battle hanging over a puppet stuck where it was). Call it
+                // off, as the ABORT does. -1 (no state yet) does not count: the battle has only just started and the
+                // first STATE is on its way.
+                else if (pvpCp == NULL
+                         || (pvpCp->inBattle && pvpCp->battleMatch != 0 && pvpCp->battleMatch != s_pvpBattleMatch)
+                         || pvpPeerAge > 4000) {
+                    g_textFormatter.SetText("Your opponent has gone away.\n");
+                    WordWrap(32, 0);
+                    ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0,
+                                   0);
+                    g_battleEndCode = BEC_Quit;
+                }
+                NetShipState own;
+                memset(&own, 0, sizeof own);
+                BattleShip& player = g_battleShips[0];
+                own.x = player.xPos;
+                own.y = player.yPos;
+                own.heading = (unsigned int)player.heading;
+                own.speed = player.speed;
+                own.turn = player.turnRate;
+                own.rudder = player.helm;
+                own.tgthead = player.steerHeading;
+                own.guns = player.cannons;
+                own.crew = player.crewCount;
+                own.hull = player.hullDamage;
+                own.sail = player.sailDamage;
+                own.loaded = player.cannonsLoaded;
+                own.shot = player.selectedShotType;
+                own.flags = player.flags;
+                own.type = player.type;
+                Net_SendState(&own, g_windSpeed, (unsigned int)g_windFromHeading,
+                              (unsigned int)g_battleWindFromHeading);
+            }
+#endif
+
             // The frame: the player's ship's sounds, the sea, the present; at most a frame each 31 ms (100 with
             // GF_DebugMode).
             UpdateShipBattleSounds(g_battleShips[0].speed, g_battleHullModels[0][0]);
@@ -2666,6 +3084,109 @@ int DoShipBattleCore(int forReal)
             break;
         }
 
+#ifdef PIRATES_PVP
+    pvpDuel:
+        // The boarding duel (Phase 2b): the duel the boarding forces, fought out on deck as the real ship battle's
+        // melee does -- EndBattleScene, then the duel, then the outcome maps to the battle's. The authority reaches
+        // this block from its boarding trigger (DUELSTART goes out with the duel's setup); the non-authority from its
+        // battle loop's poll (the setup came with the DUELSTART). The authoritative sync below (PKT_DUELIN /
+        // PKT_DUELSTATE) makes the authority run the duel and the non-authority render it.
+        {
+            EndBattleScene();
+            NetDuelArgs args;
+            if (s_bPvpBattleHost) {
+                // The authority's: its own slice from g_player, the non-authority's from its DUELREQ; the crews and
+                // levels from the battle's ships (the non-authority's, its own ship's as this sim sees it). The stage:
+                // the second deck, the one ship stage with no stairs (DUEL_NO_STAIRS). The melee's deck1/deck3
+                // rotation is out: the non-authority maps the authority's fighter deckPos with the sign flipped (its
+                // avatar is fighter 0 there), which lands the stairs' retreat position at its negative on the
+                // non-authority -- a fighter backing up walks straight into the stairs instead of the retreat
+                // transition (NOTES 2026-12-28's flagged edge).
+                memset(&args, 0, sizeof args);
+                args.seed = (unsigned int)g_pvpMatchSeed;
+                args.stage = DST_ShipDeck2;
+                args.hostCrew = g_battleShips[0].crewCount;
+                args.hostLvl = g_battleShips[0].maneuverability;
+                args.guestCrew = g_battleShips[BATTLE_SIDE_SLOTS].crewCount;
+                args.guestLvl = g_battleShips[BATTLE_SIDE_SLOTS].maneuverability + 1;
+                args.hostNat = g_player.allegiance;
+                args.guestNat = g_battleShips[BATTLE_SIDE_SLOTS].nation;
+                pvp_fill_duel_slice(&args.host);
+                if (!Net_GetPeerDuelSlice(&args.guest)) {
+                    // The non-authority's slice never arrived (its battle had barely started): it fights without its
+                    // items.
+                    memset(&args.guest, 0, sizeof args.guest);
+                }
+                Net_CmdStartDuel(&args);
+            } else {
+                args = s_pvpDuelStartArgs;  // the authority's setup, from the DUELSTART the poll took
+            }
+            // This side's fighter is the duel's fighter 0 (the engine reads this side's g_player for it); the peer's
+            // is fighter 1. The skins (Phase 2b task 4): fighter 0 fights as this side's session character
+            // (g_player.appearance, which the duel's appearance override reads) and fighter 1 as the peer's
+            // (g_duelOpponentAppearance, which the duel swaps into the opponent model's path) -- both machines then
+            // draw each fighter from the same .kfm. No character on either side (0) leaves both as before: the
+            // player model and the nation's default opponent.
+            // The duel sync (Phase 2b task 3): the authority runs both fighters and streams their state, the
+            // non-authority renders the authority's and sends its own input. The flags tell Duel() which side of
+            // that it is.
+            NetView pvpView;
+            Net_GetView(&pvpView);
+            // The duel's opponent is the battle's counterpart (Net_GetBattlePeerSlot): with the mesh (Phase 4's
+            // game layer) its identity -- the model and the label -- is the counterpart's, not the first peer's.
+            int duelSlot = Net_GetBattlePeerSlot();
+            const NetPeerView* duelCp = NULL;
+            for (int i = 0; i < pvpView.nPeers; i++) {
+                if (pvpView.peers[i].slot == duelSlot) {
+                    duelCp = &pvpView.peers[i];
+                    break;
+                }
+            }
+            g_player.appearance = (char)pvpView.myCharacterId;
+            g_duelOpponentAppearance = duelCp != NULL ? duelCp->characterId : pvpView.peerCharacterId;
+            g_duelNetHost = s_bPvpBattleHost != 0;
+            g_duelNetGuest = s_bPvpBattleHost == 0;
+            // The label over the opposing duelist: the duel's HUD names fighter 1 from g_strBuffer as it stands when
+            // Duel() opens (savedText). The career melee leaves "<villain>'s crew" or a nation's name there before
+            // calling in; PVP would leave the battle's last message, so set the peer's name here as the career does.
+            strcpy(g_strBuffer, duelCp != NULL ? duelCp->name : pvpView.peerName);
+            strcat(g_strBuffer, "'s crew");
+            DuelOutcome outcome;
+            const DuelOutcome* fought =
+                Duel(args.stage, &outcome, s_bPvpBattleHost ? args.hostCrew : args.guestCrew,
+                     s_bPvpBattleHost ? args.hostLvl : args.guestLvl,
+                     s_bPvpBattleHost ? args.guestCrew : args.hostCrew,
+                     s_bPvpBattleHost ? args.guestLvl : args.hostLvl,
+                     s_bPvpBattleHost ? args.guestNat : args.hostNat, (eVillain)-1, g_battleEnemyShip, NULL, NULL);
+            bool peerGone = g_duelPeerGone;
+            g_duelNetHost = false;
+            g_duelNetGuest = false;
+            g_duelOpponentAppearance = 0;
+            g_duelPeerGone = false;
+            if (peerGone) {
+                // The peer went away mid-duel: end the battle as its loop's "opponent has gone away" does -- no
+                // outcome applied, back to the lobby.
+                g_textFormatter.SetText("Your opponent has gone away.\n");
+                WordWrap(32, 0);
+                ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1, 0, 0);
+                g_battleEndCode = BEC_Quit;
+                result = BEC_Quit;
+                break;
+            }
+            g_battleShips[0].crewCount = fought->playerCrew;
+            g_battleShips[BATTLE_SIDE_SLOTS].crewCount = fought->enemyCrew;
+            if (fought->wonLost == DO_Won) {
+                g_shipBattleOutcome = SBO_PlayerCapturedShip;
+            } else if (g_player.nShips > 1 && g_battleShips[0].crewCount > 1) {
+                g_shipBattleOutcome = SBO_PlayerShipSunk;
+            } else {
+                g_shipBattleOutcome = SBO_MaroonedOrImprisoned;
+            }
+            result = 0;
+            break;
+        }
+#endif
+
     melee:
         // The crews fight it out: a duel on deck, or the captive villain's ship is simply taken.
         {
@@ -2752,3 +3273,62 @@ int DoShipBattleCore(int forReal)
 #endif
     return result;
 }
+
+#ifdef PIRATES_PVP
+int DoPvpBattle(unsigned int matchId, int seed, int difficulty)
+{
+    NetView v;
+    Net_GetView(&v);
+    if (matchId == 0 || v.mode != NET_MODE_CONNECTED) {
+        return -1;  // no session, or no match to run: nothing to do
+    }
+    // The match carries the difficulty (the simulator's question is skipped); the setup seeds from the match's seed.
+    // The world keeps its own difficulty across the battle: save it here and restore on the way out, so a PvP battle
+    // runs at the match's difficulty but never changes either side's world value. The lobby and the overworld attack
+    // both arm at the arming side's world difficulty, so that side's restore is a no-op and the other side's world
+    // returns to its own.
+    int savedDifficulty = g_difficulty;
+    g_difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
+    g_pvpMatchSeed = seed;
+    g_bPvpBattle = 1;
+    s_pvpBattleMatch = matchId; // the gone-away check compares the counterpart's battle match against it
+    Net_CmdSetInBattle(matchId);
+    // The duel's authority: the lower-slot duelist (Net_IsDuelAuthority), worked out here -- after the battle's
+    // counterpart is known, which is what the predicate reads (Net_CmdSetInBattle sets it). Not v.isHost: a
+    // guest-against-guest battle hands the duel to the lower-slot guest, while a host-vs-guest battle keeps it with
+    // the host (slot 0 is always lowest), so nothing changes for the pairing this was built on. It is a battle-scoped
+    // role: cleared on the way out, and the authority is a plain peer again the next battle.
+    s_bPvpBattleHost = Net_IsDuelAuthority();
+    s_bPvpBattlePeerSlot = Net_GetBattlePeerSlot();
+    // This side has fought this match: the poll (this side's overworld poll, or the guest's lobby spin) filters it
+    // out of the peer's armed id, so a poll after the battle does not re-enter the spent match while the peer's
+    // disarming STATUS is still in flight.
+    Net_NoteFoughtMatch(matchId);
+    // The non-authority's combat slice for the duel the boarding forces: it goes out now, so the authority holds it
+    // ready (the call is a no-op on the authority). A duel start still pending from a past battle is stale here --
+    // mark it seen, so the poll only acts on this battle's.
+    NetDuelSlice slice;
+    pvp_fill_duel_slice(&slice);
+    Net_SendDuelReq(matchId, &slice);
+    s_pvpDuelSeenId = Net_GetDuelStart(NULL);
+    Net_SetWhere(NET_WHERE_BATTLE);
+    int result = DoShipBattleCore(0);
+    // The battle is over. Tell the peer -- it ends its side with the same message -- and take this side out of the
+    // battle. The STATE/FIRE/ABORT packets are gated on the match id, so the abort goes before it is cleared. The
+    // disarm clears this side's armed match (the side that armed; a no-op on the side that was pulled in): the match
+    // is spent, and the peer's poll waits for a new id.
+    Net_SendAbort();
+    Net_CmdSetInBattle(0);
+    Net_CmdDisarmMatch();
+    // Back to the lobby's where; an overworld battle's sailing loop puts this side back to NET_WHERE_OVERWORLD on
+    // its next frame (the presence feed), so the peer stops seeing this side as sitting in the menu.
+    Net_SetWhere(NET_WHERE_PVP_MENU);
+    g_bPvpBattle = 0;
+    s_bPvpBattleHost = 0;
+    s_bPvpBattlePeerSlot = -1;
+    s_pvpBattleMatch = 0;
+    g_pvpMatchSeed = 0;
+    g_difficulty = savedDifficulty;  // the world returns to its own difficulty (a battle never changes it)
+    return result;
+}
+#endif

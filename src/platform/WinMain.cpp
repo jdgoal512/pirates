@@ -51,6 +51,9 @@
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
 #include "platform/SdlHost.h"
 #endif
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 
 PiratesApp g_app;
 char g_windowTitle[] = "Sid Meier's ~ Pirates!";
@@ -1448,6 +1451,9 @@ bool InitEngine(HWND hWnd, int width, int height, bool fullscreen, bool lockable
 }
 
 void ShutdownEngine() {
+#ifdef PIRATES_PVP
+    Net_SessionShutdown();  // tell the peer the session is over before the engine goes
+#endif
     g_pBackgroundStream->BackgroundLoadFinish();
     if (g_pScreenFlash != NULL) {
         delete g_pScreenFlash;
@@ -1869,6 +1875,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 #endif
     LoadConfigFile(CONFIG_FILE_NAME);
+#ifdef PIRATES_PVP
+    Net_SessionInit();  // start Winsock now, so the first host or join does not pay for it
+#endif
 #ifdef PIRATES_MODERN
     OutputMainRemarksF(RL_Info, "Build %s", GetBuildId());
     OutputMainRemarksF(RL_Info, "Config: %s (%s%s)", s_configPath.m_chars,

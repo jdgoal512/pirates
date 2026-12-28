@@ -52,6 +52,9 @@
 #ifdef PIRATES_DC
 #include "dc/DcShips.h"
 #endif
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
 // World text angles are in degrees; this makes them binary angles.
@@ -697,6 +700,14 @@ void EnterPort(int cityIndex)
     g_screenId = g_screenStack[g_screenDepth];
     static_cast<NiFogProperty*>(g_spSceneRoot->GetProperty(NiProperty::FOG))->SetDepth(0.6f);
     UpdateFogShaderConstants();
+#ifdef PIRATES_PVP
+    // Ashore (docs/features/multiplayer.md item 3): mark the session so the peer's map renders our flagship moored
+    // outside the port and takes it out of the attack prompt's reach -- a peer in town cannot be attacked into a
+    // battle its machine would fight as a ghost puppet (its poll runs in the sailing loop, which the town replaces).
+    // The sailing loop feeds NET_WHERE_OVERWORLD again the frame it runs after the town, so leaving the port
+    // restores the flagship's sail and its attackability.
+    Net_SetWhere(NET_WHERE_ASHORE);
+#endif
     bool visited = VisitTown(cityIndex);
 #ifdef PIRATES_MODERN
     g_bIronManHeadingsTurned = false;
@@ -1066,6 +1077,100 @@ void DrawMapShip(int shipIndex)
 #endif
     }
 }
+
+#ifdef PIRATES_PVP
+// The peer's sail trim carry (the ships' own rides in the Ship). The peer's trim is not on the wire, so this side
+// eases theirs against this side's wind -- the two winds diverge (NOTES), and light presence does not carry the
+// peer's.
+// The peer's sail trim, per peer -- keyed by the peer's slot (Phase 4's game layer: every peer in the session
+// draws, and each keeps its own trim's time).
+static int s_peerSailTrimMs[NET_PLAYERS_MAX];
+// Another player's flagship on this side's map, from the peer's presence in the last STATUS (Phase 3 light
+// presence, extended to the mesh in Phase 4's game layer): drawn only while the peer sails the same waters. Its
+// model slot is keyed by a sentinel owner index -- the peer's slot past SHIP_COUNT -- so it cannot collide with a
+// local ship's, and every peer draws its own model (its own sail trim). The peer flies the pirate flag until flags
+// become configurable per player. An ashore peer (NET_WHERE_ASHORE, in a port town) draws the same way at its last
+// fed position -- moored outside the port -- and is out of the attack prompt's reach (the prompt and the range
+// check both ask for OVERWORLD).
+void DrawPeerFlagship()
+{
+    NetView v;
+    Net_GetView(&v);
+    for (int pi = 0; pi < v.nPeers; pi++) {
+        const NetPeerView* p = &v.peers[pi];
+        if (p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE) {
+            continue;
+        }
+        const int shipType = p->shipType;
+        // Director's Cut: the peer can fly the Carrack or the Galleass (types 27-28, rows of g_shipTypes' DC extent). The
+        // bound is the DC ship type count, which falls back to the vanilla one while those features are off in
+        // Config.ini -- a peer's DC ship then draws with its fallback hull (DcShipKind), as a save's does, and a non-DC
+        // build's bound stays SHIP_TYPE_COUNT.
+#ifdef PIRATES_DC
+        if (shipType <= ST_None || shipType >= DcShipTypeCount()) {
+            continue;
+        }
+#else
+        if (shipType <= ST_None || shipType >= SHIP_TYPE_COUNT) {
+            continue;
+        }
+#endif
+        const int shipIndex = SHIP_COUNT + p->slot; // the sentinel owner: no local ship has this index
+        SceneModel* model = GetShipModel(shipType, shipIndex, true); // DC-aware: DcShipKind picks the hull's model
+        if (model == NULL) {
+            continue;
+        }
+        const int heading = p->heading;
+#ifdef PIRATES_DC
+        const int kind = DcShipKind(shipType);
+        int modelSize = (DcShipTier(shipType) + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#else
+        const int kind = shipType % SHIP_KINDS;
+        int modelSize = (shipType / SHIP_KINDS + 6) * g_mapViewScale * 4 / 2 / (((g_gameFlags & GF_HalfScale) != 0) + 1);
+#endif
+        // Rocks on the swell as the flagship does (sailing/SailingRender.cpp).
+#ifdef PIRATES_MODERN
+        int bob = SafeGetAxisAlignedDistance((int)(long long)(SailingTickClock() * ANGLE_DEGREES(6)), ANGLE_DEGREES(7));
+#else
+        int bob = SafeGetAxisAlignedDistance(g_sailingFrameCount * ANGLE_DEGREES(6), ANGLE_DEGREES(7));
+#endif
+        int pitch = SafeGetAxisAlignedDistance(heading + ANGLE_QUARTER_TURN, bob);
+        int roll = SafeGetAxisAlignedDistance(heading, bob * 4 / g_shipTypes[shipType].size);
+        int seaLevel = (int)g_pWater->m_height;
+#ifdef PIRATES_MODERN
+        // To the fraction of a Med unit, as the ships' and the flagship's draws (above and in SailingRender).
+        DrawModelAtF(model, (float)(p->xPosHi / (double)HI_PER_MED), (float)(p->yPosHi / (double)HI_PER_MED),
+                     (float)seaLevel, heading - ANGLE_HALF_TURN, roll, pitch, -1, g_currentScaledInputLogTimeMs,
+                     modelSize);
+#else
+        DrawModelAt(model, p->xPosHi / HI_PER_MED, p->yPosHi / HI_PER_MED, seaLevel, heading - ANGLE_HALF_TURN, roll,
+                    pitch, -1, g_currentScaledInputLogTimeMs, modelSize);
+#endif
+        model->SetPennant(100);
+        model->SetShipNation(g_nationCodes[NAT_Pirate], false, true);
+        if (g_shipTypes[shipType].fullModel < 0) {
+#ifdef PIRATES_DC
+            model->SetHullShader(DcSharedShipKind(shipType) != 0);
+#else
+            model->SetHullShader(shipType % SHIP_KINDS != 0);
+#endif
+#ifdef PIRATES_MODERN
+            s_peerSailTrimMs[p->slot] =
+                GetSailTrimTimeOverFrame(shipIndex, kind, g_windFromHeading, heading, s_peerSailTrimMs[p->slot],
+                                         SailingFrameTicks());
+#else
+            s_peerSailTrimMs[p->slot] =
+                GetSailTrimTime(shipIndex, kind, g_windFromHeading, heading, s_peerSailTrimMs[p->slot]);
+#endif
+            model->SetAnimationTime(SHA_SailTrim, s_peerSailTrimMs[p->slot]);
+            // The flags at exact times, as the ships' (above).
+            model->SetAnimationTime(SHA_MainFlag, g_currentScaledInputLogTimeMs / 2);
+            model->SetAnimationTime(SHA_AftFlag, g_currentScaledInputLogTimeMs / 3);
+            model->SetZRotation(g_windFromHeading - heading - ANGLE_HALF_TURN);
+        }
+    }
+}
+#endif
 
 bool IsShipApproachable(int shipIndex)
 {

@@ -46,6 +46,9 @@
 #include "ui/PadGlyphs.h"
 #include "ui/PadLegend.h"
 #endif
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 
 // RenderFrame's keepHud of the frame before.
 static bool s_bLastFrameKeptHud;
@@ -215,6 +218,11 @@ void DrawSceneModelLayer(int layer, bool translucent) {
 
 void RenderFrame(bool keepHud, float flashDuration, const NiPoint3* lightCentre) {
     static CursorHider s_cursorHider(CursorHider::DEFERRED);
+#ifdef PIRATES_PVP
+    // The session's whole clock - handshake, the 250 ms STATUS, LAN discovery, the peer timeout - and RenderFrame is
+    // the one funnel every loop (menu, overworld, pause, battle) draws through, so one call here drives it everywhere.
+    Net_SessionTick();
+#endif
 #ifdef PIRATES_MODERN
     RunSteamCallbacks();
     // The pad in use hides the mouse's pointer too (a real mouse move brings it back, platform/Gamepad.h): a pointer

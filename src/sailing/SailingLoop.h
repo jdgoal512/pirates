@@ -48,6 +48,12 @@ void PlayCareer(int quickStart);
 // course for..." the nearest city of each nation; the course chosen becomes the flagship's target heading. It comes
 // again 250 sailing ticks later, or not before 99999 once it was shown.
 void OfferCourseToNearestPorts();
+#ifdef PIRATES_PVP
+// Whether the peer's flagship is connected, present, overworld and within the attack prompt's range
+// (sailing/SailingLoop.cpp): the attack key's blink and the prompt's gate share it, so the on-screen attack key
+// lights exactly when pressing it would find the peer.
+bool pvp_peer_in_attack_range();
+#endif
 
 // The keypad's keys, 0 .. 8 row by row from the top left (7 8 9 / 4 5 6 / 1 2 3).
 const int KEYPAD_KEY_COUNT = 9;

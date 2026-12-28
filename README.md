@@ -1,6 +1,6 @@
 # Sid Meier's Pirates! (2004), rebuilt
 
-> **This fork** (the `ultimate` branch) adds two things on top of
+> **This fork** (the `ultimate` branch) adds three things on top of
 > [upstream](https://github.com/Pannoniae/pirates):
 >
 > - **Director's Cut** — ports the [Sid Meier's Pirates: Director's Cut](https://github.com/Tamamo-no-Bae/Pirates-DirectorsCut)
@@ -15,6 +15,13 @@
 > - **Android** — a fourth platform (after Windows x64, Linux and macOS): the same source on a Direct3D 9 →
 >   OpenGL ES 3 backend (`android/d3d9gles`), built with the NDK. Design, milestones and build recipe:
 >   [`android/README.md`](android/README.md) and `docs/features/android_port.md`.
+> - **Multiplayer (PvP)** — LAN ship battles between our own characters, ported from
+>   [DENYHAX's sidmeierspirates-pvp](https://github.com/DENYHAX/sidmeierspirates-pvp) (MIT) and extended:
+>   "Host Local Multiplayer" / "Join Local Multiplayer" on the main menu, each side loading its own career save
+>   into its own world, and the overworld attack pulling the peer's flagship into a seeded ship battle — which
+>   runs on to boarding and a sword duel, or ends a draw when one side sails away. All net code is under
+>   `#ifdef PIRATES_PVP` (`src/net/`); design, wire protocol and phase status:
+>   [`docs/features/multiplayer.md`](docs/features/multiplayer.md).
 >
 > Everything below is the upstream README.
 

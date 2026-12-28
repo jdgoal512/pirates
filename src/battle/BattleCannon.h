@@ -51,5 +51,10 @@ void ShowCrewOnDeck(SceneModel* model, int crewCount, int shipType);
 // when it bears, strikes or slips away, and rams the player (a sword fight) with an escort. -1 when the battle is over
 // (the player lost the fight, or quit), -2 when the rammed ship carries a villain's quest.
 int RunBattleShipAI(int side, int slot);
+// The range a PvP battle slips away past (the battle loop ends the battle past it): the original's player-escape
+// threshold in battle units -- the escape hundreds less the time since a shot and the dusk bonus, the wider while
+// balls fly. The battle loop's shipDistance (the same flagship-to-flagship rough distance as the AI's range)
+// compares against it.
+int PvpEscapeRange();
 
 #endif
