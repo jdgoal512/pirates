@@ -419,9 +419,15 @@ left, in order:
    only (no packets, no desync surface); no wire change. Not applied to the "gone away" box (peer crashed or timed
    out — nobody to give a head start to). Applies to every PvP battle ending in a peer ABORT. Tunable constant,
    3000 ms default.
-3. **Ashore peers are attackable** — an anchored peer still feeds where = OVERWORLD, so it can be attacked and the
-   attacker fights a puppet that never sends state; bounded (fight, flee or peer-drop all end it), not a hang. The
-   option is a NET_WHERE_ASHORE presence value; decided against for now, recorded here so it does not get lost.
+3. **Peers in town show as a non-attackable ship outside the port — decided (2026-12-28), not built**: today an
+   anchored peer still feeds where = OVERWORLD, so it can be attacked and the attacker fights a puppet that never
+   sends state; bounded (fight, flee or peer-drop all end it), not a hang. The decided design: when a peer is in town,
+   their flagship renders moored outside the port — like the great pirates of the original — and is non-attackable, so
+   the ghost-puppet edge disappears because there is nothing to attack. What it needs: presence must say the peer is
+   ashore and in which port (a NET_WHERE_ASHORE presence value, the option recorded here earlier and decided against
+   as a fix on its own — it returns as the display's input, or a port field on STATUS), and the moored flagship's
+   draw and attack prompt treat it as unattackable while the peer is ashore. Pairs with the sea-map names (task 4):
+   the moored ship is the natural place for the peer's name to show.
 4. **Difficulty is a single world value — decided (2026-12-27), built**: there is no separate per-battle difficulty.
    A match arms at the world's (`g_difficulty`) difficulty of the side that starts it; the overworld attack (now the
    only battle path) arms at the attacker's world difficulty. `DoPvpBattle` saves `g_difficulty` on entry and
