@@ -49,7 +49,7 @@ static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 43, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 103, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 106, "NetPktStatus");
 static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
 static_assert(sizeof(NetPktPeers) == 191, "NetPktPeers");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -147,6 +147,10 @@ struct NetSessionState {
     // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
     int myXPosHi, myYPosHi, myShipType, myHeading;
     int mirror;
+    // This side's PvP session rules (version 9): the host's values, set by Net_CmdSetPvpRules and sent host-only
+    // in STATUS; the guest's, adopted from the host's STATUS (its game layer reads them from the view -- they are
+    // never written back into the guest's globals, so its Config.ini defaults stand).
+    int pvpEnabled, pvpShipLoss, pvpVictorGold;
     unsigned int seq; // the header's packet counter (net_fill_hdr)
     int hostDifficulty; // the host's g_difficulty (0..4), sent in WELCOME; the guest applies it after its save load
     unsigned int inBattleMatch; // the match this side is in (the battle chunk sets it), 0 = none
@@ -196,6 +200,8 @@ static void net_ensure_init()
     s_net.armedTargetSlot = -1;
     s_net.myCharacterId = 0; // default character until the player chooses
     s_net.peerDuelWeapon = -1; // the guest's weapon pick, until its DUELWPN says otherwise
+    s_net.pvpEnabled = 1;    // the session's rules default to on (menu/PvpMenu.h); the host's Config.ini values
+                             // ride in with its first Net_CmdSetPvpRules, and a guest adopts them from STATUS
     for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
         net_peer_reset(slot);
     s_net.nPeers = 0;
@@ -395,10 +401,15 @@ static void net_send_status()
     p.duel = (unsigned char)s_duelOn;
     p.battleMatch = s_net.inBattleMatch;
     // armed goes both ways: either side can arm a match at the overworld attack, and the receive side already
-    // acts on a peer's armed id regardless of direction. The mirror flag stays host-only (the guest tracks it).
+    // acts on a peer's armed id regardless of direction. The mirror flag and the PvP rules stay host-only (the
+    // guest tracks them).
     p.armed = s_net.armed;
     if (s_net.isHost) {
         p.mirror = s_net.mirror;
+        p.pvpEnabled = (unsigned char)(s_net.pvpEnabled != 0);
+        p.pvpShipLoss = (unsigned char)(s_net.pvpShipLoss != 0);
+        p.pvpVictorGold = (unsigned char)(s_net.pvpVictorGold < 0 ? 0 : s_net.pvpVictorGold > 100 ? 100
+                                                                                                   : s_net.pvpVictorGold);
     }
     // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
     // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. Only the receiver acts
@@ -706,6 +717,11 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             }
             if (!s_net.isHost && fromSlot == 0) {
                 s_net.mirror = p->mirror; // the guest tracks the host's mirror
+                // ... and the host's PvP rules (version 9): the guest's game layer reads them from the view; they
+                // are not written into the guest's globals (its Config.ini defaults stand).
+                s_net.pvpEnabled = p->pvpEnabled != 0;
+                s_net.pvpShipLoss = p->pvpShipLoss != 0;
+                s_net.pvpVictorGold = p->pvpVictorGold > 100 ? 100 : p->pvpVictorGold;
             }
             e->armed = p->armed;
             // The battle counterpart's self-heal: a peer saying it is in this side's match is the counterpart.
@@ -1138,6 +1154,16 @@ void Net_CmdSetDifficulty(int difficulty)
 {
     net_ensure_init();
     s_net.hostDifficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
+}
+
+void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldPercent)
+{
+    net_ensure_init();
+    // The options page's rows, clamped; the host's values ride STATUS to the guest (net_send_status), and a
+    // guest's call is overwritten by the host's next STATUS (its adoption in the PKT_STATUS handler).
+    s_net.pvpEnabled = enabled != 0;
+    s_net.pvpShipLoss = shipLoss != 0;
+    s_net.pvpVictorGold = goldPercent < 0 ? 0 : goldPercent > 100 ? 100 : goldPercent;
 }
 
 void Net_CmdSetDiscovery(bool on)
@@ -1673,6 +1699,9 @@ void Net_GetView(NetView* v)
         v->pingMs = -1;
     }
     v->mirror = s_net.mirror;
+    v->pvpEnabled = s_net.pvpEnabled;
+    v->pvpShipLoss = s_net.pvpShipLoss;
+    v->pvpVictorGold = s_net.pvpVictorGold;
     v->hostDifficulty = s_net.hostDifficulty;
     v->armed = s_net.armed;
     v->myFlag = s_net.myFlag;

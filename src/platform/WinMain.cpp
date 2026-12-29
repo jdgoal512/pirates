@@ -52,6 +52,7 @@
 #include "platform/SdlHost.h"
 #endif
 #ifdef PIRATES_PVP
+#include "menu/PvpMenu.h"
 #include "net/NetSession.h"
 #endif
 
@@ -256,6 +257,18 @@ static const char* const CONFIG_ENEMY_MERCHANTS_REFUSE = "EnemyMerchantsRefuse";
 static const char* const CONFIG_IRON_MAN = "IronMan";
 static void LoadChallengeOptions(IniFile* ini, const String& path);
 static void WriteChallengeOptions(IniFile* ini);
+
+// The PvP session rules (menu/PvpMenu.h's globals), the [PvP] group: Enabled (the overworld attack's peer
+// candidacy), ShipLoss (a lost battle takes the loser's ship) and VictorGold (the victor's share, 0..100%, of the
+// peer ship's worth). A file that lacks the group gets it written back with the defaults, as [Challenge]'s does.
+#ifdef PIRATES_PVP
+static const char* const s_pvpGroup = "PvP";
+static const char* const CONFIG_PVP_ENABLED = "Enabled";
+static const char* const CONFIG_PVP_SHIP_LOSS = "ShipLoss";
+static const char* const CONFIG_PVP_VICTOR_GOLD = "VictorGold";
+static void LoadPvpOptions(IniFile* ini, const String& path);
+static void WritePvpOptions(IniFile* ini);
+#endif
 
 // The keys the original does not have, other than the gameplay fixes', are in their own group.
 static const char* const s_modernGroup = "Modern";
@@ -593,6 +606,9 @@ void LoadConfigFile(const char* fileName) {
         LoadCheatOptions(&ini, path);
         LoadFixOptions(&ini, path);
         LoadChallengeOptions(&ini, path);
+#ifdef PIRATES_PVP
+        LoadPvpOptions(&ini, path);
+#endif
 #endif
 #ifdef PIRATES_DC
         LoadDcOptions(&ini, path);
@@ -744,6 +760,9 @@ void WriteConfigFile(const char* fileName) {
     WriteCheatOptions(&ini);
     WriteFixOptions(&ini);
     WriteChallengeOptions(&ini);
+#ifdef PIRATES_PVP
+    WritePvpOptions(&ini);
+#endif
 #endif
 #ifdef PIRATES_DC
     WriteDcOptions(&ini);
@@ -927,6 +946,43 @@ static void WriteChallengeOptions(IniFile* ini) {
     WriteConfigBool(ini, CONFIG_ENDLESS_WARS, g_bEndlessWars);
     WriteConfigBool(ini, CONFIG_ENEMY_MERCHANTS_REFUSE, g_bEnemyMerchantsRefuse);
 }
+
+#ifdef PIRATES_PVP
+// Reads the [PvP] group: the session rules' defaults (menu/PvpMenu.h's globals). A file that lacks a key gets the
+// group written back with the current settings, as LoadChallengeOptions does. The guest never adopts the host's
+// rules into these (menu/PvpMenu.cpp's Pvp_GetRules), so the group stays this machine's own.
+static void LoadPvpOptions(IniFile* ini, const String& path) {
+    bool missing = false;
+    int value;
+    ini->AddGroup(s_pvpGroup);
+    if (ini->GetInt(CONFIG_PVP_ENABLED, &value)) {
+        g_bPvpEnabled = value != 0;
+    } else {
+        missing = true;
+    }
+    if (ini->GetInt(CONFIG_PVP_SHIP_LOSS, &value)) {
+        g_bPvpShipLoss = value != 0;
+    } else {
+        missing = true;
+    }
+    if (ini->GetInt(CONFIG_PVP_VICTOR_GOLD, &value)) {
+        g_pvpVictorGoldPercent = value < 0 ? 0 : value > 100 ? 100 : value;
+    } else {
+        missing = true;
+    }
+    if (missing) {
+        WritePvpOptions(ini);
+        ini->Save(path.m_chars, false);
+    }
+}
+
+static void WritePvpOptions(IniFile* ini) {
+    ini->AddGroup(s_pvpGroup);
+    WriteConfigBool(ini, CONFIG_PVP_ENABLED, g_bPvpEnabled);
+    WriteConfigBool(ini, CONFIG_PVP_SHIP_LOSS, g_bPvpShipLoss);
+    WriteConfigInt(ini, CONFIG_PVP_VICTOR_GOLD, g_pvpVictorGoldPercent);
+}
+#endif
 
 // Reads the [Modern] group: the keys the original does not have. Without WindowMode, a file from the original keeps
 // its choice: FullScreen = 0 stays windowed, and full screen becomes borderless. A file that lacks a display key gets

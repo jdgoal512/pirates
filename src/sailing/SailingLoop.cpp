@@ -55,8 +55,9 @@
 #include "ui/MessageBox.h"
 #include "ui/PadGlyphs.h"
 #ifdef PIRATES_PVP
-#include "net/NetSession.h"
 #include "battle/ShipBattleCore.h"
+#include "menu/PvpMenu.h"
+#include "net/NetSession.h"
 #endif
 
 // g_nearestTownDistance is in these units of the rough distance (med units).
@@ -250,6 +251,72 @@ static const int s_hudClickAttack = 1;
 static const int s_hudClickFlagship = 4;
 
 #ifdef PIRATES_PVP
+// A fought PvP match's consequences (the options page's Multiplayer rows, menu/PvpMenu.h), from this side's
+// outcome: the victor captures the peer's ship -- the peer's type and nation, taken before the battle (the match
+// clears its counterpart on the way out) -- and takes its share of the ship's worth as gold; the loser's flagship
+// is destroyed -- removed from the fleet with more than one ship, or the loser marooned (the winner a pirate) or
+// imprisoned (the winner no pirate) with the last. Any other outcome (a draw, an undecided end) applies nothing.
+// The session's switch (pvpEnabled) gates only arming attacks, so it is not read here: a match fought under the
+// rules fights them out.
+static void PvpApplyBattleConsequences(int outcome, int peerShipType, int peerNation)
+{
+    bool shipLoss = false;
+    int victorGoldPercent = 0;
+    Pvp_GetRules(NULL, &shipLoss, &victorGoldPercent);
+    if (!shipLoss) {
+        return;
+    }
+    bool won = outcome == SBO_SunkShip || outcome == SBO_PlayerCapturedShip || outcome == SBO_EnemySurrendered;
+    bool lost = outcome == SBO_PlayerShipSunk || outcome == SBO_MaroonedOrImprisoned;
+    if (won) {
+        // The peer ship's worth: its type's size x 75, the price concept (game/GameTypes.h's ship types).
+        int worth = g_shipTypes[peerShipType].size * 75;
+        g_player.stock[GT_Gold] += worth * victorGoldPercent / 100;
+        if (CapturePvpShip(peerShipType, peerNation)) {
+            // The crew and cargo fall where a single-player capture's do (game/CityQueries.cpp's capture path).
+            UpdateCrewAndCargoAllocation(0, 1);
+        }
+        // A fleet full: CapturePvpShip's boing, and the gold still paid.
+        QueuePlaySound2D(S2D_Sailing_Cheer, -1, -1, -1, NULL, -1.0f, -1);
+    } else if (lost) {
+        if (g_player.nShips > 1) {
+            // The flagship is destroyed, as the loop's own flagship-lost block does it.
+            RemoveShipFromFleet(0);
+            UpdateCrewAndCargoAllocation(0, 1);
+            if (GetAvailableCargoSpace(true) < 0) {
+                DumpExtraCargo();
+            }
+        } else if (peerNation >= NAT_Pirate) {
+            // Marooned, as the loop's flagship-lost block does it: the island, the months, the election.
+            g_textFormatter.SetText("Your ship is captured and you are put ashore on a deserted island. Many months "
+                                    "pass before you are rescued by a passing pirate ship. ");
+            g_textFormatter.AppendText("The men elect you as captain.\n");
+            WordWrapToThreeLines(s_desertIslandWrapWidth);
+            StartLandSounds(true);
+            MaroonOnDesertIsland(-1);
+            g_gameFlags |= GF_LostShipBattle;
+            StartSeaSounds(true);
+            SetTimeOfDay(s_desertIslandTimeOfDay);
+            g_worldTimeOfDay = s_desertIslandTimeOfDay;
+        } else {
+            // Imprisoned, as game/CityQueries.cpp's SBO_MaroonedOrImprisoned does it: the closest port of the
+            // winner's nation's, or any port's. The flagship stays -- the prison's release flow needs a ship, and
+            // the single-player path never touches it either.
+            int prison = GetClosestCity(g_playerXPosLo, g_playerYPosLo, 1 << peerNation, ANY_DISTANCE,
+                                        CF_Unreachable);
+            if (prison == -1) {
+                prison = GetClosestCity(g_playerXPosLo, g_playerYPosLo, ALL_NATIONS, ANY_DISTANCE, CF_Unreachable);
+            }
+            g_textFormatter.SetText("Your ship is captured and you are locked away in the @CITYNAME prison.\n",
+                                    g_cityNames[prison]);
+            WordWrap(32, 0);
+            LeaveSailingScreen(false);
+            SpendTimeInPrison(prison);
+            ReturnToSailingScreen(false);
+        }
+    }
+}
+
 // A peer's flagship is an attack candidate (the overworld attack): connected, in the overworld, and within the
 // attack prompt's range -- the same rough-distance units as g_nearestShipDistance. A peer is not a Ship -- it rides
 // in STATUS -- so the check stands apart from the nearest-ship search. With the mesh (Phase 4's scaling) it is any
@@ -261,6 +328,11 @@ bool pvp_peer_in_attack_range()
     Net_GetView(&v);
     if (v.mode != NET_MODE_CONNECTED)
         return false;
+    if (!v.pvpEnabled) {
+        // The session's switch (the options page's Multiplayer rows): PvP off, no peer is a candidate. The prompt
+        // gate and the blink both read this, so the key lights only while a peer could be picked.
+        return false;
+    }
     for (int i = 0; i < v.nPeers; i++) {
         const NetPeerView* p = &v.peers[i];
         if (p->where != NET_WHERE_OVERWORLD)
@@ -608,7 +680,20 @@ void PlayCareer(int quickStart)
             if (armedId != 0) {
                 int seed = 0, difficulty = 0, mirror = 0;
                 Net_GetArmedMatch(&seed, &difficulty, &mirror);
+                // The attacker's ship type and nation, before the battle (DoPvpBattle clears the counterpart on the
+                // way out): the peer whose armed id this is.
+                int peerShipType = 0, peerNation = NAT_Pirate;
+                NetView av;
+                Net_GetView(&av);
+                for (int pi = 0; pi < av.nPeers; pi++) {
+                    if (av.peers[pi].armed.id == armedId) {
+                        peerShipType = av.peers[pi].shipType;
+                        peerNation = av.peers[pi].flag;
+                        break;
+                    }
+                }
                 DoPvpBattle(armedId, seed, difficulty);
+                PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation);
                 if (g_lastSailingEventFrame < g_sailingFrameCount) {
                     g_lastSailingEventFrame = g_sailingFrameCount;
                 }
@@ -1030,8 +1115,10 @@ void PlayCareer(int quickStart)
 #ifdef PIRATES_PVP
                 // Each peer's flagship joins the list (the mesh's N-player reading: every peer in the overworld and
                 // in range gets its own sentinel, the peer's slot riding in it; it is not a Ship). The per-peer gate
-                // is the check pvp_peer_in_attack_range runs -- the one the blink shares.
-                for (int pi = 0; pi < peerView.nPeers && count < s_attackPromptMaxShips; pi++) {
+                // is the check pvp_peer_in_attack_range runs -- the one the blink shares -- including the session's
+                // switch: PvP off, no peer joins the list.
+                for (int pi = 0; peerView.pvpEnabled && pi < peerView.nPeers && count < s_attackPromptMaxShips;
+                     pi++) {
                     const NetPeerView* p = &peerView.peers[pi];
                     if (p->where != NET_WHERE_OVERWORLD)
                         continue;
@@ -1119,7 +1206,21 @@ void PlayCareer(int quickStart)
                                 int seed = (int)GetElapsedTimeMs();
                                 unsigned int matchId = Net_CmdArmMatch(seed, g_difficulty, slot);
                                 if (matchId != 0) {
+                                    // The peer's ship type and nation, before the battle: DoPvpBattle clears the
+                                    // battle's counterpart on the way out, and the match id's top bits are the
+                                    // minter's slot, not the target's.
+                                    int peerShipType = 0, peerNation = NAT_Pirate;
+                                    NetView bv;
+                                    Net_GetView(&bv);
+                                    for (int pi = 0; pi < bv.nPeers; pi++) {
+                                        if (bv.peers[pi].slot == slot) {
+                                            peerShipType = bv.peers[pi].shipType;
+                                            peerNation = bv.peers[pi].flag;
+                                            break;
+                                        }
+                                    }
                                     DoPvpBattle(matchId, seed, g_difficulty);
+                                    PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation);
                                     if (g_lastSailingEventFrame < g_sailingFrameCount) {
                                         g_lastSailingEventFrame = g_sailingFrameCount;
                                     }

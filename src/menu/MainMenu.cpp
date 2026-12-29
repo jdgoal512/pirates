@@ -201,6 +201,9 @@ void RunMainMenu()
             // a new one), enter the world. The session runs in the background; guests can join anytime. The host's
             // difficulty comes from the save and is sent to guests via WELCOME.
             Net_CmdHost(NET_DEFAULT_PORT);
+            // The host governs the session's rules (menu/PvpMenu.h): its Config.ini-loaded values (or the options
+            // page's changes) ride STATUS from here on.
+            Pvp_PushRules();
             if (RunLoadGamePage(true) && !g_bQuitting && g_commandLineSaveFile.Length() != 0) {
                 QueueStopSound2D(&g_menuMusicSound, S2D_Generic_MenuAmb, -1.0f);
                 QueuePlaySound2D(S2D_Generic_IFContinue, -1, -1, -1, NULL, -1.0f, -1);

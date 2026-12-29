@@ -25,6 +25,9 @@
 #include "game/SaveGame.h"
 #include "input/Input.h"
 #include "menu/PauseMenu.h"
+#ifdef PIRATES_PVP
+#include "menu/PvpMenu.h"
+#endif
 #include "platform/WinMain.h"
 #ifdef PIRATES_MODERN
 #include "dance/Dance.h"
@@ -92,6 +95,9 @@ static int s_displayModeCount = -1;
 static int s_appliedDisplayMode = -1;  // stays -1 when the window's size is none of the modes
 static int s_chosenDisplayMode = -1;
 static int s_gammaStep;              // the gamma slider's step last applied
+#ifdef PIRATES_PVP
+static int s_pvpGoldStep;            // the victor's-gold slider's step last applied (menu/PvpMenu.h's rules)
+#endif
 
 #ifdef PIRATES_MODERN
 // The display modes as the page names them, by eWindowMode.
@@ -146,6 +152,11 @@ static const ChallengeCheckRow* FindChallengeCheckRow(int row)
 // A heading of the Challenge pages: its label only, never chosen.
 static bool IsOptionHeading(int row)
 {
+#ifdef PIRATES_PVP
+    if (row == OPT_PvpHeading) {
+        return true;
+    }
+#endif
     return row == OPT_ChallengeCareer || row == OPT_ChallengeCrew || row == OPT_ChallengeBattle ||
            row == OPT_ChallengePromotions || row == OPT_ChallengeRelations;
 }
@@ -555,6 +566,26 @@ void SetOptionLabel(int row)
     case OPT_Challenge:
         g_textFormatter.SetText("Challenge Settings");
         break;
+#ifdef PIRATES_PVP
+    case OPT_Multiplayer:
+        g_textFormatter.SetText("Multiplayer Settings");
+        break;
+    case OPT_PvpHeading:
+        g_textFormatter.SetText("Session Rules");
+        break;
+    case OPT_PvpEnabled:
+        g_textFormatter.SetText(Pvp_RowsReadOnly() ? "PvP Battles (set by host)" : "PvP Battles");
+        break;
+    case OPT_PvpShipLoss:
+        g_textFormatter.SetText(Pvp_RowsReadOnly() ? "Ship Loss (set by host)" : "Ship Loss");
+        break;
+    case OPT_PvpVictorGold:
+        g_textFormatter.SetText(Pvp_RowsReadOnly() ? "Victor's Gold (set by host)" : "Victor's Gold");
+        break;
+    case OPT_ExitPvpSettings:
+        g_textFormatter.SetText("Exit Multiplayer Settings");
+        break;
+#endif
     case OPT_ChallengeCareer:
         g_textFormatter.SetText("Career");
         break;
@@ -722,6 +753,16 @@ bool IsOptionDisabled(int row)
         // The headings: passed over by the arrow keys and given no click region.
         return true;
 #endif
+#ifdef PIRATES_PVP
+    case OPT_PvpHeading:
+        return true;
+    case OPT_PvpEnabled:
+    case OPT_PvpShipLoss:
+    case OPT_PvpVictorGold:
+        // A guest's rows: the host governs the session (its values ride STATUS, and the guest never adopts them
+        // into its globals), so they are read-only -- "set by host".
+        return Pvp_RowsReadOnly();
+#endif
     }
     return false;
 }
@@ -821,6 +862,15 @@ void DrawOptionValue(int row, NiPointer<FxWidget>* widgets, int x, int y)
         String text;
         text.Format(g_fieldOfView == FIELD_OF_VIEW_ORIGINAL ? "%d (Original)" : "%d", g_fieldOfView);
         DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
+#ifdef PIRATES_PVP
+    } else if (row == OPT_PvpVictorGold) {
+        // The share, beside the slider as the dead zone's.
+        int goldPercent = 0;
+        Pvp_GetRules(NULL, NULL, &goldPercent);
+        String text;
+        text.Format("%d%%", goldPercent);
+        DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
+#endif
     } else if (row == OPT_DeadZoneShape || row == OPT_Vibration || row == OPT_NintendoLayout
                || row == OPT_DuelChordTime || row == OPT_DanceTiming || row == OPT_DuelTiming) {
         String text;
@@ -1022,6 +1072,34 @@ void ShowOptionRows(int first, int last, int centreX, NiPointer<FxWidget>* widge
             break;
 #endif
 #endif
+#ifdef PIRATES_PVP
+        case OPT_PvpEnabled: {
+            // The session's values while connected (the host's own, or a guest's adopted from the host), else this
+            // machine's defaults -- menu/PvpMenu.h's Pvp_GetRules.
+            bool enabled = false;
+            Pvp_GetRules(&enabled, NULL, NULL);
+            widgets[row] = AddOptionCheckBox("PvpEnabledCheckbox", "CheckBox24_24.kfm", OPT_PvpEnabled, enabled,
+                                             x, y + 4.0f);
+            break;
+        }
+        case OPT_PvpShipLoss: {
+            bool shipLoss = false;
+            Pvp_GetRules(NULL, &shipLoss, NULL);
+            widgets[row] = AddOptionCheckBox("PvpShipLossCheckbox", "CheckBox24_24.kfm", OPT_PvpShipLoss, shipLoss,
+                                             x, y + 4.0f);
+            break;
+        }
+        case OPT_PvpVictorGold: {
+            FxDragWidget* gold = AddOptionSlider("PvpVictorGoldSlider", "ScrollThumb.kfm", OPT_PvpVictorGold, x, y,
+                                                 118.75f, 100);
+            widgets[row] = gold;
+            int goldPercent = 0;
+            Pvp_GetRules(NULL, NULL, &goldPercent);
+            gold->SetStepX(goldPercent);
+            s_pvpGoldStep = gold->GetStepX();
+            break;
+        }
+#endif
         case OPT_MasterVolume:
             widgets[row] = AddOptionSlider("MasterVolume", "ScrollThumb.kfm", OPT_MasterVolume, x, y, 118.75f, 19);
             break;
@@ -1176,6 +1254,31 @@ void ApplyOptionRows(int first, int last, NiPointer<FxWidget>* widgets)
         case OPT_VSync:
             checkBox->SetChecked(g_bVsync);
             break;
+#ifdef PIRATES_PVP
+        case OPT_PvpEnabled: {
+            // Follow the session's value (the host's own, or a guest's adopted from the host), so a guest sitting on
+            // the page sees the host's change.
+            bool enabled = false;
+            Pvp_GetRules(&enabled, NULL, NULL);
+            checkBox->SetChecked(enabled);
+            break;
+        }
+        case OPT_PvpShipLoss: {
+            bool shipLoss = false;
+            Pvp_GetRules(NULL, &shipLoss, NULL);
+            checkBox->SetChecked(shipLoss);
+            break;
+        }
+        case OPT_PvpVictorGold:
+            // The slider moved: its step, at once; the session carries it (the host governs).
+            if (s_pvpGoldStep != slider->GetStepX()) {
+                s_pvpGoldStep = slider->GetStepX();
+                g_pvpVictorGoldPercent = s_pvpGoldStep;
+                Pvp_PushRules();
+                PlayMenuSound(MNS_MouseOver);
+            }
+            break;
+#endif
         case OPT_DeadZone: {
             // The slider moved: its step, at once. Otherwise follow the setting when the shape's change moved it.
             int settingStep = (int)(GetGamepadDeadZone() / s_deadZoneStepSize + 0.5f);
@@ -1495,6 +1598,9 @@ void RunOptionsPage(bool filesEnabled)
         case INPUT_KEY_REGION + OPT_ExitRelationsSettings:
         case INPUT_KEY_REGION + OPT_ExitControllerSettings:
 #endif
+#ifdef PIRATES_PVP
+        case INPUT_KEY_REGION + OPT_ExitPvpSettings:
+#endif
         case INPUT_KEY_REGION + OPT_Return:
             PlayMenuSound(MNS_Back);
             if (first == OPT_MAIN_FIRST || key == INPUT_KEY_REGION + OPT_Return) {
@@ -1561,6 +1667,16 @@ void RunOptionsPage(bool filesEnabled)
             centreX = g_hudWidth / 2 - s_videoListShift;
             first = OPT_CONTROLLER_FIRST;
             last = OPT_CONTROLLER_LAST;
+            ShowOptionRows(first, last, centreX, widgets);
+            goto newList;
+#endif
+#ifdef PIRATES_PVP
+        case INPUT_KEY_REGION + OPT_Multiplayer:
+            QueuePlaySound2D(S2D_Generic_IFSelect, -1, -1, -1, NULL, -1.0f, -1);
+            mainListRow = OPT_Multiplayer;
+            centreX = g_hudWidth / 2 - s_videoListShift;
+            first = OPT_PVP_FIRST;
+            last = OPT_PVP_LAST;
             ShowOptionRows(first, last, centreX, widgets);
             goto newList;
 #endif
@@ -1929,6 +2045,20 @@ void RunOptionsPage(bool filesEnabled)
             QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
             break;
         }
+#ifdef PIRATES_PVP
+        case INPUT_KEY_REGION + OPT_PvpEnabled:
+            // The switch turns PvP off: the overworld attack's peer candidacy (sailing/SailingLoop.cpp). At once,
+            // and the session carries it (the host governs; a guest's row is read-only).
+            g_bPvpEnabled = !g_bPvpEnabled;
+            Pvp_PushRules();
+            QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
+            break;
+        case INPUT_KEY_REGION + OPT_PvpShipLoss:
+            g_bPvpShipLoss = !g_bPvpShipLoss;
+            Pvp_PushRules();
+            QueuePlaySound2D(S2D_Generic_IFCheckBoxClick, -1, -1, -1, NULL, -1.0f, -1);
+            break;
+#endif
         case INPUT_KEY_REGION + OPT_Aging:
             // Normal, three quarters, half, a quarter, none, and round again; a Config.ini value between the steps
             // goes to the next step down.

@@ -336,6 +336,40 @@ bool CaptureShip(int shipIndex) {
     return false;
 }
 
+// Adds a captured PvP ship -- the peer's flagship's class -- to the player's fleet; false when the fleet is full
+// (the "boing" as CaptureShip's). The peer's ship is not a local Ship, so the capture fills a free fleet slot from
+// the type and nation instead of copying one: it takes the flagship's heading and guns, stands a fleet spacing
+// behind it, carries no cargo, and its crew comes from the caller's UpdateCrewAndCargoAllocation (as a single-
+// player capture's does). The name is a fresh pick from the nation's list for the class (GetNewShipName).
+bool CapturePvpShip(int shipType, int shipNation) {
+    for (int i = 0; i < FLEET_SIZE; ++i) {
+        if (g_ships[i].type == ST_None) {
+            ++g_player.nShips;
+            Ship& s = g_ships[i];
+            memset(&s, 0, sizeof(Ship));
+            s.type = (short)shipType;
+            s.nation = (short)shipNation;
+            s.flags = SF_Persistent | SF_InView;
+            s.career = 0;
+            s.heading = g_ships[0].heading;
+            // A fleet spacing behind the flagship, the formation offset game/CrewAllocation.cpp's gathering uses.
+            s.xPosHi = g_ships[0].xPosHi - SafeGetAxisAlignedDistance(g_ships[0].heading, 333333);
+            s.yPosHi = g_ships[0].yPosHi - SafeGetAxisAlignedDistance(g_ships[0].heading + ANGLE_QUARTER_TURN,
+                                                                      333333);
+            s.maneuverability = 3;
+            s.cannon = g_ships[0].cannon;
+            s.hailFrame = -1;
+            s.nameIndex = -1;
+            s.createdTime = g_elapsedGameTicks;
+            GetNewShipName(i);
+            AssignShipName(g_playerShipNames[i], g_sTmpShipName);
+            return true;
+        }
+    }
+    QueuePlaySound2D(S2D_Carib_Boing,-1, -1, -1, NULL, -1.0f, -1);
+    return false;
+}
+
 void RemoveShipFromFleet(int shipIndex) {
     if (shipIndex == 0 && g_player.nShips > 1) {
         int x = g_ships[0].xPosHi;

@@ -89,6 +89,17 @@ enum eOptionRow {
 #endif
     OPT_ExitControllerSettings,
 #endif
+#ifdef PIRATES_PVP
+    // The Multiplayer settings page: the session rules (menu/PvpMenu.h). The host governs the session -- its values
+    // ride STATUS to the guests, and a guest's rows are read-only here ("set by host"). Each change applies at once
+    // (and rides the session); written to Config.ini when the page closes.
+    OPT_PvpHeading,           // heading
+    OPT_PvpEnabled,           // PvP battles on or off: the switch turns the overworld attack's peer candidacy off
+    OPT_PvpShipLoss,          // a lost PvP battle takes the loser's ship: the winner captures it, and the loser with
+                              // no other ship is marooned or imprisoned
+    OPT_PvpVictorGold,        // the victor's share (0..100%) of the peer ship's worth, as gold: a slider
+    OPT_ExitPvpSettings,
+#endif
     OPT_VideoSettings,
     OPT_AudioSettings,
     OPT_SailsAndFlags,
@@ -100,6 +111,9 @@ enum eOptionRow {
     OPT_ShipHails,            // how long a ship's hail lines are shown (sailing/SailingRender.h's g_shipHailPercent)
     OPT_GameplayFixes,        // opens the list of the gameplay fixes (game/GameGlobals.h's eGameplayFix) to toggle
     OPT_Challenge,            // opens the Challenge settings' first page
+#ifdef PIRATES_PVP
+    OPT_Multiplayer,          // opens the Multiplayer settings page (the session rules, menu/PvpMenu.h)
+#endif
 #endif
     OPT_AbandonGame,          // shown in a game only
     OPT_QuitGame,             // shown in a game only
@@ -128,6 +142,10 @@ enum {
     OPT_RELATIONS_LAST = OPT_ExitRelationsSettings,
     OPT_CONTROLLER_FIRST = OPT_DeadZone,
     OPT_CONTROLLER_LAST = OPT_ExitControllerSettings,
+#endif
+#ifdef PIRATES_PVP
+    OPT_PVP_FIRST = OPT_PvpHeading,
+    OPT_PVP_LAST = OPT_ExitPvpSettings,
 #endif
 };
 

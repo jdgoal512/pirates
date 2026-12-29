@@ -53,6 +53,54 @@ void PvpSyncIdentity()
     Net_CmdSetCharacterId((unsigned char)g_player.appearance);
 }
 
+// The PvP session rules' defaults (menu/PvpMenu.h): PvP on, a lost battle takes the loser's ship, the victor takes
+// half the peer ship's worth. Config.ini's [PvP] group carries them (platform/WinMain.cpp's LoadPvpOptions).
+bool g_bPvpEnabled = true;
+bool g_bPvpShipLoss = true;
+int g_pvpVictorGoldPercent = 50;
+
+void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldPercent)
+{
+    NetView v;
+    Net_GetView(&v);
+    if (v.mode != NET_MODE_CONNECTED) {
+        // No session: this machine's own defaults.
+        if (enabled != NULL) {
+            *enabled = g_bPvpEnabled;
+        }
+        if (shipLoss != NULL) {
+            *shipLoss = g_bPvpShipLoss;
+        }
+        if (victorGoldPercent != NULL) {
+            *victorGoldPercent = g_pvpVictorGoldPercent;
+        }
+        return;
+    }
+    // Connected: the session's values -- the host's own (Net_CmdSetPvpRules, echoed in STATUS) or a guest's,
+    // adopted from the host's. The guest does not adopt into its globals; its Config.ini stays its own.
+    if (enabled != NULL) {
+        *enabled = v.pvpEnabled != 0;
+    }
+    if (shipLoss != NULL) {
+        *shipLoss = v.pvpShipLoss != 0;
+    }
+    if (victorGoldPercent != NULL) {
+        *victorGoldPercent = v.pvpVictorGold;
+    }
+}
+
+void Pvp_PushRules()
+{
+    Net_CmdSetPvpRules(g_bPvpEnabled ? 1 : 0, g_bPvpShipLoss ? 1 : 0, g_pvpVictorGoldPercent);
+}
+
+bool Pvp_RowsReadOnly()
+{
+    NetView v;
+    Net_GetView(&v);
+    return v.mode == NET_MODE_CONNECTED && !v.isHost;
+}
+
 // The join sub-screen: the games the LAN discovery has found as options, then the address by hand, then back.
 static void PvpBuildJoinText(char* text, int textLen, const NetView& v)
 {

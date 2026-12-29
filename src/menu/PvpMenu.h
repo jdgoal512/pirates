@@ -17,4 +17,27 @@ int RunPvpJoinFlow();
 // default. Every joiner brings their own career save's identity; the host assigns no character.
 void PvpSyncIdentity();
 
+// The PvP session rules (the options page's Multiplayer rows; net/NetSession.h carries them). This machine's
+// defaults, from Config.ini's [PvP] group (platform/WinMain.cpp): g_bPvpEnabled gates the overworld attack's peer
+// candidacy (the switch turns PvP off); g_bPvpShipLoss whether a lost PvP battle takes the loser's ship -- the
+// winner captures it, and the loser with no other ship is marooned or imprisoned; g_pvpVictorGoldPercent is the
+// victor's share (0..100%) of the peer ship's worth (its type's size x 75, the price concept) as gold.
+extern bool g_bPvpEnabled;
+extern bool g_bPvpShipLoss;
+extern int g_pvpVictorGoldPercent;
+
+// The session's rules as they apply to this machine, into the three arguments (any may be NULL): the session's
+// values while connected -- the host's own (pushed with Net_CmdSetPvpRules, echoed in STATUS) or a guest's,
+// adopted from the host's -- and this machine's Config.ini defaults with no session. The guest never adopts into
+// its globals, so its Config.ini stays its own.
+void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldPercent);
+
+// Pushes this machine's rule defaults to the session (net/NetSession.h's Net_CmdSetPvpRules): the options page
+// calls it on every row change, and the host flow calls it when hosting starts. Harmless with no session (the
+// values stay in the session and ride the first STATUS).
+void Pvp_PushRules();
+// True when this machine is a guest of a connected session: the host governs, so the options page's PvP rows are
+// read-only ("set by host").
+bool Pvp_RowsReadOnly();
+
 #endif

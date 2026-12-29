@@ -64,6 +64,7 @@ int GetAgeLevel();
 int GetAvailableCargoSpace(bool bIncludeLastShip);
 int GetCrewCapacity(bool bIncludeLastShip);
 bool CaptureShip(int shipIndex);
+bool CapturePvpShip(int shipType, int shipNation);
 void RemoveShipFromFleet(int shipIndex);
 void MakeFlagship(int shipIndex);
 void AdjustFavorAfterAttack(int favorPoints, int bAngerNations, eNation attackedNation);

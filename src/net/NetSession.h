@@ -105,6 +105,13 @@ struct NetView {
     int nPeers;
     NetPeerView peers[NET_PLAYERS_MAX - 1];
     int mirror;               // the host's mirror setting, echoed in STATUS
+    // The host's PvP session rules, echoed in STATUS host-only (version 9); the guest reads them here (its own
+    // Config.ini defaults stand -- it never adopts into its globals). pvpEnabled gates the overworld attack's peer
+    // candidacy; pvpShipLoss whether a lost PvP battle takes the loser's ship; pvpVictorGold the victor's share
+    // (0..100%) of the peer ship's worth.
+    int pvpEnabled;
+    int pvpShipLoss;
+    int pvpVictorGold;
     int hostDifficulty;       // the host's g_difficulty (0..4), from WELCOME; the guest applies it after its save
                               // load so the session runs at the host's difficulty (world + battles). 0 = not yet known
     NetMatchInfo armed;       // this side's armed match -- the side that armed runs it at once (id 0 = none)
@@ -134,6 +141,10 @@ void Net_CmdSetMirror(int mirror);
 // Sets the host's difficulty (0..4) for WELCOME. The host calls this after its save load; the guest reads it from
 // the view and applies it to its own g_difficulty, so the session runs at the host's difficulty.
 void Net_CmdSetDifficulty(int difficulty);
+// Sets this side's PvP session rules (the options page's Multiplayer rows): the host's values ride STATUS to the
+// guest, which reads them from the view. enabled and shipLoss are 0 or 1; goldPercent is 0..100. The host calls
+// this when it starts hosting and on every change; a guest's call is overwritten by the host's next STATUS.
+void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldPercent);
 // Turns LAN discovery on or off (the guest side's list of games to join).
 void Net_CmdSetDiscovery(bool on);
 // Sets this player's chosen character model (0 = default, from the signup sheet).

@@ -16,11 +16,12 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 8   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 8
-                              // (2026-12-29, Stage 4): the roster's scrap -- JOIN loses its device token and its
-                              // created byte (only the roster's assignment read them), and PKT_ROSTER/PKT_CHOOSE
-                              // become reserved holes. 7 was Phase 4's scaling: the mesh, the slots, the membership
-                              // snapshots.
+#define NET_PROTO_VERSION 9   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 9
+                              // (2026-12-29): the PvP session rules ride STATUS host-only (pvpEnabled,
+                              // pvpShipLoss, pvpVictorGold -- the options page's Multiplayer rows). 8 was Stage 4's
+                              // roster scrap: JOIN loses its device token and its created byte, and PKT_ROSTER/
+                              // PKT_CHOOSE become reserved holes. 7 was Phase 4's scaling: the mesh, the slots, the
+                              // membership snapshots.
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
 #define NET_PLAYERS_MAX 4 // the session's size (Phase 4's scaling): the host is slot 0, joiners take slots 1..3
@@ -193,6 +194,14 @@ struct NetPktStatus {
     int xPosHi, yPosHi;   // the flagship's position (hi-res, the Ship's xPosHi/yPosHi)
     int shipType;         // the flagship's ship type (the Ship's type, an index into g_shipTypes)
     unsigned int heading; // the flagship's heading (binary angle, the Ship's heading)
+    // The PvP session rules (version 9): the host governs the session, so its three values ride STATUS host-only
+    // (as the mirror flag does) and the guest adopts them. pvpEnabled: 1 the overworld attack's peer candidacy is
+    // open (the switch turns PvP off). pvpShipLoss: 1 a lost PvP battle takes the loser's ship -- the winner
+    // captures it, and the loser with no other ship is marooned or imprisoned. pvpVictorGold: the victor's share
+    // (0..100%) of the peer ship's worth (its type's size x 75, the price concept) as gold.
+    unsigned char pvpEnabled;
+    unsigned char pvpShipLoss;
+    unsigned char pvpVictorGold;
 };
 
 struct NetPktBoard {

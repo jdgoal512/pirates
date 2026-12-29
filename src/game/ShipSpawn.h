@@ -154,6 +154,7 @@ inline int Sign(int value)
 }
 
 void GetShipName(int shipIndex);
+void GetNewShipName(int shipIndex);
 int GetShipLaunchDirection(int cityIndex);
 void ZeroTradeGoods(int shipIndex);
 void InitShipGoodsFromCities(int shipIndex);

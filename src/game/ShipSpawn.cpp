@@ -120,6 +120,15 @@ void GetShipName(int shipIndex)
         SetTmpShipName(g_playerShipNames[shipIndex]);
         return;
     }
+    GetNewShipName(shipIndex);
+}
+
+// Into g_sTmpShipName: the name the ship at shipIndex would get as a new one -- GetShipName's non-fleet path,
+// stood apart. The PvP capture (game/GameState.cpp's CapturePvpShip) names the fleet slot it has just filled with
+// the peer's ship class this way: GetShipName itself would hand back the slot's stale player name (the fleet
+// short-circuit above), and the slot's own nameIndex starts at -1, so the pick is a fresh one.
+void GetNewShipName(int shipIndex)
+{
     int nation = g_ships[shipIndex].nation;
 #ifdef PIRATES_DC
     // Director's Cut: Venetian ships and the Indians' (Mayan and Aztec names) have their own lists.
