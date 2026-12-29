@@ -12,7 +12,8 @@
 // sends the PKT_PEERS snapshots on every change, and the WELCOME embeds the joiner's first one) but the data path
 // is a mesh -- every machine talks to every other player directly, STATUS and battles included. The roster's
 // join-time identity assignment is scrapped with it: every joiner brings their own career save's identity and the
-// host assigns no character (the ROSTER/CHOOSE packets are dead on the wire; Stage 4 removes them with the rest).
+// host assigns no character (version 8 removed the ROSTER/CHOOSE packets and JOIN's token; the packet values stay
+// as reserved holes).
 
 #include "net/NetSession.h"
 
@@ -45,11 +46,8 @@ void OutputDebugStringF(const char* format, ...);
 // wire. The asserts live here, not in the header, because the header is included by builds that never compile the
 // net code and cl 13.10 has no static_assert.
 static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
-static_assert(sizeof(NetPktJoin) == 61, "NetPktJoin");
+static_assert(sizeof(NetPktJoin) == 43, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
-static_assert(sizeof(NetRosterEntry) == 27, "NetRosterEntry");
-static_assert(sizeof(NetPktRoster) == 240, "NetPktRoster");
-static_assert(sizeof(NetPktChoose) == 20, "NetPktChoose");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
 static_assert(sizeof(NetPktStatus) == 103, "NetPktStatus");
 static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
@@ -100,15 +98,6 @@ struct NetSessionState {
     char myName[NET_NAME_LEN];
     char status[200];
     unsigned char myCharacterId; // the player's chosen character model (0 = default)
-    int myHasCharacter;          // dead since wire version 7 (the roster's join-time assignment is scrapped); JOIN
-                                 // still carries the byte and the session ignores it
-    // The roster's list/selection plumbing (the list chunk) is dead since version 7 -- the session no longer
-    // offers a roster or waits for a pick -- kept so the pick screen and Net_CmdChoose compile until Stage 4
-    // removes them with the roster.
-    int chooseSlot; // the guest's pick: -2 = none yet
-    unsigned int lastChooseSent, chooseStarted;
-    int rosterCount, rosterFree;
-    NetRosterEntry roster[NET_ROSTER_MAX];
     // The peer table (Phase 4's scaling): one entry per slot, 0..3. The host's machine keeps its guests in slots
     // 1..3 (slot 0 is this side); a guest keeps the host in slot 0 and its fellow guests in their slots. The
     // membership snapshots (the WELCOME's, then PKT_PEERS on every change) are the table's source; this side's own
@@ -206,8 +195,6 @@ static void net_ensure_init()
     s_net.battlePeerSlot = -1;
     s_net.armedTargetSlot = -1;
     s_net.myCharacterId = 0; // default character until the player chooses
-    s_net.myHasCharacter = 0;
-    s_net.chooseSlot = -2;
     s_net.peerDuelWeapon = -1; // the guest's weapon pick, until its DUELWPN says otherwise
     for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
         net_peer_reset(slot);
@@ -856,7 +843,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         break;
     default:
         // PKT_BOARD: the wire format is in NetProto.h; the boarding chunk handles it. PKT_ROSTER and PKT_CHOOSE
-        // are dead since version 7 (the roster's join-time assignment is scrapped); Stage 4 removes them.
+        // are reserved holes (version 8 removed them with the roster): nothing sends them, and a stray one lands
+        // here and is dropped.
         break;
     }
 }
@@ -1043,17 +1031,14 @@ void Net_SessionTick()
     }
     net_discovery_tick(t);
     // The guest's JOIN, re-sent every 500 ms until the host answers with the WELCOME.
-    if (s_net.mode == NET_MODE_JOINING && s_net.chooseSlot == -2 && t - s_net.lastJoinSent > 500) {
+    if (s_net.mode == NET_MODE_JOINING && t - s_net.lastJoinSent > 500) {
         NetPktJoin j;
         memset(&j, 0, sizeof j);
         net_fill_hdr(&j.h, PKT_JOIN);
         snprintf(j.name, sizeof j.name, "%s", s_net.myName);
         j.duel = (unsigned char)s_duelOn;
         j.characterId = s_net.myCharacterId;
-        // j.token stays empty: dead since version 7 (the roster's join-time assignment is scrapped). j.created
-        // rides, ignored: the session assigns no character.
         j.flag = (unsigned char)s_net.myFlag;
-        j.created = (unsigned char)(s_net.myHasCharacter ? 1 : 0);
         net_send_to(s_net.peers[0].addr, &j, sizeof j);
         s_net.lastJoinSent = t;
         if (t - s_net.joinStarted > 10000) {
@@ -1180,22 +1165,6 @@ void Net_CmdSetCharacterId(unsigned char characterId)
 {
     net_ensure_init();
     s_net.myCharacterId = characterId;
-}
-
-void Net_CmdSetHasCharacter(bool created)
-{
-    net_ensure_init();
-    s_net.myHasCharacter = created ? 1 : 0;
-}
-
-void Net_CmdChoose(int slot)
-{
-    // Dead since wire version 7 (the roster's join-time assignment is scrapped; the session no longer offers a
-    // roster or waits for a pick). Kept for the pick screen's compile until Stage 4 removes both.
-    net_ensure_init();
-    s_net.chooseSlot = slot;
-    s_net.chooseStarted = Net_NowMs();
-    s_net.lastChooseSent = 0;
 }
 
 // The state send's throttle, ms: the mod's battle STATE went at 20 Hz, and so does ours.
@@ -1682,13 +1651,6 @@ void Net_GetView(NetView* v)
     snprintf(v->status, sizeof v->status, "%s", s_net.status);
     snprintf(v->myName, sizeof v->myName, "%s", s_net.myName);
     v->myCharacterId = s_net.myCharacterId;
-    // The roster's view fields are dead since wire version 7 (the join-time assignment is scrapped: every joiner
-    // brings their own identity); they ride as blanks until Stage 4 removes them with the pick screen.
-    v->myCharacterAssigned = 0;
-    v->selecting = 0;
-    v->chooseSlot = s_net.chooseSlot;
-    v->rosterCount = 0;
-    v->rosterFree = 0;
     // The flat peer* fields: the first connected peer, the two-player reading of the session, for the game layer
     // that predates the mesh.
     int first = net_first_peer();

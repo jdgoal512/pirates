@@ -82,14 +82,6 @@ struct NetView {
     char status[200]; // the last notable event, plain ASCII ("You are hosting on UDP port 27960.")
     char myName[NET_NAME_LEN];
     unsigned char myCharacterId; // this player's chosen character model (0 = default)
-    int myCharacterAssigned;     // dead since wire version 7 (the roster's join-time assignment is scrapped: every
-                                 // joiner brings their own career save's identity, and the host assigns no
-                                 // character); always 0 now, kept for the pick screen's compile until Stage 4
-    int selecting;               // dead since version 7, as above: the host once offered its roster here
-    int chooseSlot;              // dead since version 7: the guest's roster pick
-    int rosterCount;             // dead since version 7: the offered roster's saved characters ...
-    int rosterFree;              // dead since version 7: ... and the free slots left for a new one
-    NetRosterEntry roster[NET_ROSTER_MAX]; // dead since version 7: the offered roster, for the pick screen
     // The flat peer* fields are the first connected peer (the lowest slot besides this side's) -- the two-player
     // reading of the session, which the lobby keeps. The N-player reading (the overworld, the attack prompt and the
     // battle) is peers[] below.
@@ -146,13 +138,6 @@ void Net_CmdSetDifficulty(int difficulty);
 void Net_CmdSetDiscovery(bool on);
 // Sets this player's chosen character model (0 = default, from the signup sheet).
 void Net_CmdSetCharacterId(unsigned char characterId);
-// Whether this player made or chose their character this session (the lobby's Create Character). JOIN carries it:
-// a created character is what the joiner means to play, so the host's roster takes it; without one the host's saved
-// slot for the joiner's device is what they play.
-void Net_CmdSetHasCharacter(bool created);
-// Dead since wire version 7 (the roster's join-time assignment is scrapped; the session no longer offers a roster
-// or waits for a pick). Kept for the pick screen's compile until Stage 4 removes both.
-void Net_CmdChoose(int slot);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
 // This side's overworld presence (Phase 3): the sailing code feeds the flagship's position, ship type and heading
