@@ -661,6 +661,22 @@ void PlayCareer(int quickStart)
             if (!dv.isHost && dv.peerPresent && dv.hostDifficulty > 0 && dv.hostDifficulty != g_difficulty) {
                 g_difficulty = dv.hostDifficulty;
             }
+            // A net event -- a peer joined or left, the connection was lost, no answer from the host: the session
+            // keeps the last notable one in the view's status. Show it as the overworld notice when it changes, so
+            // a drop is never silent (the field report: a peer's machine slept, the session timed it out, and the
+            // player saw nothing). The status persists until the next event, so one that happened away from the
+            // helm (in a port, a battle) shows the next time this side sails.
+            static char s_lastNetStatus[sizeof dv.status];
+            static int s_netStatusSeen;
+            if (!s_netStatusSeen || strcmp(s_lastNetStatus, dv.status) != 0) {
+                strcpy(s_lastNetStatus, dv.status);
+                s_netStatusSeen = 1;
+                if (dv.status[0] != 0) {
+                    strncpy(g_noticeText, dv.status, sizeof(g_noticeText) - 1);
+                    g_noticeText[sizeof(g_noticeText) - 1] = '\0';
+                    g_transientMessageLife = 100;
+                }
+            }
         }
         // to see whether the peer is in the overworld and whether the two flagships drift apart over the sail.
         if ((g_sailingFrameCount % 60) == 0) {

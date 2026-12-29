@@ -16,12 +16,13 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 9   // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 9
-                              // (2026-12-29): the PvP session rules ride STATUS host-only (pvpEnabled,
-                              // pvpShipLoss, pvpVictorGold -- the options page's Multiplayer rows). 8 was Stage 4's
-                              // roster scrap: JOIN loses its device token and its created byte, and PKT_ROSTER/
-                              // PKT_CHOOSE become reserved holes. 7 was Phase 4's scaling: the mesh, the slots, the
-                              // membership snapshots.
+#define NET_PROTO_VERSION 10  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 10
+                              // (2026-12-29): the armed match carries its target slot (NetMatchInfo.target), so in an
+                              // N-player session only the attacked peer is pulled in -- before, every peer's poll saw
+                              // the arm and all were yanked into the battle (the 3-player phantom). 9 was the PvP
+                              // session rules riding STATUS host-only. 8 was Stage 4's roster scrap: JOIN loses its
+                              // device token and its created byte, and PKT_ROSTER/PKT_CHOOSE become reserved holes.
+                              // 7 was Phase 4's scaling: the mesh, the slots, the membership snapshots.
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
 #define NET_PLAYERS_MAX 4 // the session's size (Phase 4's scaling): the host is slot 0, joiners take slots 1..3
@@ -108,6 +109,9 @@ struct NetMatchInfo {
     unsigned int seed;
     int difficulty;         // 0..4: the game's eDifficulty (the mod's simulator had three of its own, 0..2)
     int mirror;             // 1 = both players get the same ship
+    unsigned char target;   // the slot this match is aimed at (0..3); 255 = none. The armer records it so that, in an
+                            // N-player session, only the attacked peer's poll acts on the arm -- without it every
+                            // peer's poll saw the arm and all were pulled into the battle (the 3-player phantom).
 };
 
 struct NetPktJoin {

@@ -49,14 +49,14 @@ static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 43, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 106, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 107, "NetPktStatus");
 static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
 static_assert(sizeof(NetPktPeers) == 191, "NetPktPeers");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
 static_assert(sizeof(NetPktFire) == 84, "NetPktFire");
 static_assert(sizeof(NetPktAnnounce) == 48, "NetPktAnnounce");
 static_assert(sizeof(NetShipState) == 60, "NetShipState");
-static_assert(sizeof(NetMatchInfo) == 16, "NetMatchInfo");
+static_assert(sizeof(NetMatchInfo) == 17, "NetMatchInfo");
 static_assert(sizeof(NetDuelSlice) == 8, "NetDuelSlice");
 static_assert(sizeof(NetDuelArgs) == 48, "NetDuelArgs");
 static_assert(sizeof(NetPktDuelReq) == 28, "NetPktDuelReq");
@@ -66,6 +66,17 @@ static_assert(sizeof(NetDuelFighterState) == 26, "NetDuelFighterState");
 static_assert(sizeof(NetPktDuelIn) == 28, "NetPktDuelIn");
 static_assert(sizeof(NetPktDuelState) == 76, "NetPktDuelState");
 static_assert(sizeof(NetPktDuelEnd) == 36, "NetPktDuelEnd");
+
+// Dead reckoning (the overworld's jerky peer ships): a peer's flagship position rides STATUS every 250 ms, so the
+// view glides it between updates with a velocity estimated from the last two presence STATUS (NetPeerEntry's
+// velXHi/velYHi). Two bounds keep that honest. NET_DEADRECKON_MAX_VEL is the fastest a ship sails -- a couple of
+// map cells a second at the fast world rate in the quickest hull -- so a position jump much beyond it in one
+// interval is a reposition (a rescue, a teleport), not motion, and the velocity drops rather than coast the peer
+// off in the jump's direction. NET_DEADRECKON_MAX_ELAPSED_MS caps how far ahead the view extrapolates: a little
+// over one STATUS interval, so a late or lost STATUS holds the ship near its true spot until the 6 s timeout
+// frees the peer, instead of sailing it off across the map.
+static const int NET_DEADRECKON_MAX_VEL = 10000000;        // hi-res units per second
+static const int NET_DEADRECKON_MAX_ELAPSED_MS = 400;     // ms
 
 // The sword duel's capability byte, exchanged in JOIN/WELCOME/STATUS. The duel chunk sets this from the duel
 // setting; until then this side says it cannot duel.
@@ -86,6 +97,12 @@ struct NetPeerEntry {
     unsigned int battleMatch; // the match they are in, 0 = none
     // Their overworld presence (Phase 3), from their STATUS while where says OVERWORLD or ASHORE.
     int xPosHi, yPosHi, shipType, heading;
+    // Dead reckoning (the overworld's jerky peer ships): their velocity in hi-res units per second, estimated from
+    // the last two presence STATUS. The view extrapolates their position with it between updates, so the peer's ship
+    // moves smoothly instead of teleporting a quarter-second of sailing at each 250 ms STATUS; the next STATUS snaps
+    // it back to the true spot (the drift over one interval is small, and a turn self-corrects).
+    int velXHi, velYHi;
+    unsigned int lastPresenceMs; // when the current position arrived (the velocity's clock)
     NetMatchInfo armed; // their armed match, from their STATUS; the defending side's poll acts on a new id
     unsigned int lastRecv;                      // when their last packet arrived (the 6 s timeout's clock)
     unsigned int lastSentMs, lastSentAt;        // their last STATUS and when it arrived (the ping echo)
@@ -245,6 +262,8 @@ static void net_peer_reset(int slot)
     e->where = e->inBattle = 0;
     e->battleMatch = 0;
     e->xPosHi = e->yPosHi = e->shipType = e->heading = 0;
+    e->velXHi = e->velYHi = 0;
+    e->lastPresenceMs = 0;
     memset(&e->armed, 0, sizeof e->armed);
     e->lastRecv = 0;
     e->lastSentMs = 0;
@@ -695,6 +714,30 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             const NetPktStatus* p = (const NetPktStatus*)buf;
             NetPeerEntry* e = &s_net.peers[fromSlot];
             unsigned int now = Net_NowMs();
+            // Dead reckoning: the peer's velocity over this and the last overworld STATUS interval, so the view
+            // glides their flagship between the 250 ms updates instead of snapping it a quarter-second of sailing
+            // at a time (the field report's jerky peer ships). Estimated only between two consecutive OVERWORLD
+            // STATUS -- a first presence or a where transition (into or out of a port, a battle) carries no
+            // reliable velocity -- and a jump longer than any ship sails in that time is a reposition (a rescue,
+            // a teleport), not motion, so the velocity drops and the flagship holds its true spot for the one
+            // interval rather than coasting off in the jump's direction.
+            if (p->where == NET_WHERE_OVERWORLD && e->where == NET_WHERE_OVERWORLD && e->lastPresenceMs != 0) {
+                int dt = (int)(now - e->lastPresenceMs);
+                if (dt >= 50) {
+                    int dx = p->xPosHi - e->xPosHi;
+                    int dy = p->yPosHi - e->yPosHi;
+                    int maxStep = (int)((long long)NET_DEADRECKON_MAX_VEL * dt / 1000);
+                    if (dx > maxStep || dx < -maxStep || dy > maxStep || dy < -maxStep) {
+                        e->velXHi = e->velYHi = 0;
+                    } else {
+                        e->velXHi = (int)((long long)dx * 1000 / dt);
+                        e->velYHi = (int)((long long)dy * 1000 / dt);
+                    }
+                }
+            } else {
+                e->velXHi = e->velYHi = 0;
+            }
+            e->lastPresenceMs = now;
             snprintf(e->name, sizeof e->name, "%s", p->name);
             e->characterId = p->characterId;
             e->flag = p->flag <= 4 ? p->flag : 4;
@@ -1207,8 +1250,9 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty, int targetSlot)
         return 0;
     }
     // The picked flagship (Phase 4's attack targeting): a present peer's slot other than this side's, else none.
-    // It stays local -- the wire's STATUS carries no target -- and Net_CmdSetInBattle runs the battle's packets to
-    // it when the match is this side's own; the target's own STATUS corrects the counterpart as it arrives.
+    // It is kept locally (armedTargetSlot, for Net_CmdSetInBattle to run the battle's packets to) and rides the arm
+    // on the wire (NetMatchInfo.target, below), so only the picked peer's poll acts on the match -- in an N-player
+    // session the others stay out of it. The target's own STATUS corrects the counterpart as it arrives.
     int target = -1;
     if (targetSlot >= 0 && targetSlot < NET_PLAYERS_MAX && targetSlot != s_net.mySlot
         && s_net.peers[targetSlot].present) {
@@ -1225,6 +1269,9 @@ unsigned int Net_CmdArmMatch(int seed, int difficulty, int targetSlot)
     s_net.armed.seed = (unsigned int)seed;
     s_net.armed.difficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
     s_net.armed.mirror = s_net.mirror;
+    // The target rides the arm (version 10): only the slot named here is pulled in, so an N-player session stays
+    // pairwise. 255 for no target (the armer's own poll skips its slot, so it never matters to the armer).
+    s_net.armed.target = (unsigned char)(target >= 0 ? target : 255);
     s_net.armedTargetSlot = target;
     // Out now, not on the 250 ms tick: the peer is waiting to start its side of the match.
     net_send_status();
@@ -1244,13 +1291,17 @@ void Net_CmdDisarmMatch()
         return; // nothing armed: no change, so no STATUS needed
     }
     s_net.armed.id = 0;
+    s_net.armed.target = 255;
     s_net.armedTargetSlot = -1;
     net_send_status();
     s_net.lastStatusSent = Net_NowMs();
 }
 
-// The lowest-slot peer with an armed match this side has not fought (the re-entry guard: the peer's disarm may not
-// have arrived yet, and a spent match must not re-enter), or -1.
+// The lowest-slot peer whose armed match targets this side and which this side has not fought (the re-entry guard:
+// the peer's disarm may not have arrived yet, and a spent match must not re-enter), or -1. The target check is what
+// keeps an N-player session pairwise: the arm rides STATUS to every peer, but only the slot it names is pulled in --
+// without it, in a three-player game the third player's poll saw the arm too and was dragged into a battle it was
+// not part of (the field report's phantom, glitching in and out on its screen).
 static int net_armed_peer()
 {
     if (s_net.mode != NET_MODE_CONNECTED)
@@ -1259,7 +1310,8 @@ static int net_armed_peer()
         NetPeerEntry* e = &s_net.peers[slot];
         if (!e->present || slot == s_net.mySlot)
             continue;
-        if (e->armed.id != 0 && e->armed.id != s_net.lastFoughtMatch)
+        if (e->armed.id != 0 && e->armed.id != s_net.lastFoughtMatch
+            && e->armed.target == (unsigned char)s_net.mySlot)
             return slot;
     }
     return -1;
@@ -1310,10 +1362,10 @@ void Net_CmdSetInBattle(unsigned int matchId)
         return;
     }
     // Whom the battle is against -- the slot the STATE/FIRE/ABORT and duel packets go to (NetSession.h): the peer
-    // whose armed or battle match id is this one, else the id's own minter (the top two bits are the minter's
-    // slot -- the defender's case, the armer knowing its target only once the N-player attack targeting lands),
-    // else the first peer. A peer's STATUS saying it is in this match corrects it as it arrives (the STATUS
-    // handler), which covers the armer's first packets going out before the target's battle STATUS does.
+    // whose armed or battle match id is this one (the defender -- the match id is the armer's), else this side's
+    // picked target when the match is the one this side armed, else the id's own minter (the top two bits are the
+    // minter's slot), else the first peer. A peer's STATUS saying it is in this match corrects it as it arrives
+    // (the STATUS handler), which covers the armer's first packets going out before the target's battle STATUS does.
     int slot = -1;
     for (int s = 0; s < NET_PLAYERS_MAX; s++) {
         if (s == s_net.mySlot || !s_net.peers[s].present)
@@ -1666,6 +1718,25 @@ int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew)
     return 1;
 }
 
+// The peer's flagship position as the view should draw it: the last STATUS position, dead-reckoned forward by the
+// estimated velocity for the time since it arrived (only while the peer is actually sailing), so the ship glides
+// between the 250 ms STATUS updates instead of stepping a quarter-second of sailing at each. *x and *y get the
+// drawn position; a moored or battle-bound peer, or one with no estimated velocity, gets its true position.
+static void net_deadreckon_pos(const NetPeerEntry* e, int* x, int* y)
+{
+    *x = e->xPosHi;
+    *y = e->yPosHi;
+    if (e->where != NET_WHERE_OVERWORLD || (e->velXHi == 0 && e->velYHi == 0))
+        return;
+    int elapsed = (int)(Net_NowMs() - e->lastPresenceMs);
+    if (elapsed < 0)
+        elapsed = 0;
+    if (elapsed > NET_DEADRECKON_MAX_ELAPSED_MS)
+        elapsed = NET_DEADRECKON_MAX_ELAPSED_MS;
+    *x += (int)((long long)e->velXHi * elapsed / 1000);
+    *y += (int)((long long)e->velYHi * elapsed / 1000);
+}
+
 void Net_GetView(NetView* v)
 {
     net_ensure_init();
@@ -1689,8 +1760,7 @@ void Net_GetView(NetView* v)
         v->peerWhere = e->where;
         v->peerInBattle = e->inBattle;
         v->peerBattleMatch = e->battleMatch;
-        v->peerXPosHi = e->xPosHi;
-        v->peerYPosHi = e->yPosHi;
+        net_deadreckon_pos(e, &v->peerXPosHi, &v->peerYPosHi);
         v->peerShipType = e->shipType;
         v->peerHeading = e->heading;
         v->pingMs = e->pingMs;
@@ -1721,8 +1791,7 @@ void Net_GetView(NetView* v)
         pv->where = e->where;
         pv->inBattle = e->inBattle;
         pv->battleMatch = e->battleMatch;
-        pv->xPosHi = e->xPosHi;
-        pv->yPosHi = e->yPosHi;
+        net_deadreckon_pos(e, &pv->xPosHi, &pv->yPosHi);
         pv->shipType = e->shipType;
         pv->heading = e->heading;
         pv->pingMs = e->pingMs;
