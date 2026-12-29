@@ -1,26 +1,27 @@
 # Multiplayer: From Battle-Only to 4-Player Overworld
 
-## Current State (PvP branch)
+## Current State
 
-The `pvp` branch is no longer a dormant foundation: **Phase 1 (battle PvP), Phase 2b (boarding → sword duel) and
-Phase 3 (light overworld presence) are implemented and verified on the test machine; the overworld attack (Phase 4's
-first step) is built; and the session is rooted in save files (2026-12-27, `948682fb`): host and guest each load a
-career save, the host's difficulty governs the session, and the overworld attack is the only way into a PvP battle.**
-The lobby's Start-Battle UI is gone and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE) is dead code
-awaiting its scrap. It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
+The multiplayer is no longer a dormant foundation on a side branch: **Phase 1 (battle PvP), Phase 2b (boarding →
+sword duel) and Phase 3 (light overworld presence) are implemented and verified on the test machine; the overworld
+attack (Phase 4's first step) is built; and the session is rooted in save files (2026-12-27, `948682fb`): host and
+guest each load a career save, the host's difficulty governs the session, and the overworld attack is the only way
+into a PvP battle.**
+The lobby's Start-Battle UI is gone, and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE, NetRoster) is
+scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 7)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation,
-  device token and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
-  snapshot), STATUS with the ping echo, the armed match and the flagship's presence, the membership snapshot (PEERS),
-  LEAVE, LAN discovery, the battle's armed-match + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), the duel
-  packets (DUELREQ/START/WPN/IN/STATE/END -- the duel is authority-run: the lower-slot duelist, `6b0a30f5`), and the
-  roster's ROSTER/CHOOSE pair (dead code, awaiting scrap).
+- **NetProto.h (wire version 9)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
+  and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
+  snapshot), STATUS with the ping echo, the armed match, the flagship's presence and the session's PvP rules (host-
+  only fields; the guest adopts them), the membership snapshot (PEERS), LEAVE, LAN discovery, the battle's armed-match
+  + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), and the duel packets (DUELREQ/START/WPN/IN/STATE/END --
+  the duel is authority-run: the lower-slot duelist, `6b0a30f5`). The roster's ROSTER/CHOOSE pair is gone (Stage 4).
 - **NetSession.h/.cpp**: session management (host/join, handshake, ping, LAN discovery, the host's difficulty in
   WELCOME), N-player slots with the membership hub and the mesh data path (wire version 7: the host assigns slots
   1..3, PKT_PEERS snapshots on every change, STATUS and battles go peer-to-peer), the battle chunk's plumbing (armed
   matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the handshake,
   the combat slices, the authority-run state stream -- `Net_IsDuelAuthority`, the lower-slot duelist), overworld
-  presence (Net_SetPresence), and the roster (device-token lookup, ROSTER/CHOOSE, join-time selection — dead code).
+  presence (Net_SetPresence), and the session's PvP rules (`Net_CmdSetPvpRules`; the host pushes, the guest adopts).
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
 - **MainMenu.cpp / PvpMenu.cpp**: the save-rooted entry — "Host Local Multiplayer" (session up, then load a save or
   make one, straight into the world) and "Join Local Multiplayer" (discovery, pick the host, load your own save, into
@@ -52,6 +53,21 @@ peer-gone-while-sailing.
 **Deployed and field-tested (2026-12-28, wire v7 + the identity fix, both machines):** the name labels read the
 saves' names, and sea battles and duels ran as before on v7. The N-player paths stay unverified past two machines —
 no third machine to join yet (item 6's test half).
+
+**Stage 4 scraps the roster (2026-12-28, `be08c476`, wire v8):** the roster model is gone from the wire and the code
+— ROSTER/CHOOSE, NetRoster, PvpRoster.ini, the device token, JOIN's `token`/`created` fields (JOIN 43 bytes now) and
+WELCOME's `assigned*` fields, and the dead lobby's pick screen; PvpMenu is scraped to the join-flow entry. Everyone
+brings their own career save, as the save-rooted session always intended.
+
+**The session's rules and the battle's consequences (2026-12-29, `2a8df172`, wire v9):** the options page grows a
+Multiplayer subpage — the PvP switch, the ship-loss switch, the victor's gold share — persisted to Config.ini's
+`[PvP]` group. The host governs: its three values ride STATUS (host-only fields, the mirror's precedent; v9,
+NetPktStatus 103 → 106 bytes), the guest's page reads read-only ("set by host"). NetSession touches no game globals
+(the rules live as session fields; the game reads them through `Pvp_GetRules` — session values while connected,
+Config.ini defaults offline). The overworld attack's aftermath now has consequences per the rules: the victor captures
+the peer's flagship's class into a free fleet slot (`CapturePvpShip`) and takes its gold share of the ship's worth;
+the loser's flagship is destroyed — removed from the fleet with more than one ship, else marooned (winner a pirate) or
+imprisoned (winner no pirate). The PvP switch gates attack initiation only. Not yet field-tested.
 
 **The game layer is built (2026-12-28, `c629ff0b`):** Phase 4's N-player half — every peer's flagship draws on each
 side's map (with its name label), the attack prompt lists every peer in range and arms the picked peer's slot (the
@@ -287,7 +303,7 @@ crosses. World convergence and the player-movement rumors move to Phase 4's full
 **Entry path** — superseded by the save-rooted session (2026-12-27). The lobby's "Set Sail" (`d9c17231`) dropped the
 character into the overworld from a lobby with no career loaded; the save-rooted flows instead enter through a career
 save load ("Host/Join Local Multiplayer" → load save → straight into the world), so Set Sail and the lobby around it
-are dead code awaiting the roster scrap (Stage 4).
+went with the roster scrap (Stage 4, `be08c476`).
 
 **What is left of Phase 3**: the presence path ran under the new flows in the 2026-12-28 retest (the peer's flagship
 on each side's map; the battles came from overworld attacks). Still unconfirmed from the list: an attack in each
@@ -393,12 +409,13 @@ sailing on it — but don't control fleets independently.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 7) has packets for battle (STATE, FIRE), boarding (BOARD), duels
-(DUEL*), the membership snapshot (PEERS) and the character roster (ROSTER, CHOOSE — dead code, Stage 4 removes them).
-Character appearance rides JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME carries the host's difficulty
-(version 6) and the joiner's slot plus the membership snapshot (version 7). The roster's join-time selection (the
-host offering its saved characters to a first-time joiner) is scrapped: every joiner brings their own career save.
-Still to add, when its phase needs it:
+The current wire format (NetProto.h, version 9) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+(DUEL*), the membership snapshot (PEERS) and the session's PvP rules (STATUS's host-only fields). Character
+appearance rides JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME carries the host's difficulty (version 6) and
+the joiner's slot plus the membership snapshot (version 7). The roster's join-time selection (the host offering its
+saved characters to a first-time joiner) is scrapped: every joiner brings their own career save, and Stage 4 (version
+8) removed ROSTER/CHOOSE, the device token and the `assigned*` fields from the wire. Still to add, when its phase
+needs it:
 
 - **Player stats**: May need new packets or extend STATUS
 
@@ -413,6 +430,14 @@ Reshaped along the way:
   the mesh data path (STATUS, battles and duels go peer-to-peer, `battlePeerSlot`); slot-tagged match ids
   (`(slot << 30) | counter`); the roster's join-time assignment scrapped (ROSTER/CHOOSE dead on the wire, JOIN's
   token and WELCOME's `assigned*` fields ride unused until Stage 4)
+- **Roster scrap** (Stage 4, `be08c476`, NET_PROTO_VERSION 7 -> 8): ROSTER/CHOOSE and NetRoster gone; JOIN's
+  `token`/`created` fields and WELCOME's `assigned*` fields removed (JOIN 43 bytes); the device token and
+  PvpRoster.ini dead with them. Everyone brings their own career save.
+- **Session PvP rules** (`2a8df172`, NET_PROTO_VERSION 8 -> 9): three host-only STATUS fields — the PvP switch, the
+  ship-loss switch, the victor's gold share — NetPktStatus 103 → 106 bytes. The host pushes its Config.ini-loaded
+  values (`Net_CmdSetPvpRules`, at host time and on every options-page change); the guest adopts them from STATUS.
+  The rules govern the overworld attack's consequences (capture + gold for the victor; destruction/maroon/prison for
+  the loser) and gate attack initiation when off.
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
@@ -644,15 +669,16 @@ key's blink, built the flee's head start and the moored peer in port (each below
     the guest's own career saves** → into their own world; identity travels, difficulty does not — the sailing loop
     corrects the guest's `g_difficulty` to the host's when WELCOME arrives. Every PvP battle now comes from an
     overworld attack; the lobby's Start-Battle UI is gone. This reverses the deliberate "career saves never enter
-    PvP" rule (NOTES 2026-12-26). What is left of it: **Stage 4 — the roster scrap** (remove ROSTER/CHOOSE, the
-    device token, NetRoster, the `assigned*` fields and the dead lobby), and world convergence stays Phase 4.
+    PvP" rule (NOTES 2026-12-26). What is left of it: ~~Stage 4 — the roster scrap~~ — **done (2026-12-28,
+    `be08c476`, wire v8)**: ROSTER/CHOOSE, the device token, NetRoster, the `assigned*` fields and the dead lobby
+    are gone; and world convergence stays Phase 4.
     The per-player `g_player` refactor it was entangled with (item 8) is superseded — the save-rooted session already
     delivers per-player character data; difficulty stays world-level (item 4) either way.
 
 ## References
 
 - **DENYHAX's Pirates! PvP mod**: github.com/DENYHAX/sidmeierspirates-pvp (MIT)
-- **Current PvP branch**: `pvp` branch, HEAD `6b0a30f5` (the duel's authority is the lower-slot duelist); the
+- **Where the work lives**: merged from `pvp` into `ultimate` (2026-12-28, `f04f0a45`, on `fork/ultimate`); the
   foundation commits are `106b73af` and `a45b000c`
 - **Character model work**: `character-model` branch (signup sheet preview, picker)
 - **Net foundation**: `src/net/` (NetProto.h, NetSession.h/.cpp, NetSock.h/.cpp)
