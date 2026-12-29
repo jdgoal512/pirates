@@ -10,9 +10,9 @@ into a PvP battle.**
 The lobby's Start-Battle UI is gone, and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE, NetRoster) is
 scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 9)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
+- **NetProto.h (wire version 10)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
   and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
-  snapshot), STATUS with the ping echo, the armed match, the flagship's presence and the session's PvP rules (host-
+  snapshot), STATUS with the ping echo, the armed match (with the slot it is aimed at), the flagship's presence and the session's PvP rules (host-
   only fields; the guest adopts them), the membership snapshot (PEERS), LEAVE, LAN discovery, the battle's armed-match
   + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), and the duel packets (DUELREQ/START/WPN/IN/STATE/END --
   the duel is authority-run: the lower-slot duelist, `6b0a30f5`). The roster's ROSTER/CHOOSE pair is gone (Stage 4).
@@ -21,7 +21,9 @@ scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates!
   1..3, PKT_PEERS snapshots on every change, STATUS and battles go peer-to-peer), the battle chunk's plumbing (armed
   matches on either side, STATE/FIRE/ABORT, owner-authoritative damage), the duel chunk's plumbing (the handshake,
   the combat slices, the authority-run state stream -- `Net_IsDuelAuthority`, the lower-slot duelist), overworld
-  presence (Net_SetPresence), and the session's PvP rules (`Net_CmdSetPvpRules`; the host pushes, the guest adopts).
+  presence (Net_SetPresence), session PvP rules (`Net_CmdSetPvpRules`; the host pushes, the guest adopts), the armed
+  match's target gate (`net_armed_peer` acts only on an arm aimed at this side), and the overworld view's dead
+  reckoning of peer flagships between STATUS updates.
 - **NetSock.h/.cpp**: UDP layer (Winsock on Windows, POSIX elsewhere).
 - **MainMenu.cpp / PvpMenu.cpp**: the save-rooted entry — "Host Local Multiplayer" (session up, then load a save or
   make one, straight into the world) and "Join Local Multiplayer" (discovery, pick the host, load your own save, into
@@ -68,6 +70,21 @@ Config.ini defaults offline). The overworld attack's aftermath now has consequen
 the peer's flagship's class into a free fleet slot (`CapturePvpShip`) and takes its gold share of the ship's worth;
 the loser's flagship is destroyed — removed from the fleet with more than one ship, else marooned (winner a pirate) or
 imprisoned (winner no pirate). The PvP switch gates attack initiation only. Not yet field-tested.
+
+**The 3-player playtest fixes (2026-12-29, `750217ec`, wire v10):** three field-report fixes in one pass, pending the
+3-player retest. The armed match now carries the slot it is aimed at (`NetMatchInfo.target`, 255 = none), and
+`net_armed_peer` acts only on an arm aimed at this side — before, in an N-player session every peer's poll saw the arm
+and all were yanked into the battle (the 3-player phantom); the duel-against-host report is expected to fall to the
+same gate. The overworld view dead-reckons each peer's flagship: a velocity estimated from the last two overworld
+STATUS rides the position forward between the 250 ms updates (`Net_GetView`), so the ship glides instead of stepping a
+quarter-second of sailing at a time; the estimator drops the velocity on a reposition-scale jump (a rescue, a teleport
+— the peer holds its true spot for the interval), a moored or battle-bound peer gets no extrapolation, and the
+projection is capped just past one STATUS interval, so a late or lost STATUS holds the ship near its true spot until
+the 6 s timeout. The session's last notable event (`NetView.status` — a peer joined or left, the connection lost, no
+answer from the host) now rides the overworld notice when it changes, so a peer whose machine slept and was timed out
+is no longer silent. The net layer estimates and projects positions alone — no speed field on the wire, no game
+headers. Wire v10 (`NetMatchInfo` 16 → 17 bytes, `NetPktStatus` 106 → 107); every machine must move together (a
+mismatch is refused with REJ_VERSION).
 
 **The game layer is built (2026-12-28, `c629ff0b`):** Phase 4's N-player half — every peer's flagship draws on each
 side's map (with its name label), the attack prompt lists every peer in range and arms the picked peer's slot (the
@@ -409,7 +426,7 @@ sailing on it — but don't control fleets independently.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 9) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+The current wire format (NetProto.h, version 10) has packets for battle (STATE, FIRE), boarding (BOARD), duels
 (DUEL*), the membership snapshot (PEERS) and the session's PvP rules (STATUS's host-only fields). Character
 appearance rides JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME carries the host's difficulty (version 6) and
 the joiner's slot plus the membership snapshot (version 7). The roster's join-time selection (the host offering its
@@ -438,6 +455,11 @@ Reshaped along the way:
   values (`Net_CmdSetPvpRules`, at host time and on every options-page change); the guest adopts them from STATUS.
   The rules govern the overworld attack's consequences (capture + gold for the victor; destruction/maroon/prison for
   the loser) and gate attack initiation when off.
+- **The arm carries its target** (`750217ec`, NET_PROTO_VERSION 9 -> 10): `NetMatchInfo` grows a `target` byte — the
+  slot the match is aimed at, 255 = none (16 → 17 bytes, NetPktStatus 106 → 107). The armer records it, and
+  `net_armed_peer` acts only on an arm aimed at this side, so in an N-player session only the attacked peer is pulled
+  into the battle (before, every peer's poll saw the arm and all were yanked in — the 3-player phantom). Dead
+  reckoning of the peer flagships and the session-event notice ride along with no further wire change.
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
