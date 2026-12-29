@@ -224,6 +224,18 @@ eShipType DcVenetianShipType()
     return IsDcEnabled(DC_Carrack) ? ST_Carrack : ST_OceanBarque;
 }
 
+eShipType DcMissionWarship(int nation, eShipType baseType)
+{
+    // Venice's mission warships draw from the clamped pirate row, whose two largest warships are the Frigate
+    // and the Large Frigate; her Galleass (DC_Galleass) stands in for them, so the heaviest ships she fields
+    // on a warship delivery, a military payroll or a pirate hunt are her own warship, not a prize-ship type.
+    if (nation == NAT_Venice && IsDcEnabled(DC_Galleass)
+        && (baseType == ST_Frigate || baseType == ST_LargeFrigate)) {
+        return ST_Galleass;
+    }
+    return baseType;
+}
+
 const char* DcShipName(int shipIndex, int nation, int role)
 {
     int group;

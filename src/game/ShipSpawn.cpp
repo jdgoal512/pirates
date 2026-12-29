@@ -630,6 +630,9 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
                         g_ships[shipIndex].type = rand() % 3 != 0 ? ST_Brig : ST_Frigate;
                     } else {
                         g_ships[shipIndex].type = rand() % 2 != 0 ? ST_BrigOfWar : ST_Frigate;
+#ifdef PIRATES_DC
+                        g_ships[shipIndex].type = DcMissionWarship(startNation, (eShipType)g_ships[shipIndex].type);
+#endif
                     }
                     ZeroTradeGoods(shipIndex);
                     g_ships[shipIndex].stock.normal.food = (short)(ShipTypeOf(shipIndex).maxCargo / 2);
@@ -659,6 +662,9 @@ int SpawnCareerShip(int startCity, eCareer career, int destinationCity)
                         || g_cities[destinationCity].playerFavor < -1)) {
                     int fleet = ClampToFleetNation(startNation);
                     g_ships[shipIndex].type = g_nationWarshipTypes[fleet][rand() % 4 + 1];
+#ifdef PIRATES_DC
+                    g_ships[shipIndex].type = DcMissionWarship(startNation, (eShipType)g_ships[shipIndex].type);
+#endif
                     ZeroTradeGoods(shipIndex);
                     const ShipType& warship = g_shipTypes[g_ships[shipIndex].type];
                     g_ships[shipIndex].stock.normal.food = (short)(warship.maxCargo / 2);

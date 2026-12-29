@@ -666,7 +666,11 @@ void DrawMapCells(bool* townAudible, bool* townNear, int* townFade, bool inBattl
                             } else if (pick > s_hunterMaxPick) {
                                 pick = s_hunterMaxPick;
                             }
-                            int hunter = SpawnShip(cityIndex, (eShipType)g_nationWarshipTypes[nation][pick]);
+                            eShipType hunterType = (eShipType)g_nationWarshipTypes[nation][pick];
+#ifdef PIRATES_DC
+                            hunterType = DcMissionWarship(stats.nation, hunterType);
+#endif
+                            int hunter = SpawnShip(cityIndex, hunterType);
                             int skill = 2 - g_player.favorWithNations[stats.nation] / 5;
                             g_ships[hunter].career = CAR_PirateHunter;
                             if (skill < s_hunterMinSkill) {

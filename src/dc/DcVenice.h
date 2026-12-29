@@ -70,6 +70,10 @@ int DcSettlementNation(int nation);
 struct NameRecord* DcTakeVenetianName(int index);
 // The ship type a Venetian town launches (the Carrack once ported; the Ocean Barque until then).
 eShipType DcVenetianShipType();
+// The warship a town fields for a warship delivery, a military payroll or a pirate hunt: with DC_Galleass a
+// Venetian town's Galleass stands in for the clamped pirate row's two largest warships (the Frigate and the
+// Large Frigate), so the heaviest ships she sends out on a mission are her own. baseType for any other nation.
+eShipType DcMissionWarship(int nation, eShipType baseType);
 // A Venetian or Indian ship's name from the Director's Cut lists (role: the type's name group 0 merchant, 1 warship,
 // 2 pirate); picks and stores the ship's nameIndex. NULL for other nations.
 const char* DcShipName(int shipIndex, int nation, int role);

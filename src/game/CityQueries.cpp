@@ -12,6 +12,7 @@
 #include "core/String.h"
 #include "core/TextFormat.h"
 #include "core/TextWrap.h"
+#include "dc/DcVenice.h"
 #include "game/Challenge.h"
 #include "game/CrewAllocation.h"
 #include "game/EventLog.h"
@@ -358,7 +359,11 @@ void DoShipBattle(int shipIndex)
                         } else if (pick > 4) {
                             pick = 4;
                         }
-                        int hunterShip = SpawnShip(city, (eShipType)g_nationWarshipTypes[fleet][pick]);
+                        eShipType hunterType = (eShipType)g_nationWarshipTypes[fleet][pick];
+#ifdef PIRATES_DC
+                        hunterType = DcMissionWarship(cityNation, hunterType);
+#endif
+                        int hunterShip = SpawnShip(city, hunterType);
                         int skill = 2 - g_player.favorWithNations[g_cityStats[city].nation] / 5;
                         g_ships[hunterShip].career = CAR_PirateHunter;
                         if (skill < 2) {
