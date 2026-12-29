@@ -66,6 +66,10 @@ public:
     float m_lastTime;  // of the last ProcessTextKeys; -1 before the first
     bool m_bCloneControllers;  // a controller is a particle system's: copies get their own
     NiAVObject* m_pRoot;
+    // The skeleton the animations were authored for, when a chosen appearance's model is drawn under them and the two
+    // skeletons are named differently (the governor's hall's "RankPC_Bip02" against the character's "Bip01"); NULL
+    // otherwise. FindTargets retries a target bone the model lacks under the model's own name.
+    SceneModelNamePtr m_spSkeletonRoot;
     unsigned int m_cycleType;  // NiTimeController::CycleType of the last controller
     NiTArray<NiObjectNET*>* m_pTargets;  // by controller; NULL until the first SetTime
     NiTArray<SceneModelNamePtr>* m_pTargetNames;
@@ -421,6 +425,9 @@ public:
     int m_lightSet;               // SetLightSet's
     NiAVObject* m_pAnimationRoot; // the node of the .kfm's model root
     NiPointer<NiKFMTool> m_spKfm;
+    // The scene manifest's own model root, captured before a chosen appearance's override (LoadKfmFile) replaces it;
+    // set only when the two differ, so LoadAnimations hands it to the animations to remap their bone names.
+    SceneModelNamePtr m_spNativeModelRoot;
     FTrail* m_pTrail;             // the sword trail
     NiPoint3 m_lightDirection;
     NiPoint3 m_shadowPoint;

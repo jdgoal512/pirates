@@ -301,6 +301,7 @@ SceneModelAnimation::SceneModelAnimation(NiControllerSequence* sequence, NiAVObj
     m_pTargets = NULL;
     m_bCloneControllers = false;
     m_pRoot = root;
+    m_spSkeletonRoot = NULL;
     m_duration = sequence->GetEndKeyTime();
     m_spTextKeys = sequence->GetTextKeys();
     PrintTextKeys();
@@ -347,6 +348,7 @@ SceneModelAnimation::SceneModelAnimation(const SceneModelAnimation& source, NiAV
     m_lastTime = -1.0f;
     m_pTargets = NULL;
     m_pRoot = root;
+    m_spSkeletonRoot = source.m_spSkeletonRoot;
     m_bCloneControllers = source.m_bCloneControllers;
     m_duration = source.m_duration;
     m_spTextKeys = source.m_spTextKeys;
@@ -372,9 +374,66 @@ SceneModelAnimation::~SceneModelAnimation() {
     delete m_pTargets;
 }
 
+// The node at or under object whose name matches name ignoring case; NULL when there is none. The chosen character's
+// model spells a bone or two differently from the scene's skeleton ("Bip01 L ForeArm" against the governor's hall's
+// "RankPC_Bip02 L Forearm"), so an exact lookup misses them.
+static NiAVObject* FindObjectByNameIgnoreCase(NiAVObject* object, const char* name) {
+    if (object == NULL || name == NULL) {
+        return NULL;
+    }
+    const char* objectName = object->GetName();
+    if (objectName != NULL && _stricmp(objectName, name) == 0) {
+        return object;
+    }
+    NiNode* node = NiDynamicCast(NiNode, object);
+    if (node == NULL) {
+        return NULL;
+    }
+    unsigned int count = node->GetArrayCount();
+    for (unsigned int i = 0; i < count; i++) {
+        NiAVObject* found = FindObjectByNameIgnoreCase(node->GetAt(i), name);
+        if (found != NULL) {
+            return found;
+        }
+    }
+    return NULL;
+}
+
+// The node under root for a bone the scene's animation names with the scene's own skeleton but the model names with
+// its own ("RankPC_Bip02 L Forearm" to "Bip01 L ForeArm", the root bone "RankPC_Bip02" to "Bip01"): the scene root's
+// prefix for the root's own name, then an exact look, then one ignoring case. NULL when the name is not the scene
+// root's or the root has no such bone.
+static NiAVObject* FindRemappedNode(const char* boneName, NiAVObject* root, const char* sceneRoot) {
+    size_t sceneRootLength = strlen(sceneRoot);
+    if (strncmp(boneName, sceneRoot, sceneRootLength) != 0) {
+        return NULL;
+    }
+    char afterRoot = boneName[sceneRootLength];
+    if (afterRoot != '\0' && afterRoot != ' ') {
+        return NULL;
+    }
+    const char* rootName = root->GetName();
+    if (rootName == NULL) {
+        return NULL;
+    }
+    char remapped[256];
+    if (afterRoot == '\0') {
+        strcpy(remapped, rootName);  // the scene's root bone itself
+    } else {
+        sprintf(remapped, "%s%s", rootName, boneName + sceneRootLength);
+    }
+    NiAVObject* object = root->GetObjectByName(remapped);
+    if (object == NULL) {
+        object = FindObjectByNameIgnoreCase(root, remapped);
+    }
+    return object;
+}
+
 // The object a controller drives: the node of that name under the root, or with "<node>\nPROP\n<class>" that node's
-// property of that class (the node when it has none).
-__declspec(noinline) NiObjectNET* FindAnimationTarget(const char* name, NiAVObject* root) {
+// property of that class (the node when it has none). sceneRoot, when not NULL, is the skeleton the animation was
+// authored for and the model's bones are named differently (the governor's hall's "RankPC_Bip02" against a chosen
+// character's "Bip01"): a node the root lacks is retried under the root's own name.
+__declspec(noinline) NiObjectNET* FindAnimationTarget(const char* name, NiAVObject* root, const char* sceneRoot) {
     if (name == NULL) {
         return NULL;
     }
@@ -393,6 +452,9 @@ __declspec(noinline) NiObjectNET* FindAnimationTarget(const char* name, NiAVObje
         hasProperty = true;
     }
     NiAVObject* object = root->GetObjectByName(objectName);
+    if (object == NULL && sceneRoot != NULL) {
+        object = FindRemappedNode(objectName, root, sceneRoot);
+    }
     if (object != NULL && hasProperty && memcmp(kind, "PROP", 5) == 0) {
         NiTListIterator pos = object->GetPropertyList().GetHeadPos();
         while (pos != NULL) {
@@ -408,9 +470,10 @@ __declspec(noinline) NiObjectNET* FindAnimationTarget(const char* name, NiAVObje
 void SceneModelAnimation::FindTargets() {
     unsigned int count = m_pTargetNames->GetSize();
     m_pTargets = new NiTArray<NiObjectNET*>(count);
+    const char* sceneRoot = m_spSkeletonRoot != NULL ? m_spSkeletonRoot->m_pcName : NULL;
     for (unsigned int i = 0; i < count; i++) {
         const char* name = m_pTargetNames->GetAt(i)->m_pcName;
-        NiObjectNET* target = FindAnimationTarget(name, m_pRoot);
+        NiObjectNET* target = FindAnimationTarget(name, m_pRoot, sceneRoot);
         if (target == NULL) {
             OutputObject3DRemarksF(RL_Info, "%s not found in %s", name, m_spName->m_pcName);
         }
@@ -594,6 +657,7 @@ void SceneModel::Reset(NiNode* parent) {
     m_bRopesHidden = false;
     m_lightSet = 0;
     m_spKfm = NULL;
+    m_spNativeModelRoot = NULL;
     m_width = 0;
     m_height = 0;
     m_pLitNode = NULL;
@@ -739,6 +803,7 @@ void SceneModel::Unload() {
     }
     m_pRoot = NULL;
     m_spKfm = NULL;
+    m_spNativeModelRoot = NULL;
     delete m_pAnimations;
     if (m_pShadows != NULL) {
         while (m_pShadows->GetSize() != 0) {

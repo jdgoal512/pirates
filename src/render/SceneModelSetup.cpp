@@ -687,10 +687,18 @@ bool SceneModel::LoadKfmFile(const char* path) {
 #ifdef PIRATES_DC
     // A chosen appearance (docs/features/player_model.md): the scene's manifest keeps its event codes and
     // animations; the chosen character's model is drawn under them instead of the player's. The animations bind
-    // bones by name and every character shares the Biped skeleton; the bones a model lacks are skipped. The model's
-    // own root goes with it: LoadAnimations resolves the root by name and loads nothing without it.
+    // bones by name; the bones a model lacks are skipped. The model's own root goes with it: LoadAnimations
+    // resolves the root by name and loads nothing without it.
     if (g_player.appearance != 0 && PlayerAppearanceIsSceneManifest(path)) {
         const PlayerAppearanceInfo& info = g_playerAppearanceInfos[PlayerAppearanceValidate(g_player.appearance)];
+        // The manifest's own model root when it names its skeleton differently from the character's (the governor's
+        // hall's "RankPC_Bip02" against the character's "Bip01"): its animations name bones the character's model
+        // does not have, and the animation retries them under the character's root name (its skeleton root). The
+        // characters share the Biped skeleton, so this is set for the odd manifest alone.
+        const char* nativeRoot = m_spKfm->GetModelRoot();
+        if (nativeRoot != NULL && nativeRoot[0] != '\0' && strcmp(nativeRoot, info.root) != 0) {
+            m_spNativeModelRoot = new SceneModelName(nativeRoot);
+        }
         String nif;
         nif.Format("%s.nif", info.base);
         m_spKfm->SetModelPath(nif.m_chars);
@@ -752,7 +760,12 @@ void LoadAnimations(SceneModel* model, unsigned int count, ...) {
         }
         OutputObject3DRemarksF(RL_Detail, "%d/%d:%s - %s(%d)", i, code, name, filename, index);
         NiControllerSequencePtr spSequence = NiControllerSequence::CreateSequenceFromFile(filename, index);
-        model->m_pAnimations->SetAt(code, new SceneModelAnimation(spSequence, model->m_pAnimationRoot));
+        SceneModelAnimationPtr spAnimation = new SceneModelAnimation(spSequence, model->m_pAnimationRoot);
+        // The manifest's skeleton may name its bones differently from the chosen appearance's model (the governor's
+        // hall's "RankPC_Bip02" against the character's "Bip01"); the animation retries a bone the model lacks under
+        // the model's own root name. NULL when the two share a name, and the look is unchanged.
+        spAnimation->m_spSkeletonRoot = model->m_spNativeModelRoot;
+        model->m_pAnimations->SetAt(code, spAnimation);
     }
     delete codes;
     if (count == 0) {
