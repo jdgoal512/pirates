@@ -71,7 +71,13 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   in.
 - **The override** (`render/SceneModelSetup.cpp` `LoadKfmFile`): for the player's scene manifests (the list in
   `PlayerAppearance.cpp`), the manifest's model path and root are replaced with the chosen character's before the
-  nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it.
+  nif loads. The root goes with it: `LoadAnimations` resolves the root by name and loads nothing without it. Where
+  the manifest names its skeleton differently from the character's - the governor's hall's `RankPC_Bip02` against the
+  character's `Bip01` - the manifest's own root is kept (`SceneModel::m_spNativeModelRoot`), handed to its animations
+  (`SceneModelAnimation::m_spSkeletonRoot`), and `FindTargets` retries a bone the character's model lacks under the
+  character's root name (a prefix swap, then one ignoring case for the odd spelling: the hall's `Forearm`, the
+  character's `ForeArm`); it fires only where a bind would otherwise fail, so a scene that binds is unchanged
+  (2026-12-29).
 - **The duels** (`duel/Duel.cpp` `LoadDuelStage`): a chosen appearance fights as that character - the character's
   own manifest for the stage where the packs hold one, else the pc's duel manifest, overridden at load. The armour
   stops applying: one look per character. The career and retirement replays read `g_strBuffer` after
@@ -100,9 +106,14 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   `s_signupPreviewFit`, `s_signupPreviewCameraSide`, `s_signupPreviewCameraRise`, `s_signupPreviewModelYaw`,
   `s_signupPreviewAnimation`, `s_signupPreviewHoldMs`, `s_signupPreviewLightTurn`, `s_signupPreviewLightTilt`)
   are where they are tuned.
-- **The governor's T-pose and the victory scene's missing model.** Both appear only with a chosen appearance (the
-  duels and the tavern check out). The governor (`pc_govm.kfm`) loads with `SMF_BACKGROUND` and no
-  `SMF_LOAD_ANIMATIONS`, so its animations defer to the lazy `GetAnimation` -> `LoadAnimations(this, 1, code)` path,
-  which resolves the animation root by the overridden `ModelRoot` and loads nothing if that name is not in the model
-  (it then retries every frame and stays in the bind pose). The exact trigger is unproven - it needs the tablet's
-  eyes and the packs' data - and the victory scene's model is not yet identified. Neither is fixed yet.
+- **The governor's T-pose - root-caused and remapped (2026-12-29), pending the tablet's eyes.** The chosen character
+  stood frozen in its bind pose in the governor's hall (the duels and the tavern check out). The packs prove the
+  cause: `pc_govm.nif` carries a renamed skeleton - all 44 of its bones are `RankPC_Bip02 ...`, root `RankPC_Bip02` -
+  and its 52 `pc_govm_*.kf` animations name only `RankPC_*` bones, none `Bip01`. The override was never the problem:
+  the character's model loads and the overridden root resolves; the bind is what failed - `FindTargets` looked for
+  `RankPC_Bip02` bones the character's model does not have, every target came back NULL, and the character stood in
+  its bind pose. The tavern never showed it because `tav_player_character.nif` is standard `Bip01`. The remap (above)
+  fixes the binds where they fail and nowhere else. The governor's hall is the only overridden scene with a
+  differently-named skeleton; the land battle's manifest root is `master_dummy`, but its bones are `Bip01`-named and
+  bind as before - worth a tablet check while you are there.
+- **The victory scene's missing model.** Not yet identified; it appears only with a chosen appearance.
