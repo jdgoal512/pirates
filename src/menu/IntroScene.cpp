@@ -433,6 +433,13 @@ void PlayIntroTavern()
         scene.player = LoadCharacterModel(g_spActorRoot, "intro_player_character.kfm", 0, 0, 0, 0,
                                           s_introWhite, 0, 0, 0, 0, 0);
         scene.player->m_shadowPoint = GetNodePosition(scene.tavern, "shadow_01");
+        // The reloaded model starts un-posed in the pack's baked state -- a ~90-degree root yaw that would stand it
+        // side-on, and un-posed limbs. The nation-pick tableau draws it under event code 2000, which this manifest
+        // does not have, so it keeps the pose the last matching animation left; a skipped sign-on shot leaves none.
+        // Pose it as the sign-up preview does (NewGame.cpp): the root back to identity, the idle (1002) the
+        // sign-on wait ends on.
+        scene.player->GetRoot()->SetRotate(NiMatrix3::IDENTITY);
+        scene.player->SetAnimationTime(s_introAnimSignOnWait, 0);
     }
 #endif
     if (scene.camera == NULL) {
