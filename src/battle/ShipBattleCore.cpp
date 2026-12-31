@@ -444,6 +444,16 @@ int DoShipBattleCore(int forReal)
     SetCursor(waitCursor);
 #endif
     g_bRealShipBattle = forReal;
+#ifdef PIRATES_PVP
+    // The ship battle takes this side out of the overworld for its duration, so the attack gates
+    // (sailing/SailingLoop.cpp's pvp_peer_in_attack_range and the prompt list) skip a peer that is already
+    // fighting -- the same exclusion an ashore peer gets (NET_WHERE_ASHORE). DoPvpBattle sets this for its own
+    // battle; this covers the AI (BattleSetup.cpp) and menu-test (MainMenu.cpp) callers, which otherwise left
+    // `where` stale at NET_WHERE_OVERWORLD and let a busy peer be attacked into a ghost battle. Saved and
+    // restored at the two exits, per NetSession.h's battle-chunk note.
+    int savedWhere = Net_GetWhere();
+    Net_SetWhere(NET_WHERE_BATTLE);
+#endif
     if (!forReal) {
         g_windFromHeading = ANGLE_QUARTER_TURN;
 #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
@@ -509,6 +519,9 @@ int DoShipBattleCore(int forReal)
             SdlSetCursor(oldCursor);
 #else
             SetCursor(oldCursor);
+#endif
+#ifdef PIRATES_PVP
+            Net_SetWhere(savedWhere);
 #endif
             return 1;
         }
@@ -3270,6 +3283,9 @@ int DoShipBattleCore(int forReal)
     SdlSetCursor(oldCursor);
 #else
     SetCursor(oldCursor);
+#endif
+#ifdef PIRATES_PVP
+    Net_SetWhere(savedWhere);
 #endif
     return result;
 }

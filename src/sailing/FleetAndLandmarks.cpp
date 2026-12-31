@@ -1090,15 +1090,17 @@ static int s_peerSailTrimMs[NET_PLAYERS_MAX];
 // model slot is keyed by a sentinel owner index -- the peer's slot past SHIP_COUNT -- so it cannot collide with a
 // local ship's, and every peer draws its own model (its own sail trim). The peer flies the pirate flag until flags
 // become configurable per player. An ashore peer (NET_WHERE_ASHORE, in a port town) draws the same way at its last
-// fed position -- moored outside the port -- and is out of the attack prompt's reach (the prompt and the range
-// check both ask for OVERWORLD).
+// fed position -- moored outside the port -- and a peer in a battle (NET_WHERE_BATTLE, an AI fight or a PvP match)
+// draws the same way too, frozen where the battle caught it: its presence feed rests with the sailing loop and the
+// dead reckoning asks for OVERWORLD, so it holds still until the battle ends. Both are out of the attack prompt's
+// reach (the prompt and the range check both ask for OVERWORLD).
 void DrawPeerFlagship()
 {
     NetView v;
     Net_GetView(&v);
     for (int pi = 0; pi < v.nPeers; pi++) {
         const NetPeerView* p = &v.peers[pi];
-        if (p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE) {
+        if (p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE && p->where != NET_WHERE_BATTLE) {
             continue;
         }
         const int shipType = p->shipType;

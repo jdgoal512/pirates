@@ -178,7 +178,8 @@ static void DrawPeerNameLabel(int cameraDistance)
     int tilt = ANGLE_DEGREES(labelCloseView ? -90 : -70);
     for (int pi = 0; pi < v.nPeers; pi++) {
         const NetPeerView* p = &v.peers[pi];
-        if ((p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE) || p->name[0] == 0) {
+        if ((p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE && p->where != NET_WHERE_BATTLE) ||
+            p->name[0] == 0) {
             continue;
         }
         int screenX;
