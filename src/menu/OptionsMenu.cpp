@@ -176,6 +176,12 @@ bool IsKnown3DSoundProvider(String name)
 static __forceinline bool IsOptionRowShown(int row)
 {
     switch (row) {
+#ifdef PIRATES_PVP
+    case OPT_Multiplayer:
+        // The session rules' page: shown only while a session exists (hosting or connected). The row and the page
+        // it opens govern nothing with no session; the host operates them and a guest reads (Pvp_RowsReadOnly).
+        return Pvp_InSession();
+#endif
 #ifdef PIRATES_MODERN
     case OPT_AbandonGame:
         // Iron-man: no leaving a career without its save.
@@ -864,11 +870,11 @@ void DrawOptionValue(int row, NiPointer<FxWidget>* widgets, int x, int y)
         DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
 #ifdef PIRATES_PVP
     } else if (row == OPT_PvpVictorGold) {
-        // The share, beside the slider as the dead zone's.
-        int goldPercent = 0;
-        Pvp_GetRules(NULL, NULL, &goldPercent);
+        // The award, beside the slider as the dead zone's.
+        int goldAmount = 0;
+        Pvp_GetRules(NULL, NULL, &goldAmount);
         String text;
-        text.Format("%d%%", goldPercent);
+        text.Format("%d", goldAmount);
         DrawHudText(NULL, text.m_chars, x + 198, y + 4, 85, 0xffffffff, HUD_ALIGN_LEFT, -1, 0);
 #endif
     } else if (row == OPT_DeadZoneShape || row == OPT_Vibration || row == OPT_NintendoLayout
@@ -1090,12 +1096,14 @@ void ShowOptionRows(int first, int last, int centreX, NiPointer<FxWidget>* widge
             break;
         }
         case OPT_PvpVictorGold: {
+            // 100 steps of 100 gold each: the step is a position, the award the position x 100 (0..10000,
+            // PVP_VICTOR_GOLD_MAX).
             FxDragWidget* gold = AddOptionSlider("PvpVictorGoldSlider", "ScrollThumb.kfm", OPT_PvpVictorGold, x, y,
                                                  118.75f, 100);
             widgets[row] = gold;
-            int goldPercent = 0;
-            Pvp_GetRules(NULL, NULL, &goldPercent);
-            gold->SetStepX(goldPercent);
+            int goldAmount = 0;
+            Pvp_GetRules(NULL, NULL, &goldAmount);
+            gold->SetStepX(goldAmount / 100);
             s_pvpGoldStep = gold->GetStepX();
             break;
         }
@@ -1270,10 +1278,11 @@ void ApplyOptionRows(int first, int last, NiPointer<FxWidget>* widgets)
             break;
         }
         case OPT_PvpVictorGold:
-            // The slider moved: its step, at once; the session carries it (the host governs).
+            // The slider moved: its step (a position of 100 gold), at once; the session carries it (the host
+            // governs).
             if (s_pvpGoldStep != slider->GetStepX()) {
                 s_pvpGoldStep = slider->GetStepX();
-                g_pvpVictorGoldPercent = s_pvpGoldStep;
+                g_pvpVictorGoldAmount = s_pvpGoldStep * 100;
                 Pvp_PushRules();
                 PlayMenuSound(MNS_MouseOver);
             }

@@ -53,13 +53,14 @@ void PvpSyncIdentity()
     Net_CmdSetCharacterId((unsigned char)g_player.appearance);
 }
 
-// The PvP session rules' defaults (menu/PvpMenu.h): PvP on, a lost battle takes the loser's ship, the victor takes
-// half the peer ship's worth. Config.ini's [PvP] group carries them (platform/WinMain.cpp's LoadPvpOptions).
+// The PvP session rules' defaults (menu/PvpMenu.h): PvP on, ship loss off by default (a lost battle spares the
+// loser's ship until the host turns it on), the victor's fixed gold award 500. Config.ini's [PvP] group carries
+// them (platform/WinMain.cpp's LoadPvpOptions).
 bool g_bPvpEnabled = true;
-bool g_bPvpShipLoss = true;
-int g_pvpVictorGoldPercent = 50;
+bool g_bPvpShipLoss = false;
+int g_pvpVictorGoldAmount = 500;
 
-void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldPercent)
+void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldAmount)
 {
     NetView v;
     Net_GetView(&v);
@@ -71,8 +72,8 @@ void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldPercent)
         if (shipLoss != NULL) {
             *shipLoss = g_bPvpShipLoss;
         }
-        if (victorGoldPercent != NULL) {
-            *victorGoldPercent = g_pvpVictorGoldPercent;
+        if (victorGoldAmount != NULL) {
+            *victorGoldAmount = g_pvpVictorGoldAmount;
         }
         return;
     }
@@ -84,14 +85,14 @@ void Pvp_GetRules(bool* enabled, bool* shipLoss, int* victorGoldPercent)
     if (shipLoss != NULL) {
         *shipLoss = v.pvpShipLoss != 0;
     }
-    if (victorGoldPercent != NULL) {
-        *victorGoldPercent = v.pvpVictorGold;
+    if (victorGoldAmount != NULL) {
+        *victorGoldAmount = v.pvpVictorGold;
     }
 }
 
 void Pvp_PushRules()
 {
-    Net_CmdSetPvpRules(g_bPvpEnabled ? 1 : 0, g_bPvpShipLoss ? 1 : 0, g_pvpVictorGoldPercent);
+    Net_CmdSetPvpRules(g_bPvpEnabled ? 1 : 0, g_bPvpShipLoss ? 1 : 0, g_pvpVictorGoldAmount);
 }
 
 bool Pvp_RowsReadOnly()
@@ -99,6 +100,13 @@ bool Pvp_RowsReadOnly()
     NetView v;
     Net_GetView(&v);
     return v.mode == NET_MODE_CONNECTED && !v.isHost;
+}
+
+bool Pvp_InSession()
+{
+    NetView v;
+    Net_GetView(&v);
+    return v.mode != NET_MODE_IDLE;
 }
 
 // The join sub-screen: the games the LAN discovery has found as options, then the address by hand, then back.

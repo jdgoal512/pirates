@@ -16,7 +16,11 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 10  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 10
+#define NET_PROTO_VERSION 11  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 11
+                              // (2026-12-30): the victor's gold is a fixed award, not a share of the ship's worth, so
+                              // NetPktStatus.pvpVictorGold widens to an unsigned short (0..PVP_VICTOR_GOLD_MAX), and
+                              // the flagship's presence grows its ship state -- upgrades, handling and guns -- so a
+                              // captured peer ship carries what the peer's ship had. 10
                               // (2026-12-29): the armed match carries its target slot (NetMatchInfo.target), so in an
                               // N-player session only the attacked peer is pulled in -- before, every peer's poll saw
                               // the arm and all were yanked into the battle (the 3-player phantom). 9 was the PvP
@@ -28,6 +32,10 @@
 #define NET_PLAYERS_MAX 4 // the session's size (Phase 4's scaling): the host is slot 0, joiners take slots 1..3
                           // (net/NetSession.cpp assigns the lowest free one at the join); a join with no slot free
                           // is refused with REJ_FULL. Match ids carry the minter's slot in their top two bits
+
+// The victor's gold (NetPktStatus.pvpVictorGold): a fixed award, not a share of the peer ship's worth. The wire
+// carries it as an unsigned short; the options page's slider and Config.ini clamp to it (menu/PvpMenu.h's rule).
+#define PVP_VICTOR_GOLD_MAX 10000
 
 enum eNetPacketType {
     PKT_JOIN = 1,    // guest -> host, every 500 ms until welcomed or refused
@@ -198,14 +206,20 @@ struct NetPktStatus {
     int xPosHi, yPosHi;   // the flagship's position (hi-res, the Ship's xPosHi/yPosHi)
     int shipType;         // the flagship's ship type (the Ship's type, an index into g_shipTypes)
     unsigned int heading; // the flagship's heading (binary angle, the Ship's heading)
+    // The flagship's ship state (version 11): its upgrades, handling and guns, so a peer that captures it takes a
+    // ship carrying what it had (game/GameState.cpp's CapturePvpShip). The Ship's own fields; meaningless outside
+    // the presence above, as the rest of it is.
+    unsigned char shipUpgrades;        // the flagship's eShipUpgrades bits (SU_*)
+    unsigned char shipManeuverability; // the flagship's handling (the Ship's maneuverability, 0-4)
+    unsigned char shipCannons;         // the flagship's gun count (the Ship's cannon)
     // The PvP session rules (version 9): the host governs the session, so its three values ride STATUS host-only
     // (as the mirror flag does) and the guest adopts them. pvpEnabled: 1 the overworld attack's peer candidacy is
     // open (the switch turns PvP off). pvpShipLoss: 1 a lost PvP battle takes the loser's ship -- the winner
-    // captures it, and the loser with no other ship is marooned or imprisoned. pvpVictorGold: the victor's share
-    // (0..100%) of the peer ship's worth (its type's size x 75, the price concept) as gold.
+    // captures it, and the loser with no other ship is marooned or imprisoned. pvpVictorGold: the victor's fixed
+    // gold award (0..PVP_VICTOR_GOLD_MAX), paid on a win whether or not the ship-loss rule is on.
     unsigned char pvpEnabled;
     unsigned char pvpShipLoss;
-    unsigned char pvpVictorGold;
+    unsigned short pvpVictorGold;
 };
 
 struct NetPktBoard {

@@ -64,10 +64,14 @@ struct NetPeerView {
     int where;                 // eNetWhere
     int inBattle;
     unsigned int battleMatch; // the match they are in, 0 = none
-    // Their overworld presence, valid while where == NET_WHERE_OVERWORLD (sailing) or NET_WHERE_ASHORE (moored
-    // outside the port, at the last fed position) -- the same fields the flat peer* presence carries for one peer.
+    // Their overworld presence, valid while where == NET_WHERE_OVERWORLD (sailing), NET_WHERE_ASHORE (moored
+    // outside the port, at the last fed position) or NET_WHERE_BATTLE (in a battle, drawn frozen at the last fed
+    // position) -- the same fields the flat peer* presence carries for one peer.
     int xPosHi, yPosHi;
     int shipType;
+    int shipUpgrades;        // their flagship's eShipUpgrades bits (SU_*), for a capture to carry (version 11)
+    int shipManeuverability; // their flagship's handling (0-4)
+    int shipCannons;         // their flagship's gun count
     int heading;            // binary angle
     int pingMs;             // the round trip to them, smoothed; -1 until measured
     NetMatchInfo armed;     // their armed match (id 0 = none); the defending side's poll acts on a new id
@@ -93,11 +97,15 @@ struct NetView {
     int peerInBattle;
     unsigned int peerBattleMatch; // the match the peer is in, 0 = none
     // Overworld presence (Phase 3): the peer's flagship, valid while peerWhere == NET_WHERE_OVERWORLD (drawn
-    // sailing) or NET_WHERE_ASHORE (drawn moored outside the port, at the last fed position). The peer's sailing
-    // code sets it (Net_SetPresence) and STATUS carries it; the overworld draws the peer's flagship on it.
+    // sailing), NET_WHERE_ASHORE (drawn moored outside the port, at the last fed position) or NET_WHERE_BATTLE
+    // (drawn frozen in a battle, at the last fed position). The peer's sailing code sets it (Net_SetPresence) and
+    // STATUS carries it; the overworld draws the peer's flagship on it.
     // NetRemotePlayer -- the 4-player foundation -- reads these too when its phase lands.
     int peerXPosHi, peerYPosHi; // the peer's flagship position (hi-res)
     int peerShipType;           // the peer's flagship ship type
+    int peerShipUpgrades;       // the peer's flagship's eShipUpgrades bits (SU_*), for a capture to carry
+    int peerShipManeuverability; // the peer's flagship's handling (0-4)
+    int peerShipCannons;        // the peer's flagship's gun count
     int peerHeading;            // the peer's flagship heading (binary angle)
     int pingMs;               // the round trip to the peer, smoothed; -1 until measured
     // The N-player reading (Phase 4's scaling): every connected player besides this side, lowest slot first,
@@ -107,8 +115,8 @@ struct NetView {
     int mirror;               // the host's mirror setting, echoed in STATUS
     // The host's PvP session rules, echoed in STATUS host-only (version 9); the guest reads them here (its own
     // Config.ini defaults stand -- it never adopts into its globals). pvpEnabled gates the overworld attack's peer
-    // candidacy; pvpShipLoss whether a lost PvP battle takes the loser's ship; pvpVictorGold the victor's share
-    // (0..100%) of the peer ship's worth.
+    // candidacy; pvpShipLoss whether a lost PvP battle takes the loser's ship; pvpVictorGold the victor's fixed
+    // gold award (0..PVP_VICTOR_GOLD_MAX), paid on a win whether or not the ship-loss rule is on.
     int pvpEnabled;
     int pvpShipLoss;
     int pvpVictorGold;
@@ -142,22 +150,30 @@ void Net_CmdSetMirror(int mirror);
 // the view and applies it to its own g_difficulty, so the session runs at the host's difficulty.
 void Net_CmdSetDifficulty(int difficulty);
 // Sets this side's PvP session rules (the options page's Multiplayer rows): the host's values ride STATUS to the
-// guest, which reads them from the view. enabled and shipLoss are 0 or 1; goldPercent is 0..100. The host calls
-// this when it starts hosting and on every change; a guest's call is overwritten by the host's next STATUS.
-void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldPercent);
+// guest, which reads them from the view. enabled and shipLoss are 0 or 1; goldAmount is 0..PVP_VICTOR_GOLD_MAX.
+// The host calls this when it starts hosting and on every change; a guest's call is overwritten by the host's next
+// STATUS.
+void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldAmount);
 // Turns LAN discovery on or off (the guest side's list of games to join).
 void Net_CmdSetDiscovery(bool on);
 // Sets this player's chosen character model (0 = default, from the signup sheet).
 void Net_CmdSetCharacterId(unsigned char characterId);
 // Where in the game this side is; carried by STATUS so the peer's screen can show it.
 void Net_SetWhere(int where); // eNetWhere
+// The current Net_SetWhere value. The battle chunk (battle/ShipBattleCore.cpp's DoShipBattleCore) saves it on the
+// way in and restores it on the way out, so a ship battle -- AI or PvP -- does not leave this side marked as
+// somewhere it is no longer once it ends.
+int Net_GetWhere();
 // This side's overworld presence (Phase 3): the sailing code feeds the flagship's position, ship type and heading
 // (the Ship's own fields) as it sails; STATUS carries them, and the peer's overworld draws the flagship on them
-// while Net_SetWhere says NET_WHERE_OVERWORLD (sailing) or NET_WHERE_ASHORE (moored outside the port, at the last
-// fed position -- EnterPort sets it). The session never reads g_ships itself, as it never reads g_player
-// (Net_SendState takes the battle's ship state the same way); the caller passes it. Cheap -- a store; the send is
-// the 250 ms STATUS, so calling it every frame keeps the value fresh without extra traffic.
-void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading);
+// while Net_SetWhere says NET_WHERE_OVERWORLD (sailing), NET_WHERE_ASHORE (moored outside the port, at the last
+// fed position -- EnterPort sets it) or NET_WHERE_BATTLE (frozen in a battle, at the last fed position). Version 11
+// grew the flagship's ship state -- its upgrades, handling and guns
+// -- so a peer that captures it takes a ship carrying what it had. The session never reads g_ships itself, as it
+// never reads g_player (Net_SendState takes the battle's ship state the same way); the caller passes it. Cheap --
+// a store; the send is the 250 ms STATUS, so calling it every frame keeps the value fresh without extra traffic.
+void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading, int shipUpgrades, int shipManeuverability,
+                     int shipCannons);
 
 // --- The battle chunk's plumbing (Phase 1: battle PvP; the overworld attack, Phase 4's first step). Two battles, one
 // match: one side arms a match with a seed and a difficulty, and both sides run the identical battle setup from it

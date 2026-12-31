@@ -259,8 +259,8 @@ static void LoadChallengeOptions(IniFile* ini, const String& path);
 static void WriteChallengeOptions(IniFile* ini);
 
 // The PvP session rules (menu/PvpMenu.h's globals), the [PvP] group: Enabled (the overworld attack's peer
-// candidacy), ShipLoss (a lost battle takes the loser's ship) and VictorGold (the victor's share, 0..100%, of the
-// peer ship's worth). A file that lacks the group gets it written back with the defaults, as [Challenge]'s does.
+// candidacy), ShipLoss (a lost battle takes the loser's ship) and VictorGold (the victor's fixed gold award,
+// 0..10000). A file that lacks the group gets it written back with the defaults, as [Challenge]'s does.
 #ifdef PIRATES_PVP
 static const char* const s_pvpGroup = "PvP";
 static const char* const CONFIG_PVP_ENABLED = "Enabled";
@@ -966,7 +966,7 @@ static void LoadPvpOptions(IniFile* ini, const String& path) {
         missing = true;
     }
     if (ini->GetInt(CONFIG_PVP_VICTOR_GOLD, &value)) {
-        g_pvpVictorGoldPercent = value < 0 ? 0 : value > 100 ? 100 : value;
+        g_pvpVictorGoldAmount = value < 0 ? 0 : value > PVP_VICTOR_GOLD_MAX ? PVP_VICTOR_GOLD_MAX : value;
     } else {
         missing = true;
     }
@@ -980,7 +980,7 @@ static void WritePvpOptions(IniFile* ini) {
     ini->AddGroup(s_pvpGroup);
     WriteConfigBool(ini, CONFIG_PVP_ENABLED, g_bPvpEnabled);
     WriteConfigBool(ini, CONFIG_PVP_SHIP_LOSS, g_bPvpShipLoss);
-    WriteConfigInt(ini, CONFIG_PVP_VICTOR_GOLD, g_pvpVictorGoldPercent);
+    WriteConfigInt(ini, CONFIG_PVP_VICTOR_GOLD, g_pvpVictorGoldAmount);
 }
 #endif
 

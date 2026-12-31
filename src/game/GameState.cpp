@@ -336,12 +336,14 @@ bool CaptureShip(int shipIndex) {
     return false;
 }
 
-// Adds a captured PvP ship -- the peer's flagship's class -- to the player's fleet; false when the fleet is full
-// (the "boing" as CaptureShip's). The peer's ship is not a local Ship, so the capture fills a free fleet slot from
-// the type and nation instead of copying one: it takes the flagship's heading and guns, stands a fleet spacing
-// behind it, carries no cargo, and its crew comes from the caller's UpdateCrewAndCargoAllocation (as a single-
-// player capture's does). The name is a fresh pick from the nation's list for the class (GetNewShipName).
-bool CapturePvpShip(int shipType, int shipNation) {
+// Adds a captured PvP ship -- the peer's flagship's class, with its upgrades, handling and guns -- to the player's
+// fleet; the captured ship's fleet slot, or -1 when the fleet is full (the "boing" as CaptureShip's). The peer's
+// ship is not a local Ship, so the capture fills a free fleet slot from the type and nation instead of copying one:
+// it takes the flagship's heading, stands a fleet spacing behind it, carries the peer's ship state (its upgrades,
+// handling and guns -- net/NetProto.h's presence fields, version 11; before, a placeholder handling and the
+// winner's own guns), carries no cargo, and its crew comes from the caller's UpdateCrewAndCargoAllocation (as a
+// single-player capture's does). The name is a fresh pick from the nation's list for the class (GetNewShipName).
+int CapturePvpShip(int shipType, int shipNation, int upgrades, int maneuverability, int cannons) {
     for (int i = 0; i < FLEET_SIZE; ++i) {
         if (g_ships[i].type == ST_None) {
             ++g_player.nShips;
@@ -356,18 +358,20 @@ bool CapturePvpShip(int shipType, int shipNation) {
             s.xPosHi = g_ships[0].xPosHi - SafeGetAxisAlignedDistance(g_ships[0].heading, 333333);
             s.yPosHi = g_ships[0].yPosHi - SafeGetAxisAlignedDistance(g_ships[0].heading + ANGLE_QUARTER_TURN,
                                                                       333333);
-            s.maneuverability = 3;
-            s.cannon = g_ships[0].cannon;
+            // The peer's own ship state (the wire's presence fields): its upgrades, its handling and its guns.
+            s.upgrades = (short)upgrades;
+            s.maneuverability = (short)maneuverability;
+            s.cannon = (short)cannons;
             s.hailFrame = -1;
             s.nameIndex = -1;
             s.createdTime = g_elapsedGameTicks;
             GetNewShipName(i);
             AssignShipName(g_playerShipNames[i], g_sTmpShipName);
-            return true;
+            return i;
         }
     }
     QueuePlaySound2D(S2D_Carib_Boing,-1, -1, -1, NULL, -1.0f, -1);
-    return false;
+    return -1;
 }
 
 void RemoveShipFromFleet(int shipIndex) {

@@ -18,6 +18,9 @@
 #include "game/SaveGame.h"
 #include "input/Input.h"
 #include "menu/PauseMenu.h"
+#ifdef PIRATES_PVP
+#include "menu/PvpMenu.h"
+#endif
 #ifdef PIRATES_MODERN
 #include "platform/Gamepad.h"
 #endif
@@ -639,6 +642,11 @@ bool RunLoadGamePage(bool standalone)
                                   NULL, -1, 0, 0) == 0) {
             LoadSavedGame(NULL, slots[slot].saveName.m_chars, 0, true, NULL);
             PrepareSailing(g_gameFlags, true);
+#ifdef PIRATES_PVP
+            // The pause-menu load set a different character: hand it to the session, so STATUS carries the new
+            // save's identity (the menu flows' PvpSyncIdentity ran before their deferred loads).
+            PvpSyncIdentity();
+#endif
             loaded = true;
             break;
         }

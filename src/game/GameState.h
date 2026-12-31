@@ -64,7 +64,9 @@ int GetAgeLevel();
 int GetAvailableCargoSpace(bool bIncludeLastShip);
 int GetCrewCapacity(bool bIncludeLastShip);
 bool CaptureShip(int shipIndex);
-bool CapturePvpShip(int shipType, int shipNation);
+// Adds a captured PvP ship -- the peer's flagship's class, with its upgrades, handling and guns -- to the fleet;
+// returns its fleet slot, or -1 when the fleet is full.
+int CapturePvpShip(int shipType, int shipNation, int upgrades, int maneuverability, int cannons);
 void RemoveShipFromFleet(int shipIndex);
 void MakeFlagship(int shipIndex);
 void AdjustFavorAfterAttack(int favorPoints, int bAngerNations, eNation attackedNation);

@@ -252,33 +252,49 @@ static const int s_hudClickFlagship = 4;
 
 #ifdef PIRATES_PVP
 // A fought PvP match's consequences (the options page's Multiplayer rows, menu/PvpMenu.h), from this side's
-// outcome: the victor captures the peer's ship -- the peer's type and nation, taken before the battle (the match
-// clears its counterpart on the way out) -- and takes its share of the ship's worth as gold; the loser's flagship
-// is destroyed -- removed from the fleet with more than one ship, or the loser marooned (the winner a pirate) or
-// imprisoned (the winner no pirate) with the last. Any other outcome (a draw, an undecided end) applies nothing.
-// The session's switch (pvpEnabled) gates only arming attacks, so it is not read here: a match fought under the
-// rules fights them out.
-static void PvpApplyBattleConsequences(int outcome, int peerShipType, int peerNation)
+// outcome: the victor takes its fixed gold award -- paid on a win whether or not the ship-loss rule is on -- and
+// with the rule on captures the peer's ship (the peer's type, nation and ship state, taken before the battle; the
+// match clears its counterpart on the way out) behind the keep-or-not loot screen, as a single-player capture's;
+// the loser's flagship is destroyed -- removed from the fleet with more than one ship, or the loser marooned (the
+// winner a pirate) or imprisoned (the winner no pirate) with the last. Any other outcome (a draw, an undecided
+// end) applies nothing. The session's switch (pvpEnabled) gates only arming attacks, so it is not read here: a
+// match fought under the rules fights them out.
+static void PvpApplyBattleConsequences(int outcome, int peerShipType, int peerNation, int peerUpgrades,
+                                       int peerManeuverability, int peerCannons)
 {
     bool shipLoss = false;
-    int victorGoldPercent = 0;
-    Pvp_GetRules(NULL, &shipLoss, &victorGoldPercent);
-    if (!shipLoss) {
-        return;
-    }
+    int victorGold = 0;
+    Pvp_GetRules(NULL, &shipLoss, &victorGold);
     bool won = outcome == SBO_SunkShip || outcome == SBO_PlayerCapturedShip || outcome == SBO_EnemySurrendered;
     bool lost = outcome == SBO_PlayerShipSunk || outcome == SBO_MaroonedOrImprisoned;
     if (won) {
-        // The peer ship's worth: its type's size x 75, the price concept (game/GameTypes.h's ship types).
-        int worth = g_shipTypes[peerShipType].size * 75;
-        g_player.stock[GT_Gold] += worth * victorGoldPercent / 100;
-        if (CapturePvpShip(peerShipType, peerNation)) {
+        // The victor's fixed gold award (menu/PvpMenu.h's rule), paid on a win whether or not the ship-loss rule
+        // is on.
+        g_player.stock[GT_Gold] += victorGold;
+        if (!shipLoss) {
+            return;
+        }
+        int captured = CapturePvpShip(peerShipType, peerNation, peerUpgrades, peerManeuverability, peerCannons);
+        // The cheer, queued as game/CityQueries.cpp's capture path queues it -- before the screen, so it sounds
+        // over the keep-or-not when there is one. A fleet full: CapturePvpShip's boing, and the gold still paid.
+        QueuePlaySound2D(S2D_Sailing_Cheer, -1, -1, -1, NULL, -1.0f, -1);
+        if (captured >= 0) {
             // The crew and cargo fall where a single-player capture's do (game/CityQueries.cpp's capture path).
             UpdateCrewAndCargoAllocation(0, 1);
+            // The keep-or-not screen, as a single-player capture's (battle/BattleCannon.cpp's after a won battle):
+            // the peer's ship as the prize -- its upgrades and handling ride it, and the screen lists them -- with
+            // its guns as the loot row and no cargo, the peer ship carrying none. The gold stands either way: it
+            // was paid above, and the screen carries no gold of its own. Sinking the prize (the screen's other
+            // choice) removes the ship; the mode is TM_Loot, the single-player captures' 1.
+            int stock[GOOD_TYPE_COUNT] = {0};
+            int prices[GOOD_TYPE_COUNT] = {0};
+            stock[GT_Cannons] = peerCannons;
+            ShowCapturedLootScreen(1, stock, prices, g_hudHeight / 8, -1, captured, true);
         }
-        // A fleet full: CapturePvpShip's boing, and the gold still paid.
-        QueuePlaySound2D(S2D_Sailing_Cheer, -1, -1, -1, NULL, -1.0f, -1);
     } else if (lost) {
+        if (!shipLoss) {
+            return;
+        }
         if (g_player.nShips > 1) {
             // The flagship is destroyed, as the loop's own flagship-lost block does it.
             RemoveShipFromFleet(0);
@@ -593,6 +609,11 @@ void PlayCareer(int quickStart)
         // guest. The host's flow (MainMenu.cpp MMA_PvpHost) also calls this, but the save might load here (e.g.
         // a command-line save), so setting it here too ensures the session always knows the host's difficulty.
         Net_CmdSetDifficulty(g_difficulty);
+        // The load also set the character (g_playerName, g_player): hand it to the session here, after the load.
+        // The menu's PvpSyncIdentity (MainMenu.cpp's host and join cases) ran before this deferred load, with the
+        // pre-load character, so without this the session would keep that stale identity; STATUS and any guest's
+        // WELCOME from here on carry the save's name, nation and model.
+        PvpSyncIdentity();
 #endif
     }
     waitCursor.Restore();
@@ -647,11 +668,14 @@ void PlayCareer(int quickStart)
 #ifdef PIRATES_PVP
         // Phase 3 overworld presence (docs/features/multiplayer.md): feed the session the flagship's position, ship
         // type and heading as we sail, so STATUS carries them to the peer and the peer's map can draw our flagship
-        // sailing. Net_SetWhere marks this side as in the overworld. The session sends only while a peer is connected,
-        // and the peer acts on it only while its where says NET_WHERE_OVERWORLD, so a solo sail just stores them;
-        // Net_SetPresence is a plain store, so feeding it every frame keeps the value fresh with no extra traffic.
+        // sailing -- and, since version 11, its ship state (upgrades, handling, guns), so a peer that captures us
+        // takes a ship carrying what we sailed with. Net_SetWhere marks this side as in the overworld. The session
+        // sends only while a peer is connected, and the peer acts on it only while its where says
+        // NET_WHERE_OVERWORLD, so a solo sail just stores them; Net_SetPresence is a plain store, so feeding it
+        // every frame keeps the value fresh with no extra traffic.
         // (Drawing the peer's flagship on this map is the overworld render -- the next Phase 3 piece.)
-        Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading);
+        Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading,
+                        g_ships[0].upgrades, g_ships[0].maneuverability, g_ships[0].cannon);
         Net_SetWhere(NET_WHERE_OVERWORLD);
         // The guest adopts the host's difficulty: WELCOME carries it, and the guest applies it here so the world and
         // any battles it arms run at the host's difficulty. Checked every frame; idempotent once applied.
@@ -696,20 +720,25 @@ void PlayCareer(int quickStart)
             if (armedId != 0) {
                 int seed = 0, difficulty = 0, mirror = 0;
                 Net_GetArmedMatch(&seed, &difficulty, &mirror);
-                // The attacker's ship type and nation, before the battle (DoPvpBattle clears the counterpart on the
-                // way out): the peer whose armed id this is.
+                // The attacker's ship type, nation and ship state, before the battle (DoPvpBattle clears the
+                // counterpart on the way out): the peer whose armed id this is.
                 int peerShipType = 0, peerNation = NAT_Pirate;
+                int peerUpgrades = 0, peerManeuverability = 0, peerCannons = 0;
                 NetView av;
                 Net_GetView(&av);
                 for (int pi = 0; pi < av.nPeers; pi++) {
                     if (av.peers[pi].armed.id == armedId) {
                         peerShipType = av.peers[pi].shipType;
                         peerNation = av.peers[pi].flag;
+                        peerUpgrades = av.peers[pi].shipUpgrades;
+                        peerManeuverability = av.peers[pi].shipManeuverability;
+                        peerCannons = av.peers[pi].shipCannons;
                         break;
                     }
                 }
                 DoPvpBattle(armedId, seed, difficulty);
-                PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation);
+                PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation, peerUpgrades,
+                                           peerManeuverability, peerCannons);
                 if (g_lastSailingEventFrame < g_sailingFrameCount) {
                     g_lastSailingEventFrame = g_sailingFrameCount;
                 }
@@ -1059,6 +1088,11 @@ void PlayCareer(int quickStart)
             g_textFormatter.SetText(saveName);
             if (LoadSavedGame(NULL, g_strBuffer, 0, true, NULL)) {
                 PrepareSailing((signed char)flagsBeforeLoad, false);
+#ifdef PIRATES_PVP
+                // A load in the game set a different character: hand it to the session, as the deferred load and
+                // the pause-menu load do, so STATUS carries the new save's identity.
+                PvpSyncIdentity();
+#endif
             }
             break;
         case 'S':
@@ -1222,21 +1256,26 @@ void PlayCareer(int quickStart)
                                 int seed = (int)GetElapsedTimeMs();
                                 unsigned int matchId = Net_CmdArmMatch(seed, g_difficulty, slot);
                                 if (matchId != 0) {
-                                    // The peer's ship type and nation, before the battle: DoPvpBattle clears the
-                                    // battle's counterpart on the way out, and the match id's top bits are the
-                                    // minter's slot, not the target's.
+                                    // The peer's ship type, nation and ship state, before the battle: DoPvpBattle
+                                    // clears the battle's counterpart on the way out, and the match id's top bits
+                                    // are the minter's slot, not the target's.
                                     int peerShipType = 0, peerNation = NAT_Pirate;
+                                    int peerUpgrades = 0, peerManeuverability = 0, peerCannons = 0;
                                     NetView bv;
                                     Net_GetView(&bv);
                                     for (int pi = 0; pi < bv.nPeers; pi++) {
                                         if (bv.peers[pi].slot == slot) {
                                             peerShipType = bv.peers[pi].shipType;
                                             peerNation = bv.peers[pi].flag;
+                                            peerUpgrades = bv.peers[pi].shipUpgrades;
+                                            peerManeuverability = bv.peers[pi].shipManeuverability;
+                                            peerCannons = bv.peers[pi].shipCannons;
                                             break;
                                         }
                                     }
                                     DoPvpBattle(matchId, seed, g_difficulty);
-                                    PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation);
+                                    PvpApplyBattleConsequences(g_shipBattleOutcome, peerShipType, peerNation,
+                                                                peerUpgrades, peerManeuverability, peerCannons);
                                     if (g_lastSailingEventFrame < g_sailingFrameCount) {
                                         g_lastSailingEventFrame = g_sailingFrameCount;
                                     }

@@ -49,7 +49,7 @@ static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 43, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 107, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 111, "NetPktStatus");
 static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
 static_assert(sizeof(NetPktPeers) == 191, "NetPktPeers");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -97,6 +97,7 @@ struct NetPeerEntry {
     unsigned int battleMatch; // the match they are in, 0 = none
     // Their overworld presence (Phase 3), from their STATUS while where says OVERWORLD or ASHORE.
     int xPosHi, yPosHi, shipType, heading;
+    int shipUpgrades, shipManeuverability, shipCannons; // their flagship's ship state (version 11), for a capture
     // Dead reckoning (the overworld's jerky peer ships): their velocity in hi-res units per second, estimated from
     // the last two presence STATUS. The view extrapolates their position with it between updates, so the peer's ship
     // moves smoothly instead of teleporting a quarter-second of sailing at each 250 ms STATUS; the next STATUS snaps
@@ -163,6 +164,7 @@ struct NetSessionState {
     // This side's overworld presence (Phase 3), set by the sailing code via Net_SetPresence and carried by STATUS
     // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
     int myXPosHi, myYPosHi, myShipType, myHeading;
+    int myShipUpgrades, myShipManeuverability, myShipCannons; // the flagship's ship state (version 11)
     int mirror;
     // This side's PvP session rules (version 9): the host's values, set by Net_CmdSetPvpRules and sent host-only
     // in STATUS; the guest's, adopted from the host's STATUS (its game layer reads them from the view -- they are
@@ -262,6 +264,7 @@ static void net_peer_reset(int slot)
     e->where = e->inBattle = 0;
     e->battleMatch = 0;
     e->xPosHi = e->yPosHi = e->shipType = e->heading = 0;
+    e->shipUpgrades = e->shipManeuverability = e->shipCannons = 0;
     e->velXHi = e->velYHi = 0;
     e->lastPresenceMs = 0;
     memset(&e->armed, 0, sizeof e->armed);
@@ -338,7 +341,10 @@ static bool net_peer_armed(unsigned int match)
 // the timeout cannot kill a just-announced peer), the joiners not listed are free again. This side's own slot is
 // left alone (it knows its own) and the host's entry is not in the snapshots (a guest's host entry is the
 // WELCOME itself).
-static void net_apply_snapshot(const NetPktPeerInfo* p, int count)
+// `notify`: fire the membership notices on the present<->absent transitions. The host's PKT_PEERS snapshot passes
+// true (a change to announce); the joiner's WELCOME-embedded first roster passes false -- those peers were already
+// here when this side joined, so there is no "join" to announce.
+static void net_apply_snapshot(const NetPktPeerInfo* p, int count, bool notify)
 {
     bool listed[NET_PLAYERS_MAX];
     memset(listed, 0, sizeof listed);
@@ -354,6 +360,8 @@ static void net_apply_snapshot(const NetPktPeerInfo* p, int count)
             e->pingMs = -1;
             e->lastSentMs = 0;
             e->lastSentAt = 0;
+            if (notify)
+                net_event("%s joined your game.", p[i].name);
         }
         snprintf(e->name, sizeof e->name, "%s", p[i].name);
         // The address: the snapshot's text, resolved to the endpoint (a dotted quad on the LAN).
@@ -371,8 +379,14 @@ static void net_apply_snapshot(const NetPktPeerInfo* p, int count)
         snprintf(e->addrText, sizeof e->addrText, "%s", p[i].addr);
     }
     for (int slot = 1; slot < NET_PLAYERS_MAX; slot++)
-        if (!listed[slot] && s_net.peers[slot].present && slot != s_net.mySlot)
+        if (!listed[slot] && s_net.peers[slot].present && slot != s_net.mySlot) {
+            if (notify) {
+                char nm[NET_NAME_LEN];
+                snprintf(nm, sizeof nm, "%s", s_net.peers[slot].name);
+                net_event("%s left your game.", nm[0] ? nm : "The other player");
+            }
             net_peer_reset(slot);
+        }
     s_net.nPeers = net_count_peers();
 }
 
@@ -427,8 +441,9 @@ static void net_send_status()
         p.mirror = s_net.mirror;
         p.pvpEnabled = (unsigned char)(s_net.pvpEnabled != 0);
         p.pvpShipLoss = (unsigned char)(s_net.pvpShipLoss != 0);
-        p.pvpVictorGold = (unsigned char)(s_net.pvpVictorGold < 0 ? 0 : s_net.pvpVictorGold > 100 ? 100
-                                                                                                   : s_net.pvpVictorGold);
+        p.pvpVictorGold = (unsigned short)(s_net.pvpVictorGold < 0 ? 0
+                                                                : s_net.pvpVictorGold > PVP_VICTOR_GOLD_MAX
+                                                                    ? PVP_VICTOR_GOLD_MAX : s_net.pvpVictorGold);
     }
     // boardMatch/boardHostWins stay 0: the boarding chunk fills them.
     // The overworld presence (Phase 3): the sender's flagship, so the peer's map can draw it. Only the receiver acts
@@ -437,6 +452,9 @@ static void net_send_status()
     p.yPosHi = s_net.myYPosHi;
     p.shipType = s_net.myShipType;
     p.heading = (unsigned int)s_net.myHeading;
+    p.shipUpgrades = (unsigned char)s_net.myShipUpgrades;
+    p.shipManeuverability = (unsigned char)s_net.myShipManeuverability;
+    p.shipCannons = (unsigned char)s_net.myShipCannons;
     // To every peer, each with its own echo -- the ping is per-peer in the mesh.
     for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
         NetPeerEntry* e = &s_net.peers[slot];
@@ -665,7 +683,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.hostDifficulty = w->difficulty; // the guest applies it after its save load
             s_net.mode = NET_MODE_CONNECTED;
             s_net.nPeers = net_count_peers();
-            net_apply_snapshot(w->p, w->count);
+                        net_apply_snapshot(w->p, w->count, false); // the roster this side joins into: already here, not a "join"
             net_event("You joined %s's game.", e->name);
         }
         break;
@@ -689,6 +707,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             net_session_reset();
         } else if (fromSlot > 0) {
             char nm[NET_NAME_LEN];
+            bool wasPresent = s_net.peers[fromSlot].present;
             snprintf(nm, sizeof nm, "%s", s_net.peers[fromSlot].name);
             net_peer_reset(fromSlot);
             s_net.nPeers = net_count_peers();
@@ -696,8 +715,12 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                 net_free_battle_receive();
                 s_net.battlePeerSlot = -1;
             }
-            if (s_net.isHost) {
+            // The notice goes to every machine, not just the host: a guest losing a fellow guest hears it too.
+            // Gated on the slot having been present, so a snapshot that already freed this peer (the host's next
+            // snapshot corrects anyone who missed this packet) does not announce the leave twice.
+            if (wasPresent)
                 net_event("%s left your game.", nm[0] ? nm : "The other player");
+            if (s_net.isHost) {
                 net_send_peers();
                 if (s_net.nPeers == 0) {
                     s_net.mode = NET_MODE_HOSTING;
@@ -706,7 +729,6 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                     s_net.lastFoughtMatch = 0;
                 }
             }
-            // A guest losing a fellow guest: free it here; the host's next snapshot corrects anyone who missed it.
         }
         break;
     case PKT_STATUS:
@@ -749,6 +771,10 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             e->yPosHi = p->yPosHi;
             e->shipType = p->shipType;
             e->heading = (int)p->heading;
+            e->shipUpgrades = p->shipUpgrades;
+            // The handling clamp, as the flag's above: 0-4 is all the Ship's maneuverability means.
+            e->shipManeuverability = p->shipManeuverability > 4 ? 4 : p->shipManeuverability;
+            e->shipCannons = p->shipCannons;
             e->lastSentMs = h->sender_ms;
             e->lastSentAt = now;
             if (p->echoMs) {
@@ -764,7 +790,8 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                 // are not written into the guest's globals (its Config.ini defaults stand).
                 s_net.pvpEnabled = p->pvpEnabled != 0;
                 s_net.pvpShipLoss = p->pvpShipLoss != 0;
-                s_net.pvpVictorGold = p->pvpVictorGold > 100 ? 100 : p->pvpVictorGold;
+                s_net.pvpVictorGold = p->pvpVictorGold > PVP_VICTOR_GOLD_MAX ? PVP_VICTOR_GOLD_MAX
+                                                                             : p->pvpVictorGold;
             }
             e->armed = p->armed;
             // The battle counterpart's self-heal: a peer saying it is in this side's match is the counterpart.
@@ -827,12 +854,14 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // The duel authority's setup, sent when the boarding forces the duel (the duel chunk). The non-authority
         // acts on a new match id -- it remembers the id it last acted on, so this only needs to carry the current
         // one. (Mid-battle, so the authority predicate's counterpart is set.)
-        if (len >= (int)sizeof(NetPktDuelStart) && !Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
+        if (len >= (int)sizeof(NetPktDuelStart)) {
             const NetPktDuelStart* p = (const NetPktDuelStart*)buf;
-            // This battle's match: a past battle's late DUELSTART must not pull the guest into a stale duel.
-            if (p->match != 0 && p->match == s_net.inBattleMatch) {
-                s_net.duelStart = p->a;
-                s_net.duelStartId = p->match;
+            if (!Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
+                // This battle's match: a past battle's late DUELSTART must not pull the guest into a stale duel.
+                if (p->match != 0 && p->match == s_net.inBattleMatch) {
+                    s_net.duelStart = p->a;
+                    s_net.duelStartId = p->match;
+                }
             }
         }
         break;
@@ -868,9 +897,11 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
     case PKT_DUELWPN:
         // The weapon the non-authority picked before the steel (the duel sync): the authority runs fighter 1 with
         // it.
-        if (len >= (int)sizeof(NetPktDuelWpn) && Net_IsDuelAuthority() && s_net.inBattleMatch != 0) {
+        if (len >= (int)sizeof(NetPktDuelWpn)) {
             const NetPktDuelWpn* p = (const NetPktDuelWpn*)buf;
-            if (p->match == s_net.inBattleMatch) {
+            // half; a pick dropped here (match mismatch, not in battle, not the authority) is why the authority's
+            // wait never ends.
+            if (Net_IsDuelAuthority() && s_net.inBattleMatch != 0 && p->match == s_net.inBattleMatch) {
                 s_net.peerDuelWeapon = p->weapon;
             }
         }
@@ -878,16 +909,19 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
     case PKT_DUELEND:
         // The duel's outcome (the duel sync): the non-authority's duel ends on it and maps it to the battle as its
         // own.
-        if (len >= (int)sizeof(NetPktDuelEnd) && !Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
+        if (len >= (int)sizeof(NetPktDuelEnd)) {
             const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
-            // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on
-            // the next one's first tick (the poll does not consume, so the flag would still be set).
-            if (p->match != 0 && p->match == s_net.duelStartId) {
-                s_net.duelEndValid = 1;
-                s_net.duelEndWonLost = p->wonLost;
-                s_net.duelEndPlayerCrew = p->playerCrew;
-                s_net.duelEndEnemyCrew = p->enemyCrew;
-                s_net.duelEndFrames = p->frames;
+            // dropped here (match mismatch) is the guest's duel never ending.
+            if (!Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
+                // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on
+                // the next one's first tick (the poll does not consume, so the flag would still be set).
+                if (p->match != 0 && p->match == s_net.duelStartId) {
+                    s_net.duelEndValid = 1;
+                    s_net.duelEndWonLost = p->wonLost;
+                    s_net.duelEndPlayerCrew = p->playerCrew;
+                    s_net.duelEndEnemyCrew = p->enemyCrew;
+                    s_net.duelEndFrames = p->frames;
+                }
             }
         }
         break;
@@ -897,7 +931,7 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // would have nothing to skip their own slot with.
         if (!s_net.isHost && s_net.mySlot != 0 && len >= (int)sizeof(NetPktPeers)) {
             const NetPktPeers* p = (const NetPktPeers*)buf;
-            net_apply_snapshot(p->p, p->count);
+            net_apply_snapshot(p->p, p->count, true); // a membership change: announce the joins/leaves it shows
         }
         break;
     default:
@@ -1135,8 +1169,11 @@ void Net_SessionTick()
                 net_free_battle_receive();
                 s_net.battlePeerSlot = -1;
             }
+            // The notice goes to every machine, not just the host. The loop above only reaches a slot still
+            // present, so this is the transition; the host's snapshot to the others and the mode reset below
+            // stay host-side.
+            net_event("%s left your game.", nm[0] ? nm : "The other player");
             if (s_net.isHost) {
-                net_event("%s left your game.", nm[0] ? nm : "The other player");
                 net_send_peers();
                 if (s_net.nPeers == 0) {
                     s_net.mode = NET_MODE_HOSTING;
@@ -1199,14 +1236,15 @@ void Net_CmdSetDifficulty(int difficulty)
     s_net.hostDifficulty = difficulty < 0 ? 0 : (difficulty > 4 ? 4 : difficulty);
 }
 
-void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldPercent)
+void Net_CmdSetPvpRules(int enabled, int shipLoss, int goldAmount)
 {
     net_ensure_init();
     // The options page's rows, clamped; the host's values ride STATUS to the guest (net_send_status), and a
     // guest's call is overwritten by the host's next STATUS (its adoption in the PKT_STATUS handler).
     s_net.pvpEnabled = enabled != 0;
     s_net.pvpShipLoss = shipLoss != 0;
-    s_net.pvpVictorGold = goldPercent < 0 ? 0 : goldPercent > 100 ? 100 : goldPercent;
+    s_net.pvpVictorGold = goldAmount < 0 ? 0 : goldAmount > PVP_VICTOR_GOLD_MAX ? PVP_VICTOR_GOLD_MAX
+                                                                                : goldAmount;
 }
 
 void Net_CmdSetDiscovery(bool on)
@@ -1221,13 +1259,23 @@ void Net_SetWhere(int where)
     s_net.myWhere = where;
 }
 
-void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading)
+int Net_GetWhere()
+{
+    net_ensure_init();
+    return s_net.myWhere;
+}
+
+void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading, int shipUpgrades, int shipManeuverability,
+                     int shipCannons)
 {
     net_ensure_init();
     s_net.myXPosHi = xPosHi;
     s_net.myYPosHi = yPosHi;
     s_net.myShipType = shipType;
     s_net.myHeading = heading;
+    s_net.myShipUpgrades = shipUpgrades;
+    s_net.myShipManeuverability = shipManeuverability;
+    s_net.myShipCannons = shipCannons;
 }
 
 void Net_CmdSetCharacterId(unsigned char characterId)
@@ -1762,6 +1810,9 @@ void Net_GetView(NetView* v)
         v->peerBattleMatch = e->battleMatch;
         net_deadreckon_pos(e, &v->peerXPosHi, &v->peerYPosHi);
         v->peerShipType = e->shipType;
+        v->peerShipUpgrades = e->shipUpgrades;
+        v->peerShipManeuverability = e->shipManeuverability;
+        v->peerShipCannons = e->shipCannons;
         v->peerHeading = e->heading;
         v->pingMs = e->pingMs;
         v->peerFlag = e->flag;
@@ -1793,6 +1844,9 @@ void Net_GetView(NetView* v)
         pv->battleMatch = e->battleMatch;
         net_deadreckon_pos(e, &pv->xPosHi, &pv->yPosHi);
         pv->shipType = e->shipType;
+        pv->shipUpgrades = e->shipUpgrades;
+        pv->shipManeuverability = e->shipManeuverability;
+        pv->shipCannons = e->shipCannons;
         pv->heading = e->heading;
         pv->pingMs = e->pingMs;
         pv->armed = e->armed;

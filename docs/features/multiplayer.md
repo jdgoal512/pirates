@@ -10,7 +10,7 @@ into a PvP battle.**
 The lobby's Start-Battle UI is gone, and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE, NetRoster) is
 scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 10)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
+- **NetProto.h (wire version 11)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
   and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
   snapshot), STATUS with the ping echo, the armed match (with the slot it is aimed at), the flagship's presence and the session's PvP rules (host-
   only fields; the guest adopts them), the membership snapshot (PEERS), LEAVE, LAN discovery, the battle's armed-match
@@ -85,6 +85,23 @@ answer from the host) now rides the overworld notice when it changes, so a peer 
 is no longer silent. The net layer estimates and projects positions alone — no speed field on the wire, no game
 headers. Wire v10 (`NetMatchInfo` 16 → 17 bytes, `NetPktStatus` 106 → 107); every machine must move together (a
 mismatch is refused with REJ_VERSION).
+
+**The victor's gold becomes a fixed award, decoupled from ship loss (2026-12-30, wire v11):** the options page's
+Victor's Gold row is a fixed gold amount now, not a share of the peer ship's worth: the slider runs 100 steps of 100
+gold each (0..10000, `PVP_VICTOR_GOLD_MAX`), and Config.ini's `VictorGold` carries the amount (default 500). The
+award pays on a win whether or not the ship-loss rule is on — before, it paid only with the rule on, computed from
+the peer ship's worth; the ship-loss rule still governs the capture and the loser's penalty. Its wire field widens
+from a byte to an `unsigned short`.
+
+**A PvP capture takes the peer's ship and its state, behind the keep-or-not screen (2026-12-30, wire v11):** a win
+that captures the peer's ship (the ship-loss rule on) now opens the same loot screen a single-player capture opens —
+`ShowCapturedLootScreen` in TM_Loot: the peer's ship as the prize, keep or sink, its guns as the loot row and no
+cargo, the peer ship carrying none; the gold paid above stands either way, and sinking the prize there removes the
+ship. The captured ship carries the peer's flagship's ship state — its upgrades, its handling and its guns — which
+the presence rides on STATUS (fed by `Net_SetPresence`, read from the peer's presence when the attack arms), where
+before the capture filled a free fleet slot with a placeholder handling and the winner's own guns. `NetPktStatus`
+grows the three presence bytes on top of the gold widening above (107 → 111 bytes), so every machine must move
+together (a mismatch is refused with REJ_VERSION).
 
 **The game layer is built (2026-12-28, `c629ff0b`):** Phase 4's N-player half — every peer's flagship draws on each
 side's map (with its name label), the attack prompt lists every peer in range and arms the picked peer's slot (the
@@ -365,8 +382,9 @@ sailing on it — but don't control fleets independently.
    save's character name (`Net_CmdSetName` from `g_playerName`, menu/PvpMenu.cpp's PvpSyncIdentity), STATUS carries
    it both ways, and `Net_GetView` hands it over as `peerName` (net/NetSession.cpp). The sailing view's label is
    built (`efe3c587`): `DrawPeerNameLabel` (sailing/SailingRender.cpp) draws the name over the peer's flagship
-   whenever the hull draws — the same present/where gate as `DrawPeerFlagship` (sailing or moored; the moored peer
-   gets its name too), `WorldToScreen` culling the off-screen, and the ships' own label pass supplying the style,
+   whenever the hull draws — the same present/where gate as `DrawPeerFlagship` (sailing, moored or in a battle; the
+   moored and in-battle peers get their names too), `WorldToScreen` culling the off-screen, and the ships' own label
+   pass supplying the style,
    size and tilt (the persistent-ship range being the great pirates' analogue). This is the peer's identifier in
    the world now (2026-12-28: the overworld flagship rider was dropped from the plan — the label is the original's
    own device for the great pirates, and simpler than anchoring a character model to a moving hull).
@@ -460,6 +478,12 @@ Reshaped along the way:
   `net_armed_peer` acts only on an arm aimed at this side, so in an N-player session only the attacked peer is pulled
   into the battle (before, every peer's poll saw the arm and all were yanked in — the 3-player phantom). Dead
   reckoning of the peer flagships and the session-event notice ride along with no further wire change.
+- **The victor's gold, fixed; the flagship's ship state** (2026-12-30, NET_PROTO_VERSION 10 -> 11):
+  `NetPktStatus.pvpVictorGold` widens from `unsigned char` to `unsigned short` (0..`PVP_VICTOR_GOLD_MAX`, 10000),
+  and the presence grows the flagship's ship state — `shipUpgrades`, `shipManeuverability`, `shipCannons`, three
+  bytes — so a captured peer ship carries the peer's upgrades, handling and guns (NetPktStatus 107 → 111 bytes). The
+  gold award is a fixed amount rather than a share of the peer ship's worth, paid on a win whether or not the
+  ship-loss rule is on; the capture opens the keep-or-not loot screen. Every machine must move together.
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they
