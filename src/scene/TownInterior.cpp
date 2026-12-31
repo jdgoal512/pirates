@@ -942,7 +942,10 @@ unsigned int DrawTownSceneCharacters()
         if (i != TSC_CAMERA && animation == g_townSceneAnimation) {
             startedShown = true;
         }
-        if (g_townSceneModelChoice == TOWN_SCENE_MANSION && animation == TOWN_ANIM_REST) {
+        // A town rig has no animations, so its state machine above lands on TOWN_ANIM_REST; it is the player and must
+        // stay visible, so the study's rest-skip (which hides characters with nothing to play) exempts it.
+        if (g_townSceneModelChoice == TOWN_SCENE_MANSION && animation == TOWN_ANIM_REST
+            && !model->m_bSkipSceneAnimations) {
             continue;
         }
         if (i == TSC_CAMERA) {

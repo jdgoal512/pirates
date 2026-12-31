@@ -41,6 +41,48 @@ public:
 };
 typedef NiPointer<SceneModelName> SceneModelNamePtr;
 
+// A named bone's rest pose, snapshotted from a freshly loaded skeleton before any animation poses it. Two uses:
+// the town rig's own rest at load (SceneModel::SnapshotRetargetRests -- a lazy animation load can run with the
+// bones posed, so the rest cannot be read off them then) and the source skeleton's rest (the manifest's model,
+// pc.nif; SceneModel.cpp's source-rest cache).
+struct SceneModelRestPose {
+    char m_name[64];
+    NiTransform m_rest;
+};
+
+// One bone of an animation a town rig retargets (SceneModelAnimation::m_bRetarget): the duel's keyframes were
+// made for the manifest's own model (pc.nif), whose bones rest elsewhere than the town rig's. Each bone's local
+// transform is rebased over the town rig's rest -- M <- K * M, K = rest * srcRest^-1, a per-bone constant --
+// which carries the keyframes' bone-local motion delta onto the town rig. m_rest comes from the model's load-time
+// snapshot; the constants are computed at the first SetTime/Blend (SetupRetargetKeys, once the source skeleton
+// is loaded).
+struct SceneModelRetarget {
+    bool m_bOk;             // a bone both rigs share, rigid, not head-held, driven by a transform controller
+    NiAVObject* m_pBone;    // the town rig's node (re-found under a clone's root)
+    NiTransform m_rest;     // the bone's rest at load (the town rig's)
+    NiTransform m_srcRest;  // the source bone's rest (pc.nif)
+    NiTransform m_k;        // K = m_rest * m_srcRest^-1
+    NiTransform m_kInv;     // K^-1 = m_srcRest * m_rest^-1
+};
+
+// The town rig's weapon-hand fix (SceneModel::m_bRetargetAtRest): the retarget carries the keyframes' motion onto
+// the rig, but the hand's world orientation ends up the rig's own rest-aligned version of the source's, and the
+// sword (driven raw under the hand) angles into the ground at contact. Each frame the hand's world orientation is
+// set to the source rig's hand's, so the blade and fist follow the choreography. The chain is the retargeted bones
+// from "Bip01 NonAccum" to "Bip01 R Hand"; a bone's source-local rotation is recovered as kInv * its local (the
+// retarget's own inverse map, time-independent and valid under Blend), their product is the source hand's world
+// above NonAccum's parent, and the hand's new local is that world above the forearm's -- the wrist absorbs the
+// difference. Built lazily from any retargeted animation (the constants are the same across all of them: same rig,
+// same source rest); NULL when the rig's hand is not found, and the retargeted pose then stands.
+struct SceneModelHandFix {
+    NiAVObject* m_pFrame;      // NonAccum's parent ("Bip01"): the world frame the source chain hangs from
+    NiAVObject* m_pHand;       // "Bip01 R Hand": the bone whose world orientation is set
+    NiAVObject* m_pForearm;    // "Bip01 R Forearm": the hand's parent, the new local's frame
+    unsigned int m_boneCount;  // the chain, NonAccum first
+    NiAVObject** m_ppBones;    // NonAccum .. Hand
+    NiMatrix3* m_pInvRots;     // per bone: K^-1's rotation (srcRest * rest^-1)
+};
+
 // One animation of a scene model: a sequence of its .kfm with its controllers bound to the model's nodes, played by
 // time. The text keys "PlaySound,<sound>" and "PlayEffect,<effect>,<node>" fire as the time passes them.
 class SceneModelAnimation : public NiRefObject {
@@ -53,6 +95,12 @@ public:
 
     // Looks up each controller's target under the root.
     void FindTargets();
+    // A town rig dueling (SceneModel::m_bRetarget): marks the retargetable controllers, reading the rig's bones'
+    // rest poses from the model's load-time snapshot (rests; however late the animation loads, the lazy
+    // single-animation load can run with the bones posed); SetupRetargetKeys computes each bone's constants at the
+    // first SetTime/Blend, once the source skeleton (the manifest's model, pc.nif) is loaded.
+    void SetupRetarget(const SceneModelRestPose* rests, unsigned int restCount);
+    void SetupRetargetKeys();
     void SetTime(float time);
     void Blend(float time, float weight);
     // Fires the text keys between the last time and this one.
@@ -65,6 +113,17 @@ public:
     float m_duration;  // seconds
     float m_lastTime;  // of the last ProcessTextKeys; -1 before the first
     bool m_bCloneControllers;  // a controller is a particle system's: copies get their own
+    // True for a town rig's animations under a duel manifest (SceneModel::m_bHoldHeadAtRest): the neck, head and jaw
+    // controllers are skipped in SetTime/Blend, so those bones hold their rest pose while the body duels.
+    bool m_bHoldHead;
+    // The duel's keyframes were made for the manifest's own model (pc.nif), whose bones rest elsewhere than this
+    // rig's: each retargetable bone's local transform is rebased over this rig's rest (M <- K * M, K a per-bone
+    // constant), so the choreography plays as this rig's version of the motion. SceneModel::m_bRetargetAtRest.
+    bool m_bRetarget;
+    bool m_bRetargetKeys;  // SetupRetargetKeys has run, even on failure: never retry
+    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif): the skeleton the keyframes were made for
+    unsigned int m_retargetCount;       // controllers; 0 when !m_bRetarget
+    SceneModelRetarget* m_pRetarget;   // by controller; NULL when !m_bRetarget
     NiAVObject* m_pRoot;
     // The skeleton the animations were authored for, when a chosen appearance's model is drawn under them and the two
     // skeletons are named differently (the governor's hall's "RankPC_Bip02" against the character's "Bip01"); NULL
@@ -392,6 +451,15 @@ public:
                   int u0, int v0, int u1, int v1);
     // When the background load of the model's .nif has finished (SceneModelLoad::m_pfnLoaded).
     static void OnBackgroundLoaded(SceneModelLoad* load);
+    // A town rig dueling (m_bRetargetAtRest): snapshots the rig's bones' rest poses at load, before any animation
+    // poses them, for the retarget (SceneModelAnimation::SetupRetarget reads them however late it loads).
+    void SnapshotRetargetRests();
+    // The weapon-hand fix (m_bRetargetAtRest, SceneModelHandFix): BuildHandFix runs once, lazily, from the first
+    // retargeted animation Animate sees; ApplyHandFix runs each Animate after the downward pass and sets the hand's
+    // world orientation to the source rig's hand's, so the sword follows the choreography instead of angling into
+    // the ground at contact.
+    void BuildHandFix(SceneModelAnimation* animation);
+    void ApplyHandFix(float time);
 
     unsigned int m_magic;  // SCENE_MODEL_RESET, SCENE_MODEL_REGISTERED
     int m_createdMs;       // GetElapsedTimeMs at the last Reset
@@ -428,6 +496,31 @@ public:
     // The scene manifest's own model root, captured before a chosen appearance's override (LoadKfmFile) replaces it;
     // set only when the two differ, so LoadAnimations hands it to the animations to remap their bone names.
     SceneModelNamePtr m_spNativeModelRoot;
+    // The chosen appearance's texture override (PlayerAppearanceInfo::texture), drawn over the model's own once the
+    // model is loaded: inline in LoadKfmFile, or in OnBackgroundLoaded for the background-loaded player manifests
+    // (the leader and shipwright scenes). NULL keeps the .nif's own textures.
+    const char* m_pAppearanceTexture;
+    // True when a town appearance (PlayerAppearanceInfo::townRig) is drawn under one of the player's scene manifests:
+    // the manifest's animations were made for the player's rig and contort this one's face, so none are loaded or
+    // played (GetAnimation returns NULL) and the model is drawn at its rest pose.
+    bool m_bSkipSceneAnimations;
+    // True when a town appearance is drawn under a duel manifest instead: the body plays the duel's keyframes (the
+    // town rig has every bone but "Bip01 Spine3"), but the neck, head and jaw are held at their rest pose so the face
+    // stays clean (SceneModelAnimation::m_bHoldHead skips those controllers).
+    bool m_bHoldHeadAtRest;
+    // True when a town appearance duels (m_bHoldHeadAtRest) and the manifest names its model (m_spSourceModel):
+    // the duel's keyframes are retargeted over the town rig's rest pose (SceneModelAnimation::SetupRetarget).
+    bool m_bRetargetAtRest;
+    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif), captured in LoadKfmFile before the
+                                        // town rig's model replaces it
+    // The rig's bones' rest poses, snapshotted at load (SnapshotRetargetRests, before any animation poses them):
+    // the retarget reads them however late its animation loads (SceneModelAnimation::SetupRetarget).
+    SceneModelRestPose* m_pRestPoses;
+    unsigned int m_retargetRestCount;
+    // The weapon-hand fix state (SceneModelHandFix): built lazily from the first retargeted animation (ApplyHandFix);
+    // NULL until then, or when the build fails. m_bHandFixTried: the build has run, success or failure -- never retry.
+    SceneModelHandFix* m_pHandFix;
+    bool m_bHandFixTried;
     FTrail* m_pTrail;             // the sword trail
     NiPoint3 m_lightDirection;
     NiPoint3 m_shadowPoint;

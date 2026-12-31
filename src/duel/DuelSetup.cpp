@@ -240,6 +240,88 @@ int DuelFightersFree()
     return 0;
 }
 
+// The duel rig (pc.nif, the manifest's MODEL) places its sword via sword_dummy's transform, and the duel keyframes
+// animate that node with hand-relative keys -- the sword's own channel, the angle every other character's blade
+// rides. A town rig has no sword_dummy, so that controller finds no target and the sword never gets the channel: the
+// blade only follows the hand (a thrust points it at the floor). This reads the dummy's placement off pc.nif so a
+// proxy named sword_dummy can be hung at the hand and driven by the same keys.
+// localRest is the dummy's own local transform (the keyframes' keys); parentChain is the transform from the hand
+// down to the dummy's parent (identity when the dummy is a direct child of the hand). False when the rig or dummy is
+// missing, or the dummy is not under the hand.
+static bool ReadTownRigSwordDummy(NiTransform& localRest, NiTransform& parentChain, bool& directChild) {
+    localRest.MakeIdentity();
+    parentChain.MakeIdentity();
+    directChild = false;
+    NiNode* rig = LoadNif("pc.nif");
+    if (rig == NULL) {
+        return false;
+    }
+    NiAVObject* hand = rig->GetObjectByName("Bip01 R Hand");
+    NiAVObject* dummy = rig->GetObjectByName("sword_dummy");
+    if (hand == NULL || dummy == NULL || dummy->GetParent() == NULL) {
+        return false;
+    }
+    localRest = dummy->GetLocalTransform();
+    directChild = (dummy->GetParent() == hand);
+    NiAVObject* node = dummy->GetParent();
+    bool reachedHand = false;
+    while (node != NULL) {
+        if (node == hand) {
+            reachedHand = true;
+            break;
+        }
+        // Hand-most node on the left (world = parent * local), composing up from the dummy's parent to the hand.
+        parentChain = node->GetLocalTransform() * parentChain;
+        node = node->GetParent();
+    }
+    return reachedHand;
+}
+
+// Hangs the duel sword at a town rig's right hand (the rig has no sword nodes) and gives the sword its animation
+// channel: a proxy node named sword_dummy, at the duel rig's dummy placement, which the keyframes' sword_dummy
+// controller drives with the raw hand-relative keys. That controller is dropped from the retarget (no rest snapshot
+// for the proxy), so it takes the non-retargeted path and writes the keys straight to the proxy -- the same channel
+// every other character's sword rides. The sword hangs off the proxy, keeping its own rest transform. replace is
+// false on purpose: the hand has finger bones under it, and AttachAtNode's EmptyNode would detach them (and
+// AttachChild's bFirstAvail would place the sword in the first empty slot, not the last). The props passed to the
+// sword hangers have no hand bone, so this stays a no-op for them.
+static bool AttachSwordAtHand(SceneModel* model, const char* swordPath) {
+    NiAVObject* hand = model->GetRoot()->GetObjectByName("Bip01 R Hand");
+    if (hand == NULL || !NiIsKindOf(NiNode, hand)) {
+        return false;
+    }
+    NiTransform localRest;
+    NiTransform parentChain;
+    bool directChild = false;
+    bool haveDummy = ReadTownRigSwordDummy(localRest, parentChain, directChild);
+
+    // When the dummy is not a direct child of the hand, an intermediate node carries the hand-to-parent chain, so the
+    // proxy's raw (parent-relative) keys land where the duel rig's dummy sits relative to the hand.
+    NiNode* proxyParent = NiDynamicCast(NiNode, hand);
+    if (haveDummy && !directChild) {
+        NiNode* chain = new NiNode;
+        chain->SetRotate(parentChain.m_Rotate);
+        chain->SetTranslate(parentChain.m_Translate);
+        chain->SetScale(parentChain.m_fScale);
+        if (AttachAtNode(hand, model, chain, false)) {
+            proxyParent = chain;
+        }
+    }
+    NiNode* proxy = new NiNode;
+    proxy->SetName("sword_dummy");
+    proxy->SetRotate(localRest.m_Rotate);
+    proxy->SetTranslate(localRest.m_Translate);
+    proxy->SetScale(localRest.m_fScale);
+    if (!AttachAtNode(proxyParent, model, proxy, false)) {
+        return false;
+    }
+    NiNode* sword = LoadNif(swordPath);
+    if (sword == NULL) {
+        return false;
+    }
+    return AttachAtNode(proxy, model, sword, false);
+}
+
 void AttachCrewSwords(SceneModel* model)
 {
     if (model != NULL) {
@@ -249,6 +331,11 @@ void AttachCrewSwords(SceneModel* model)
         attached |= AttachNifAtNode(model, "Cutlass_02", g_crewSwordModels[g_crewSwordSet][g_crewSwordIndex], 1);
         attached |= AttachNifAtNode(model, "Cutlass_03", g_crewSwordModels[g_crewSwordSet][g_crewSwordIndex], 1);
         attached |= AttachNifAtNode(model, "sword_dummy", g_crewSwordModels[g_crewSwordSet][g_crewSwordIndex], 1);
+        if (!attached) {
+            // The player (fighters[0]) comes through here, and a town rig has no sword nodes, so none of the above
+            // attached and she'd duel bare-handed. Hang the sword at the right hand, angled as the duel rigs do.
+            attached = AttachSwordAtHand(model, g_crewSwordModels[g_crewSwordSet][g_crewSwordIndex]);
+        }
         if (attached) {
             g_bUpdateEffects = 1;
         }
@@ -263,6 +350,11 @@ void AttachDuelSword(SceneModel* model)
         attached |= AttachNifAtNode(model, "Cutlass_02", g_swordModels[g_duelSwordModel], 1);
         attached |= AttachNifAtNode(model, "Cutlass_03", g_swordModels[g_duelSwordModel], 1);
         attached |= AttachNifAtNode(model, "sword_dummy", g_swordModels[g_duelSwordModel], 1);
+        if (!attached) {
+            // A town rig has no sword nodes, so none of the above attached. Hang the sword at the right hand,
+            // angled as the duel rigs do.
+            attached = AttachSwordAtHand(model, g_swordModels[g_duelSwordModel]);
+        }
         if (attached) {
             g_bUpdateEffects = 1;
         }

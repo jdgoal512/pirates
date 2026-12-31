@@ -359,6 +359,19 @@ int Dance(int beauty, BOOL bNotTrainer, int cityIndex)
     LoadAnimations(daughter, 0);
     eNation nation = (eNation)g_cityStats[cityIndex].nation;
     DressPlayerModel(player, (eRank)(unsigned char)g_player.promotions[nation], nation, g_player.aging);
+#ifdef PIRATES_DC
+    // The chosen character's model bakes its duel weapons into the hands -- the cutlass and the pistol, and
+    // Montalban's sword named for him instead -- and the dance animations never key them, so they swing along
+    // with the figure. The ball is no fight: hide them. The player's own model has no such nodes, so without a
+    // chosen look this finds nothing.
+    static const char* s_danceWeaponNodes[] = {
+        "Cutlass_01", "Cutlass_01_shadow", "pistol", "pistol01", "pistol_shadow01",
+        "ubersword", "uber_villain_sword", "uber_villain_sword_shad",
+    };
+    for (unsigned int i = 0; i < sizeof(s_danceWeaponNodes) / sizeof(s_danceWeaponNodes[0]); ++i) {
+        player->HideNode(s_danceWeaponNodes[i], true);
+    }
+#endif
     SceneModel* heartNormal =
         new SceneModel("HeartNormal.dds", 0, g_spInterfaceRoot, 0, 0, 0, 0, 0xffffffff, 0, 0, 0, 0);
     SceneModel* heartBright =

@@ -649,10 +649,54 @@ bool SceneModel::LoadText(const char* text, unsigned int colour) {
     return true;
 }
 
+// Gives the town rig the duel keyframes' "Bip01 Spine3" back as a proxy node. The town rig's spine is one bone
+// shorter: "Bip01 Spine3" is the only bone it lacks, and the duel keyframes' Spine3 controller -- the lunge the
+// thrust leans the torso into, against which the sword's thrust keys level the blade -- is dropped ("NOT driven,
+// rig lacks it"), so the lunge is lost and the blade toe-points (field test 8, post sword_dummy proxy). The proxy
+// is a boneless NiNode at identity where the rig dropped the bone: Spine2's children -- everything above the
+// spine -- move under it, and it moves under Spine2. At identity it changes nothing at rest (the rig's rest pose
+// is exactly what it was); the rest snapshot taken after this records it at identity, so the retarget's K =
+// rigRest * srcRest^-1 reduces to srcRest^-1 -- the keyframes' Spine3 channel lands on the proxy as a delta over
+// the rig's own rest, and the whole upper chain inherits the lunge. False when the root has no Spine2 or already
+// has a Spine3 (not the short-spined rig, or the proxy is already in); the duel then plays as before.
+static bool AttachSpine3Proxy(NiNode* root) {
+    if (root == NULL || root->GetObjectByName("Bip01 Spine3") != NULL) {
+        return false;
+    }
+    NiNode* spine2 = NiDynamicCast(NiNode, root->GetObjectByName("Bip01 Spine2"));
+    if (spine2 == NULL) {
+        return false;
+    }
+    NiNode* proxy = new NiNode;
+    proxy->SetName("Bip01 Spine3");
+    NiTransform identity;
+    identity.MakeIdentity();
+    proxy->SetRotate(identity.m_Rotate);
+    proxy->SetTranslate(identity.m_Translate);
+    proxy->SetScale(identity.m_fScale);
+    // Spine2's children move under the proxy, highest index first: attaching a child detaches it from Spine2
+    // (NiAVObject::AttachParent), so the array shrinks as we go and a low-to-high loop would skip elements.
+    for (int i = (int)spine2->GetArrayCount() - 1; i >= 0; i--) {
+        proxy->AttachChild(spine2->GetAt(i), true);
+    }
+    spine2->AttachChild(proxy, true);
+    return true;
+}
+
 void SceneModel::OnBackgroundLoaded(SceneModelLoad* load) {
     SceneModel* model = load->m_pModel;
     model->m_pRoot = load->m_pScene;
-    if (model->m_flags & SMF_LOAD_ANIMATIONS) {
+    if (model->m_pAppearanceTexture != NULL) {
+        ReplaceTexture(model->m_pRoot, NULL, "*", model->m_pAppearanceTexture);
+    }
+    // A town rig dueling: the Spine3 proxy goes in first (the rig's only missing bone), then the bones' rest poses
+    // are snapshotted, before any animation poses them -- the duel's animations load lazily, per code, and a later
+    // one loads with the bones posed by the earlier.
+    if (model->m_bRetargetAtRest) {
+        AttachSpine3Proxy(model->m_pRoot);
+        model->SnapshotRetargetRests();
+    }
+    if ((model->m_flags & SMF_LOAD_ANIMATIONS) && !model->m_bSkipSceneAnimations) {
         LoadAnimations(model, 0);
     }
     if (model->m_duration == 0.0f) {
@@ -699,14 +743,51 @@ bool SceneModel::LoadKfmFile(const char* path) {
         if (nativeRoot != NULL && nativeRoot[0] != '\0' && strcmp(nativeRoot, info.root) != 0) {
             m_spNativeModelRoot = new SceneModelName(nativeRoot);
         }
+        // The manifest's own model (pc.nif under the duel manifests): the skeleton the keyframes were made for.
+        // A town rig dueling is retargeted over it (SceneModel::m_bRetargetAtRest). Before SetModelPath
+        // replaces it with the town rig's.
+        if (info.townRig && PlayerAppearanceIsDuelManifest(path)) {
+            const char* nativeModel = m_spKfm->GetModelPath();
+            if (nativeModel != NULL && nativeModel[0] != '\0') {
+                m_spSourceModel = new SceneModelName(nativeModel);
+            }
+        }
         String nif;
         nif.Format("%s.nif", info.base);
         m_spKfm->SetModelPath(nif.m_chars);
         m_spKfm->SetModelRoot(info.root);
+        m_pAppearanceTexture = info.texture;
+        if (info.townRig) {
+            if (PlayerAppearanceIsDuelManifest(path)) {
+                // A duel: the body plays the duel's keyframes -- the town rig has every bone but "Bip01 Spine3",
+                // which a proxy node restores (AttachSpine3Proxy, below the load) -- while the neck, head and jaw
+                // are held at their rest pose so the face stays clean. The body's keyframes are retargeted over
+                // the town rig's rest (the manifest's model is the source skeleton).
+                m_bHoldHeadAtRest = true;
+                m_bRetargetAtRest = m_spSourceModel != NULL;
+            } else {
+                // The town rig's face is contorted by the player scenes' animations, made for the player's rig: draw
+                // the model at its rest pose and load none of them (GetAnimation returns NULL for it).
+                m_bSkipSceneAnimations = true;
+            }
+        }
     }
 #endif
     LoadNifFile(m_spKfm->GetModelPath());
-    if ((m_flags & SMF_LOAD_ANIMATIONS) && !(m_flags & SMF_BACKGROUND)) {
+    // A town rig dueling: the Spine3 proxy goes in first (the rig's only missing bone), then the bones' rest poses
+    // are snapshotted -- the proxy's identity rest is part of the retarget's rig rests. The inline path sets the
+    // root above; the background path's no-op here (no root yet), OnBackgroundLoaded attaches and snapshots there.
+    // Before any animation poses them.
+    if (m_bRetargetAtRest) {
+        AttachSpine3Proxy(m_pRoot);
+        SnapshotRetargetRests();
+    }
+    // The chosen appearance's texture, over the model's own now that it is loaded. The background-loaded player
+    // manifests (the leader and shipwright scenes) have no root yet: OnBackgroundLoaded draws it there instead.
+    if (m_pAppearanceTexture != NULL && !(m_flags & SMF_BACKGROUND)) {
+        ReplaceTexture(m_pRoot, NULL, "*", m_pAppearanceTexture);
+    }
+    if ((m_flags & SMF_LOAD_ANIMATIONS) && !(m_flags & SMF_BACKGROUND) && !m_bSkipSceneAnimations) {
         LoadAnimations(this, 0);
     }
     return true;
@@ -765,6 +846,17 @@ void LoadAnimations(SceneModel* model, unsigned int count, ...) {
         // hall's "RankPC_Bip02" against the character's "Bip01"); the animation retries a bone the model lacks under
         // the model's own root name. NULL when the two share a name, and the look is unchanged.
         spAnimation->m_spSkeletonRoot = model->m_spNativeModelRoot;
+        // A town rig dueling: hold its neck, head and jaw at rest while the body plays the choreography.
+        spAnimation->m_bHoldHead = model->m_bHoldHeadAtRest;
+        // A town rig dueling: rebase the keyframes' bone deltas over its rest pose. The rest is read from the
+        // load-time snapshot (SnapshotRetargetRests) -- a lazy single-animation load may run with the bones posed
+        // by an earlier animation, so their live transforms are not their rest by then. The constants are computed
+        // at the first play (SetupRetargetKeys).
+        spAnimation->m_spSourceModel = model->m_spSourceModel;
+        if (model->m_bRetargetAtRest && model->m_spSourceModel != NULL) {
+            spAnimation->m_bRetarget = true;
+            spAnimation->SetupRetarget(model->m_pRestPoses, model->m_retargetRestCount);
+        }
         model->m_pAnimations->SetAt(code, spAnimation);
     }
     delete codes;

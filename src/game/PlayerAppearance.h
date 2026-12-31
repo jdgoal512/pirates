@@ -24,8 +24,17 @@ enum ePlayerAppearance {
     PA_JackRackham,
     PA_HenryMorgan,
     PA_UberVillain,  // Montalban
-    PA_FemaleGuard,  // cpt_grd_f
+    PA_FrenchGuard,  // cpt_grd_f
     PA_FirstMate,
+    // The barmaid and the governors' daughters (2026-12-30): a daughter's look is baked into her .nif (one per look
+    // x face); her nation rides the texture below. None of them has duel manifests of its own.
+    PA_Barmaid,
+    PA_PlainSpanishDaughter,
+    PA_PlainFrenchDaughter,
+    PA_AttractiveEnglishDaughter,
+    PA_AttractiveDutchDaughter,
+    PA_BeautifulSpanishDaughter,
+    PA_BeautifulEnglishDaughter,
     PA_COUNT
 };
 
@@ -33,6 +42,16 @@ struct PlayerAppearanceInfo {
     const char* name;  // what the intro's tables call them
     const char* base;  // the model's name without its extension: the .nif's and the duel manifests' stem
     const char* root;  // the model's animation root node
+    // The texture drawn over the model's own, by whole-name replace (SceneModel::LoadKfmFile): NULL keeps the .nif's
+    // textures. A daughter's nation is a texture (daug_<look>_<nation><variant>.dds); the barmaid and the candidates
+    // keep theirs. Rows that predate this field leave it NULL by aggregate init.
+    const char* texture;
+    // True for the town characters (the barmaid, the governors' daughters): their .nif is a town rig, not the
+    // player's -- a bone shorter up the spine (no "Bip01 Spine3") and different bone rest poses -- so the player
+    // scenes' animations, made for the player's rig, contort their faces instead of posing them. A scene draws one
+    // of these at its rest pose and loads no animation for it (SceneModel::m_bSkipSceneAnimations). Rows that
+    // predate this field leave it false by aggregate init.
+    bool townRig;
 };
 
 extern const PlayerAppearanceInfo g_playerAppearanceInfos[PA_COUNT];
@@ -50,5 +69,10 @@ bool PlayerAppearanceDuelManifest(int appearance, const char* stage, String* pat
 // character's model instead of the player's (SceneModel::LoadKfmFile). The duels' player manifests are among them:
 // a candidate without a manifest for a stage falls back to the player's, overridden here.
 bool PlayerAppearanceIsSceneManifest(const char* kfmPath);
+
+// True for the player's duel manifests ("pc_duel_*"): a town appearance drawn under one plays the duel's choreography
+// on its body with its neck, head and jaw held at their rest pose (SceneModel::m_bHoldHeadAtRest), so the face is not
+// contorted by keyframes made for the player's taller spine.
+bool PlayerAppearanceIsDuelManifest(const char* kfmPath);
 
 #endif  // PLAYER_APPEARANCE_H
