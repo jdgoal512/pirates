@@ -630,7 +630,13 @@ int GetDigitalOutputLatencyMs() {
     if (g_audioSystem.m_driver == NULL || g_audioSystem.m_driver->m_digitalDriver == NULL) {
         return 0;
     }
-    return AIL_digital_latency(g_audioSystem.m_driver->m_digitalDriver);
+    // MSS 9.3's AIL_digital_latency divides by a fragment count it reads back from the driver, and on some driver
+    // states that reads as zero -- the fault lands inside the DLL before a beat plays (the dance crashed at setup on
+    // .16, 2026-12-29). The house already knows the buffering it asked for rather than needing to ask: Init sets
+    // DIG_DS_MIX_FRAGMENT_CNT to 6 (audio/AudioDriver.cpp), each fragment rounded up to 256 sample frames at the
+    // game's fixed 22050 Hz -- about 70 ms, the model the fragment-count workaround there relies on. The dance
+    // judges steps against a constant offset, which is all it needs; g_danceAudioOffsetMs tunes it if it feels off.
+    return 6 * 256 * 1000 / 22050;
 }
 #endif
 
