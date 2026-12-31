@@ -689,9 +689,9 @@ void SceneModel::OnBackgroundLoaded(SceneModelLoad* load) {
     if (model->m_pAppearanceTexture != NULL) {
         ReplaceTexture(model->m_pRoot, NULL, "*", model->m_pAppearanceTexture);
     }
-    // A town rig dueling: the Spine3 proxy goes in first (the rig's only missing bone), then the bones' rest poses
-    // are snapshotted, before any animation poses them -- the duel's animations load lazily, per code, and a later
-    // one loads with the bones posed by the earlier.
+    // A town rig retargeting (a duel, the governor's hall): the Spine3 proxy goes in first (the rig's only missing
+    // bone), then the bones' rest poses are snapshotted, before any animation poses them -- the animations load lazily,
+    // per code, and a later one loads with the bones posed by the earlier.
     if (model->m_bRetargetAtRest) {
         AttachSpine3Proxy(model->m_pRoot);
         model->SnapshotRetargetRests();
@@ -743,10 +743,11 @@ bool SceneModel::LoadKfmFile(const char* path) {
         if (nativeRoot != NULL && nativeRoot[0] != '\0' && strcmp(nativeRoot, info.root) != 0) {
             m_spNativeModelRoot = new SceneModelName(nativeRoot);
         }
-        // The manifest's own model (pc.nif under the duel manifests): the skeleton the keyframes were made for.
-        // A town rig dueling is retargeted over it (SceneModel::m_bRetargetAtRest). Before SetModelPath
-        // replaces it with the town rig's.
-        if (info.townRig && PlayerAppearanceIsDuelManifest(path)) {
+        // A town rig that plays this manifest's animations (the duels' choreography, the governor's hall's
+        // conversation) is retargeted over the manifest's own model -- the skeleton the keyframes were made for
+        // (SceneModel::m_bRetargetAtRest). Before SetModelPath replaces it with the town rig's.
+        const bool townRigRetargets = info.townRig && PlayerAppearanceTownRigRetargets(path);
+        if (townRigRetargets) {
             const char* nativeModel = m_spKfm->GetModelPath();
             if (nativeModel != NULL && nativeModel[0] != '\0') {
                 m_spSourceModel = new SceneModelName(nativeModel);
@@ -758,11 +759,11 @@ bool SceneModel::LoadKfmFile(const char* path) {
         m_spKfm->SetModelRoot(info.root);
         m_pAppearanceTexture = info.texture;
         if (info.townRig) {
-            if (PlayerAppearanceIsDuelManifest(path)) {
-                // A duel: the body plays the duel's keyframes -- the town rig has every bone but "Bip01 Spine3",
-                // which a proxy node restores (AttachSpine3Proxy, below the load) -- while the neck, head and jaw
-                // are held at their rest pose so the face stays clean. The body's keyframes are retargeted over
-                // the town rig's rest (the manifest's model is the source skeleton).
+            if (townRigRetargets) {
+                // The town rig's body plays the manifest's keyframes retargeted over its rest -- the town rig has
+                // every bone but "Bip01 Spine3", which a proxy node restores (AttachSpine3Proxy, below the load) --
+                // while the neck, head and jaw are held at their rest pose so the face stays clean. The body's
+                // keyframes are retargeted over the town rig's rest (the manifest's model is the source skeleton).
                 m_bHoldHeadAtRest = true;
                 m_bRetargetAtRest = m_spSourceModel != NULL;
             } else {
@@ -774,10 +775,10 @@ bool SceneModel::LoadKfmFile(const char* path) {
     }
 #endif
     LoadNifFile(m_spKfm->GetModelPath());
-    // A town rig dueling: the Spine3 proxy goes in first (the rig's only missing bone), then the bones' rest poses
-    // are snapshotted -- the proxy's identity rest is part of the retarget's rig rests. The inline path sets the
-    // root above; the background path's no-op here (no root yet), OnBackgroundLoaded attaches and snapshots there.
-    // Before any animation poses them.
+    // A town rig retargeting (a duel, the governor's hall): the Spine3 proxy goes in first (the rig's only missing
+    // bone), then the bones' rest poses are snapshotted -- the proxy's identity rest is part of the retarget's rig
+    // rests. The inline path sets the root above; the background path's no-op here (no root yet), OnBackgroundLoaded
+    // attaches and snapshots there. Before any animation poses them.
     if (m_bRetargetAtRest) {
         AttachSpine3Proxy(m_pRoot);
         SnapshotRetargetRests();

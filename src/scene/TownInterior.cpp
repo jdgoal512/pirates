@@ -942,10 +942,10 @@ unsigned int DrawTownSceneCharacters()
         if (i != TSC_CAMERA && animation == g_townSceneAnimation) {
             startedShown = true;
         }
-        // A town rig has no animations, so its state machine above lands on TOWN_ANIM_REST; it is the player and must
-        // stay visible, so the study's rest-skip (which hides characters with nothing to play) exempts it.
-        if (g_townSceneModelChoice == TOWN_SCENE_MANSION && animation == TOWN_ANIM_REST
-            && !model->m_bSkipSceneAnimations) {
+        // The study hides a character with nothing to play (TOWN_ANIM_REST); the player must stay visible -- a town
+        // rig retargeting the conversation (m_bRetargetAtRest) can land on rest between cues, as can any player whose
+        // next part has no animation. The rest-skip exempts the player slot.
+        if (g_townSceneModelChoice == TOWN_SCENE_MANSION && animation == TOWN_ANIM_REST && i != TSC_PLAYER) {
             continue;
         }
         if (i == TSC_CAMERA) {

@@ -48,9 +48,10 @@ struct PlayerAppearanceInfo {
     const char* texture;
     // True for the town characters (the barmaid, the governors' daughters): their .nif is a town rig, not the
     // player's -- a bone shorter up the spine (no "Bip01 Spine3") and different bone rest poses -- so the player
-    // scenes' animations, made for the player's rig, contort their faces instead of posing them. A scene draws one
-    // of these at its rest pose and loads no animation for it (SceneModel::m_bSkipSceneAnimations). Rows that
-    // predate this field leave it false by aggregate init.
+    // scenes' animations, made for the player's rig, contort their faces instead of posing them. Scenes that do not
+    // retarget draw one of these at its rest pose and load no animation for it (SceneModel::m_bSkipSceneAnimations);
+    // the duels and the governor's hall play it retargeted over its rest instead (PlayerAppearanceTownRigRetargets).
+    // Rows that predate this field leave it false by aggregate init.
     bool townRig;
 };
 
@@ -74,5 +75,12 @@ bool PlayerAppearanceIsSceneManifest(const char* kfmPath);
 // on its body with its neck, head and jaw held at their rest pose (SceneModel::m_bHoldHeadAtRest), so the face is not
 // contorted by keyframes made for the player's taller spine.
 bool PlayerAppearanceIsDuelManifest(const char* kfmPath);
+
+// True for the manifests where a town appearance plays the manifest's animations on its body -- retargeted over its
+// rest (SceneModel::m_bRetargetAtRest) with the neck, head and jaw held -- instead of drawing at its rest pose: the
+// duels (the choreography) and the governor's hall ("pc_govm.kfm", the conversation's gestures; the leader, the
+// captain and the wedding scenes reuse that manifest). The others (the tavern, the ball, the cutscenes) keep the
+// rest-pose draw (SceneModel::m_bSkipSceneAnimations).
+bool PlayerAppearanceTownRigRetargets(const char* kfmPath);
 
 #endif  // PLAYER_APPEARANCE_H

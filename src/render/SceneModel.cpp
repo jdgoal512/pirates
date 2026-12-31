@@ -588,35 +588,50 @@ static void FillRestPoses(NiAVObject* object, SceneModelRestPose* poses, unsigne
     }
 }
 
-// The source skeleton's rest poses: the manifest's own model (pc.nif under the duel manifests), the skeleton the
-// keyframes were made for. Loaded once at the first retargeted SetTime/Blend -- the game loop, the background
-// stream idle -- and kept for the process's lifetime: one skeleton, looked up once per animation.
-static SceneModelRestPose* s_pSourceRestBones = NULL;
-static unsigned int s_sourceRestBoneCount = 0;
-static NiNode* s_pSourceRestRoot = NULL;
-static char s_sourceRestPath[260] = "";
+// The source skeleton's rest poses: the manifest's own model, the skeleton the keyframes were made for (pc.nif under
+// the duel manifests, pc_govm.nif under the governor's hall's). A town rig dueling and one in the governor's hall
+// retarget over different sources, so the cache holds one entry per source path; each is loaded at the first
+// retargeted SetTime/Blend -- the game loop, the background stream idle -- and kept for the process's lifetime.
+struct SourceRestSkeleton {
+    char m_path[260];
+    NiNode* m_pRoot;  // kept: the process's lifetime
+    SceneModelRestPose* m_pBones;
+    unsigned int m_boneCount;
+};
+static const unsigned int s_sourceRestCacheSize = 16;
+static SourceRestSkeleton s_sourceRests[s_sourceRestCacheSize];
+static unsigned int s_sourceRestCount = 0;
 
-// The source skeleton's rest poses, loaded; false when the model will not load (the animation keeps the
-// keyframes' unretargeted motion). The same path twice is the cached skeleton; a different one is not retargeted.
-static bool LoadSourceRest(const char* path) {
-    if (s_pSourceRestRoot != NULL) {
-        return strcmp(s_sourceRestPath, path) == 0;
+// The source skeleton for a path: the cached one, or loaded now; NULL when the model will not load or the cache is
+// full (the animation keeps the keyframes' unretargeted motion).
+static SourceRestSkeleton* LoadSourceRest(const char* path) {
+    for (unsigned int i = 0; i < s_sourceRestCount; i++) {
+        if (strcmp(s_sourceRests[i].m_path, path) == 0) {
+            return &s_sourceRests[i];
+        }
+    }
+    if (s_sourceRestCount >= s_sourceRestCacheSize) {
+        return NULL;
     }
     NiNode* root = LoadNif(path);
     if (root == NULL) {
-        return false;
+        return NULL;
     }
-    strcpy(s_sourceRestPath, path);
-    s_pSourceRestRoot = root;  // kept: the process's lifetime
+    SourceRestSkeleton& source = s_sourceRests[s_sourceRestCount];
+    strcpy(source.m_path, path);
+    source.m_pRoot = root;  // kept: the process's lifetime
+    source.m_pBones = NULL;
+    source.m_boneCount = 0;
     unsigned int count = 0;
     CountRestPoses(root, count);
     if (count > 0) {
-        s_pSourceRestBones = new SceneModelRestPose[count];
-        s_sourceRestBoneCount = count;
+        source.m_pBones = new SceneModelRestPose[count];
+        source.m_boneCount = count;
         unsigned int index = 0;
-        FillRestPoses(root, s_pSourceRestBones, index);
+        FillRestPoses(root, source.m_pBones, index);
     }
-    return true;
+    s_sourceRestCount++;
+    return &source;
 }
 
 // A bone's rest by name: an exact match, then one ignoring case. NULL when the skeleton has no such bone.
@@ -636,9 +651,12 @@ static const SceneModelRestPose* FindRestPose(const SceneModelRestPose* poses, u
     return NULL;
 }
 
-// The source bone's rest by name; NULL when the source skeleton has no such bone.
-static const SceneModelRestPose* FindSourceRest(const char* boneName) {
-    return FindRestPose(s_pSourceRestBones, s_sourceRestBoneCount, boneName);
+// A bone's rest in a source skeleton by name; NULL when the skeleton has no such bone.
+static const SceneModelRestPose* FindSourceRest(const SourceRestSkeleton* source, const char* boneName) {
+    if (source == NULL) {
+        return NULL;
+    }
+    return FindRestPose(source->m_pBones, source->m_boneCount, boneName);
 }
 
 // Rebases a bone's local transform: M <- k * M, the rotation by matrix product (reorthogonalized against drift)
@@ -681,7 +699,13 @@ void SceneModelAnimation::SetupRetarget(const SceneModelRestPose* rests, unsigne
         if (bone == NULL) {
             continue;  // The rig lacks the bone (the duel keyframes' "Bip01 Spine3"): it is not driven.
         }
-        const SceneModelRestPose* rest = rests != NULL ? FindRestPose(rests, restCount, name) : NULL;
+        // The rig's rest by the bone's own name, not the keyframe's: the governor's hall's keyframes name the scene
+        // skeleton's bones ("RankPC_Bip02 L Forearm") while the rig spells them its own ("Bip01 L Forearm"), and the
+        // snapshot above is keyed by the rig's names. (The duel keyframes already name the rig's, so this is the same
+        // lookup there.) The source rest in SetupRetargetKeys stays on the keyframe's name -- the source skeleton
+        // (pc.nif, pc_govm.nif) carries those.
+        const SceneModelRestPose* rest =
+            rests != NULL ? FindRestPose(rests, restCount, bone->GetName()) : NULL;
         if (rest == NULL || rest->m_rest.m_fScale != 1.0f) {
             // Bone found but no rigid rest: the town rig's sword proxy (added after the load-time snapshot). The
             // controller takes the non-retargeted path and drives it with the raw keys -- the sword's own channel.
@@ -701,7 +725,8 @@ void SceneModelAnimation::SetupRetargetKeys() {
         return;
     }
     m_bRetargetKeys = true;
-    if (m_spSourceModel == NULL || !LoadSourceRest(m_spSourceModel->m_pcName)) {
+    SourceRestSkeleton* sourceSkeleton = m_spSourceModel != NULL ? LoadSourceRest(m_spSourceModel->m_pcName) : NULL;
+    if (sourceSkeleton == NULL) {
         // No source skeleton: the bones keep the keyframes' unretargeted motion.
         for (unsigned int i = 0; i < m_retargetCount; i++) {
             m_pRetarget[i].m_bOk = false;
@@ -714,7 +739,7 @@ void SceneModelAnimation::SetupRetargetKeys() {
             continue;
         }
         const char* name = m_pTargetNames->GetAt(i)->m_pcName;
-        const SceneModelRestPose* source = FindSourceRest(name);
+        const SceneModelRestPose* source = FindSourceRest(sourceSkeleton, name);
         if (source == NULL || source->m_rest.m_fScale != 1.0f) {
             retarget.m_bOk = false;
             continue;

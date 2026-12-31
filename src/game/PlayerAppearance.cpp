@@ -118,3 +118,12 @@ bool PlayerAppearanceIsDuelManifest(const char* kfmPath) {
     // its own) plays the duel's choreography on its body with its neck, head and jaw held at rest.
     return _strnicmp(kfmPath, "pc_duel_", 8) == 0;
 }
+
+bool PlayerAppearanceTownRigRetargets(const char* kfmPath) {
+    if (kfmPath == NULL) {
+        return false;
+    }
+    // The duels (the choreography) and the governor's hall (the conversation's gestures; the leader, the captain and
+    // the wedding scenes reuse "pc_govm.kfm"): a town appearance plays these retargeted over its rest, head held.
+    return PlayerAppearanceIsDuelManifest(kfmPath) || _stricmp(kfmPath, "pc_govm.kfm") == 0;
+}

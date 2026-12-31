@@ -113,15 +113,16 @@ public:
     float m_duration;  // seconds
     float m_lastTime;  // of the last ProcessTextKeys; -1 before the first
     bool m_bCloneControllers;  // a controller is a particle system's: copies get their own
-    // True for a town rig's animations under a duel manifest (SceneModel::m_bHoldHeadAtRest): the neck, head and jaw
-    // controllers are skipped in SetTime/Blend, so those bones hold their rest pose while the body duels.
+    // True for a town rig's animations under a retargeting manifest -- a duel or the governor's hall (SceneModel::
+    // m_bHoldHeadAtRest): the neck, head and jaw controllers are skipped in SetTime/Blend, so those bones hold their
+    // rest pose while the body plays the keyframes.
     bool m_bHoldHead;
-    // The duel's keyframes were made for the manifest's own model (pc.nif), whose bones rest elsewhere than this
+    // The keyframes were made for the manifest's own model (pc.nif, pc_govm.nif), whose bones rest elsewhere than this
     // rig's: each retargetable bone's local transform is rebased over this rig's rest (M <- K * M, K a per-bone
-    // constant), so the choreography plays as this rig's version of the motion. SceneModel::m_bRetargetAtRest.
+    // constant), so the motion plays as this rig's version of it. SceneModel::m_bRetargetAtRest.
     bool m_bRetarget;
     bool m_bRetargetKeys;  // SetupRetargetKeys has run, even on failure: never retry
-    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif): the skeleton the keyframes were made for
+    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL: the skeleton the keyframes were made for
     unsigned int m_retargetCount;       // controllers; 0 when !m_bRetarget
     SceneModelRetarget* m_pRetarget;   // by controller; NULL when !m_bRetarget
     NiAVObject* m_pRoot;
@@ -500,19 +501,21 @@ public:
     // model is loaded: inline in LoadKfmFile, or in OnBackgroundLoaded for the background-loaded player manifests
     // (the leader and shipwright scenes). NULL keeps the .nif's own textures.
     const char* m_pAppearanceTexture;
-    // True when a town appearance (PlayerAppearanceInfo::townRig) is drawn under one of the player's scene manifests:
-    // the manifest's animations were made for the player's rig and contort this one's face, so none are loaded or
-    // played (GetAnimation returns NULL) and the model is drawn at its rest pose.
+    // True when a town appearance (PlayerAppearanceInfo::townRig) is drawn under a scene manifest it does not
+    // animate (PlayerAppearanceTownRigRetargets false -- the tavern, the ball, the cutscenes): the manifest's
+    // animations were made for the player's rig and contort this one's face, so none are loaded or played
+    // (GetAnimation returns NULL) and the model is drawn at its rest pose.
     bool m_bSkipSceneAnimations;
-    // True when a town appearance is drawn under a duel manifest instead: the body plays the duel's keyframes (the
-    // town rig has every bone but "Bip01 Spine3"), but the neck, head and jaw are held at their rest pose so the face
-    // stays clean (SceneModelAnimation::m_bHoldHead skips those controllers).
+    // True when a town appearance is drawn under a retargeting manifest instead -- a duel or the governor's hall: the
+    // body plays the manifest's keyframes (the town rig has every bone but "Bip01 Spine3"), but the neck, head and jaw
+    // are held at their rest pose so the face stays clean (SceneModelAnimation::m_bHoldHead skips those controllers).
     bool m_bHoldHeadAtRest;
-    // True when a town appearance duels (m_bHoldHeadAtRest) and the manifest names its model (m_spSourceModel):
-    // the duel's keyframes are retargeted over the town rig's rest pose (SceneModelAnimation::SetupRetarget).
+    // True when a town appearance holds its head (m_bHoldHeadAtRest) and the manifest names its model
+    // (m_spSourceModel): the keyframes are retargeted over the town rig's rest pose (SceneModelAnimation::
+    // SetupRetarget).
     bool m_bRetargetAtRest;
-    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif), captured in LoadKfmFile before the
-                                        // town rig's model replaces it
+    SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif, pc_govm.nif), captured in LoadKfmFile
+                                        // before the town rig's model replaces it
     // The rig's bones' rest poses, snapshotted at load (SnapshotRetargetRests, before any animation poses them):
     // the retarget reads them however late its animation loads (SceneModelAnimation::SetupRetarget).
     SceneModelRestPose* m_pRestPoses;

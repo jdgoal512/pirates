@@ -186,6 +186,11 @@ static const float s_signupPreviewFit = 0.9f;
 // eye.
 static const int s_signupPreviewCameraSide = 1;
 static const float s_signupPreviewModelYaw = 35.0f;
+// A town rig's (the barmaid's, a daughter's) yaw, degrees, in place of the above: under a scene manifest she draws at
+// her rest pose (GetAnimation returns NULL for her), which faces about a quarter-turn off the player's rig -- at the
+// player's 35 degrees she stood with her left shoulder to the east camera. MakeZRotation is clockwise-positive (see
+// above), so -55 (35 - 90) turns her a quarter-turn counterclockwise to face the camera. For the eye (2026-12-31).
+static const float s_signupPreviewTownYaw = -55.0f;
 // How far the camera stands above the character's middle, world units. It looks back down at the character from
 // there, so this is also its angle down: 0 is a level shot at waist height (a shot from the ground). The character's
 // eyes sit ~70 units up and the bound's centre -- where the camera stood before -- ~35, half its height, so a rise
@@ -237,9 +242,14 @@ static void LoadSignupPreview() {
     // lights together; an animation that posed the root would fight it, so it is the preview root's, not the
     // model's.
     s_signupPreviewRoot->AttachChild(s_signupPreviewModel->GetRoot(), true);
-    if (s_signupPreviewModelYaw != 0.0f) {
+    // A town rig's stand faces a different way than the player's rig, so she gets her own yaw (s_signupPreviewTownYaw).
+    float modelYaw = s_signupPreviewModelYaw;
+    if (g_playerAppearanceInfos[PlayerAppearanceValidate(g_player.appearance)].townRig) {
+        modelYaw = s_signupPreviewTownYaw;
+    }
+    if (modelYaw != 0.0f) {
         NiMatrix3 yaw;
-        yaw.MakeZRotation(s_signupPreviewModelYaw * s_signupPreviewDegToRad);
+        yaw.MakeZRotation(modelYaw * s_signupPreviewDegToRad);
         s_signupPreviewRoot->SetRotate(yaw);
     }
     // The preview's own lights under the same root and affecting it (CreateSceneLights' pattern).
