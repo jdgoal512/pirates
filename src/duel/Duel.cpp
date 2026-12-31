@@ -1000,6 +1000,36 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
             // waits, and the fight keeps its defaulted weapons.
             if (g_duelNetGuest) {
                 Net_SendDuelWpn(g_duelWeapons[0]);
+                // The guest's fight is state-driven -- it renders the host's DUELSTATE and runs no sim of its own
+                // (the duel-sync contract, NetSession.cpp). But the loop below would still run the guest's local
+                // fighter sim the moment this screen closes: when the guest picked first, the host is still on its
+                // pick screen, and the guest's fighter would answer input on this side while the host had not picked
+                // -- the duel "starting" without the host, the report of 2026-12-31. So the guest waits here for the
+                // host's first DUELSTATE, in the same waiting box the host uses below: both sides, once picked, wait
+                // on the same screen until the steel, and the two enter the duel together on the host's signal. The
+                // box pumps the session (RenderFrame -> Net_SessionTick), so the state lands while it is up; the
+                // finite timeout returns it now and then so the poll sees the first state and the duel starts on its
+                // own. A poll does not consume (Net_GetDuelState), so the loop below still reads the state the wait
+                // saw. Peer gone ends the wait without an outcome, as the host's does; quitting ends it too.
+                NetDuelFighterState waitFs[DUEL_FIGHTER_COUNT];
+                int waitTick = 0;
+                int haveState = Net_GetDuelState(waitFs, &waitTick);
+                if (!haveState) {
+                    for (;;) {
+                        g_textFormatter.SetText("Waiting for your opponent to choose a weapon...\n");
+                        WordWrap(40, 0);
+                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, 250, NULL, NULL, -1, 0, 0);
+                        haveState = Net_GetDuelState(waitFs, &waitTick);
+                        if (g_bQuitting || haveState) {
+                            break;
+                        }
+                        NetView waitView;
+                        Net_GetView(&waitView);
+                        if (!waitView.peerPresent) {
+                            break;
+                        }
+                    }
+                }
             }
             if (g_duelNetHost) {
                 int peerWeapon = -1;
@@ -1007,8 +1037,12 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     for (;;) {
                         g_textFormatter.SetText("Waiting for your opponent to choose a weapon...\n");
                         WordWrap(40, 0);
-                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, (unsigned long)-1, NULL, NULL, -1,
-                                       0, 0);
+                        // The box's own loop pumps the session (each frame it calls RenderFrame, which runs
+                        // Net_SessionTick), so the guest's DUELWPN lands while the box is up. A finite timeout
+                        // returns the box now and then so the poll below sees the pick and the duel starts on its
+                        // own -- with NO_TIMEOUT the box stays up until the player answers it and the wait never
+                        // ends by itself. The re-shows draw the same held box (the flee head start's pattern).
+                        ShowMessageBox(g_hudWidth / 4, g_hudHeight / 2, "snap", 0, 250, NULL, NULL, -1, 0, 0);
                         if (g_bQuitting || Net_GetPeerDuelWpn(&peerWeapon)) {
                             break;
                         }
@@ -1866,7 +1900,6 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
                     // every duel model has. The skins (Phase 2b task 4) give the two sides matching models.
                     int anim = (int)hs.anim;
                     if (fighters[i]->GetAnimationKeyTimeMs(anim, NULL) == 0) {
-                        OutputDebugStringF("DIAG: duel guest fighter %d anim %d missing, Idle\n", i, anim);
                         anim = DAN_Idle;
                     }
                     f.anim = anim;
@@ -3912,11 +3945,6 @@ DuelOutcome* Duel(int stage, DuelOutcome* pOutcome, int playerCrew, int playerLe
             g_cameraOrbitDistance = 0x3c;
 #ifdef PIRATES_MODERN
             orbitSet = true;
-#endif
-#ifdef PIRATES_PVP
-            if (g_duelFighters[0].animLength == 0) {
-                OutputDebugStringF("DIAG: duel camera animLength 0 anim %d\n", g_duelFighters[0].anim);
-            }
 #endif
             cameraX += ((g_duelFighters[0].flags & DFF_Raised) != 0 ? 1 : -1) * g_duelRaisedShiftX *
                        g_duelFighters[0].animTime / g_duelFighters[0].animLength;
