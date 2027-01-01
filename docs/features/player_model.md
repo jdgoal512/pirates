@@ -2,8 +2,9 @@
 
 Status: implemented behind `PIRATES_DC`, 2026-12-25. Shortlist and direction from the user (2026-12-25): the ten
 named duel villains, the French guard (`cpt_grd_f`, a nationality suffix as the other guards' carry, `Duel.cpp`) and
-the first mate, with animations borrowed everywhere. The barmaid and six governors' daughters joined the pool
-(2026-12-30) - the first of the romancable characters; the romance options around them are a later phase. The spike
+the first mate, with animations borrowed everywhere. The bartender and the mysterious traveller joined the pool ahead
+of the barmaid and six governors' daughters (2027-01-01; the barmaid and the daughters 2026-12-30 - the first of the
+romancable characters; the romance options around them are a later phase). The spike
 that validated the mechanism (Blackbeard as the duel fighter, commits `d1bbe962` + revert `581af39e`) checked out on
 the tablet: proportions fine, no T-poses.
 
@@ -83,13 +84,28 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   (2026-12-29). A chosen character's texture (the table's `texture`, NULL for most) is drawn over the loaded model's
   own with `ReplaceTexture` - inline after the nif loads, or in `OnBackgroundLoaded` for the background-loaded player
   manifests (the leader and shipwright scenes), where the root is not up at override time (2026-12-30).
-- **The town-rig exception** (2026-12-30): the barmaid and the six daughters' .nif are a town rig, not the
-   player's - a bone shorter up the spine (no `Bip01 Spine3`) and different bone rest poses, so the player scenes'
+- **The town-rig exception** (2026-12-30; the bartender and the traveller 2027-01-01): the bartender's
+   (`bart_p`), the traveller's (`myster_stran_1`), the barmaid's and the six daughters' .nif are town rigs, not the
+   player's - different bone rest poses, and most a bone shorter up the spine (no `Bip01 Spine3`: the traveller's,
+   the barmaid's and the daughters' lack it - the proxy supplies it where it is missing - the bartender's has it) -
+   so the player scenes'
    animations, made for the player's rig, contort their faces instead of posing them (the signup preview showed it:
    the barmaid's tongue out, the daughters' faces twisted). They are drawn at their rest pose under the player scene
    manifests instead: `PlayerAppearanceInfo::townRig` sets `SceneModel::m_bSkipSceneAnimations`, which skips
    `LoadAnimations` (the foreground and the background paths) and makes `GetAnimation` return NULL, so nothing poses
    them. The candidates and the created character are unaffected - their rigs are the player's.
+- **The bartender's legs** (2027-01-01): `bart_p.nif` is a bust - the tavern keeps him behind the bar, so its
+   body mesh stops at the thighs (every leg bone is there, but no vertex is weighted to a Calf, a Foot or a Toe;
+   the other bartender rigs, `bartender.nif` and `intro_bartender.nif`, are the same bust). Drawn full-body as a
+   player the cut shows, so `PlayerAppearanceInfo::pegLegs` sets `SceneModel::m_bPegLegs` and `AttachPegLegs`
+   rebuilds the lower half at load - both paths, inline and `OnBackgroundLoaded` - riding the leg's animation like
+   any bone child. The upper legs are Henry Morgan's thighs grafted onto each Thigh bone (`MakeMorganThigh`, from
+   the cache `BuildMorganThighGraft` lifts out of `henry_morgan.nif` on the main thread): rigid shapes in Morgan's
+   bone-local space wearing his texture and UVs - the two rigs' leg bones are near-identical in orientation and
+   scale, so it needs no skinning. Below the knee a dark-grey ball joint sits on the Calf bone's origin
+   (`MakePegBall`; on the pivot, so a bending knee cannot open it) and a tapered wooden dowel runs to the ankle
+   (`MakePegTube`, top capped, its top ring inside the ball on that same pivot). His body material's black ambient
+   is lifted to its diffuse (`BrightenZeroAmbientMaterials`) so the bust does not draw black under the day light.
 - **The duel choreography** (2026-12-31): in a duel a town rig carries the keyframes' motion onto its body rather
    than swapping the rig. Each retargeted bone carries K = rigRest * srcRest^-1 (`SceneModel::SetupRetarget`), the
    source-local recovered as kInv * local - the rig's own rest folds out and the choreography lands; the neck, head

@@ -16,7 +16,10 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 11  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 11
+#define NET_PROTO_VERSION 12  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 12
+                              // (2027-01-01): the appearance pool grows the bartender and the mysterious traveller,
+                              // placed ahead of the barmaid and the daughters, and the pool's indices are the wire's
+                              // characterId -- those four values move by two. 11
                               // (2026-12-30): the victor's gold is a fixed award, not a share of the ship's worth, so
                               // NetPktStatus.pvpVictorGold widens to an unsigned short (0..PVP_VICTOR_GOLD_MAX), and
                               // the flagship's presence grows its ship state -- upgrades, handling and guns -- so a

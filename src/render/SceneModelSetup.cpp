@@ -1,6 +1,7 @@
 #include "render/SceneModelSetup.h"
 #include "dc/DcVenice.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,9 +10,11 @@
 #include <NiControllerSequence.h>
 #include <NiGeometry.h>
 #include <NiKFMTool.h>
+#include <NiMaterialProperty.h>
 #include <NiSourceTexture.h>
 #include <NiStringExtraData.h>
 #include <NiTexturingProperty.h>
+#include <NiTriShape.h>
 #include <NiTriStrips.h>
 #include <NiVertexColorProperty.h>
 
@@ -683,6 +686,425 @@ static bool AttachSpine3Proxy(NiNode* root) {
     return true;
 }
 
+// The bartender's peg leg, split into two shapes so each half carries its own material: a dark-grey ball joint on
+// the knee and the tapered wooden dowel below it, eight sides on both. The Calf bone's origin is the knee -- a knee
+// bend rotates the bone around it -- so the ball is centred there and the dowel's top ring sits on that same pivot
+// (its 4.2 inside the ball's 4.7): a crouch swings neither out from under the other. The dowel's top used to tuck
+// above the thigh's cut (z ~25.3 in the root frame against the Calf origin's ~19.8) and swung clear of the ball on a
+// bend. The ball's radius, 4.7, is the knee joint -- 15% under the 5.5 that once reached the cut plane from below;
+// the grafted thigh (MakeMorganThigh) covers the cut above it now, and the ball still swallows the dowel's top. The
+// dowel runs from 0 to 20.2, landing at the floor (the rest pose's ankle is ~4.4 up and the toes ~0.6). The split
+// lets the joint read as a dark-grey ball rather than a continuation of the wood.
+static NiTriShape* MakePegBall() {
+    static const int kSides = 8;
+    static const int kRings = 5;  // the ball's latitude rings between its two poles
+    static const float kBallR = 4.675f;  // 15% under the 5.5 that reached the cut plane; the graft covers above now
+    static const int kVerts = 2 + kRings * kSides;
+    static const int kTris = 2 * kSides + (kRings - 1) * 2 * kSides;
+    // The geometry data keeps the arrays, it does not copy them (NiTriShapeData stores the pointers): they are
+    // heap-allocated and stay alive with the geometry.
+    NiPoint3* verts = new NiPoint3[kVerts];
+    NiPoint3* norms = new NiPoint3[kVerts];
+    unsigned short* indices = new unsigned short[3 * kTris];
+    // The ball: the north pole, then the rings at 30..150 degrees from the bone's -x (its up), then the south pole.
+    // The rings take the tube's negative-angle convention, so the ball facets with the tube.
+    verts[0] = NiPoint3(-kBallR, 0.0f, 0.0f);
+    norms[0] = NiPoint3(-1.0f, 0.0f, 0.0f);
+    for (int j = 0; j < kRings; j++) {
+        float th = 3.1415927f * (float)(j + 1) / 6.0f;
+        float x = -kBallR * cosf(th);
+        float r = kBallR * sinf(th);
+        for (int k = 0; k < kSides; k++) {
+            float a = -2.0f * 3.1415927f * k / kSides;
+            float c = cosf(a);
+            float s = sinf(a);
+            int v = 1 + j * kSides + k;
+            verts[v] = NiPoint3(x, r * c, r * s);
+            norms[v] = NiPoint3(x / kBallR, r * c / kBallR, r * s / kBallR);
+        }
+    }
+    const int kSouth = 1 + kRings * kSides;
+    verts[kSouth] = NiPoint3(kBallR, 0.0f, 0.0f);
+    norms[kSouth] = NiPoint3(1.0f, 0.0f, 0.0f);
+    // Every triangle winds counter-clockwise seen from outside -- the front under the renderer's default cull
+    // (D3DCULL_CW, NiD3DRenderState's InitRenderModes; the same way the .nif meshes wind). The two pole fans and
+    // the bands' zigzag (upper, lower, upper / lower, lower, upper).
+    int n = 0;
+    for (int k = 0; k < kSides; k++) {
+        indices[n++] = 0;
+        indices[n++] = 1 + k;
+        indices[n++] = 1 + (k + 1) % kSides;
+    }
+    for (int j = 0; j + 1 < kRings; j++) {
+        for (int k = 0; k < kSides; k++) {
+            int k1 = (k + 1) % kSides;
+            int u0 = 1 + j * kSides + k;
+            int u1 = 1 + j * kSides + k1;
+            int l0 = u0 + kSides;
+            int l1 = u1 + kSides;
+            indices[n++] = u0;
+            indices[n++] = l0;
+            indices[n++] = u1;
+            indices[n++] = l0;
+            indices[n++] = l1;
+            indices[n++] = u1;
+        }
+    }
+    for (int k = 0; k < kSides; k++) {
+        indices[n++] = kSouth;
+        indices[n++] = 1 + (kRings - 1) * kSides + (k + 1) % kSides;
+        indices[n++] = 1 + (kRings - 1) * kSides + k;
+    }
+    NiTriShape* ball = new NiTriShape(kVerts, verts, norms, NULL, NULL, 0,
+                                      NiGeometryData::NBT_METHOD_NONE, kTris, indices);
+    NiMaterialProperty* grey = new NiMaterialProperty;
+    grey->SetAmbientColor(NiColor(0.08f, 0.08f, 0.08f));
+    grey->SetDiffuseColor(NiColor(0.20f, 0.20f, 0.20f));
+    ball->AttachProperty(grey);
+    return ball;
+}
+
+// The wooden dowel: the tapered tube from the knee (the Calf bone's origin) down to the ankle, capped at the top.
+// Its top ring sits on the knee pivot, inside the ball (radius 4.2 against the ball's 4.7), so a bending knee swings
+// it nowhere and it never pokes out -- the old top, tucked above the cut, swung clear of the ball on a crouch. The
+// same eight sides and negative-angle convention as the ball, so the two facet together. Plain wood, no texture yet:
+// the shape and the reach are what the eye checks.
+static NiTriShape* MakePegTube() {
+    static const int kSides = 8;
+    static const float kTopX = 0.0f;  // the knee end: on the Calf bone's origin (the knee pivot), inside the ball
+    static const float kBotX = 20.2f;
+    static const float kTopR = 4.2f;  // the knee end, inside the ball
+    static const float kBotR = 1.5f;  // the ankle end
+    static const float kSlope = (kBotR - kTopR) / (kBotX - kTopX);  // the taper's dr/dx
+    static const float kInvLen = 1.0f / sqrtf(1.0f + kSlope * kSlope);
+    static const int kTubeVerts = 2 * kSides;
+    static const int kVerts = kTubeVerts + 1;  // ... plus the cap's centre
+    static const int kTris = kTubeVerts + kSides;
+    NiPoint3* verts = new NiPoint3[kVerts];
+    NiPoint3* norms = new NiPoint3[kVerts];
+    unsigned short* indices = new unsigned short[3 * kTris];
+    // The tube's two rings and the taper's normals; the cap closes the top ring.
+    for (int k = 0; k < kSides; k++) {
+        float a = -2.0f * 3.1415927f * k / kSides;
+        float c = cosf(a);
+        float s = sinf(a);
+        verts[k] = NiPoint3(kTopX, kTopR * c, kTopR * s);
+        verts[kSides + k] = NiPoint3(kBotX, kBotR * c, kBotR * s);
+        norms[k] = NiPoint3(-kSlope * kInvLen, c * kInvLen, s * kInvLen);
+        norms[kSides + k] = norms[k];
+    }
+    verts[kTubeVerts] = NiPoint3(kTopX, 0.0f, 0.0f);
+    norms[kTubeVerts] = NiPoint3(-1.0f, 0.0f, 0.0f);
+    // Counter-clockwise seen from outside (the renderer's default cull is D3DCULL_CW): the tube's quads, then the
+    // cap's fan, which closes the top seen from above the bone.
+    int n = 0;
+    for (int k = 0; k < kSides; k++) {
+        int k1 = (k + 1) % kSides;
+        indices[n++] = k;
+        indices[n++] = kSides + k;
+        indices[n++] = k1;
+        indices[n++] = kSides + k;
+        indices[n++] = kSides + k1;
+        indices[n++] = k1;
+    }
+    for (int k = 0; k < kSides; k++) {
+        indices[n++] = kTubeVerts;
+        indices[n++] = k;
+        indices[n++] = (k + 1) % kSides;
+    }
+    NiTriShape* tube = new NiTriShape(kVerts, verts, norms, NULL, NULL, 0,
+                                      NiGeometryData::NBT_METHOD_NONE, kTris, indices);
+    NiMaterialProperty* wood = new NiMaterialProperty;
+    wood->SetAmbientColor(NiColor(0.22f, 0.15f, 0.08f));
+    wood->SetDiffuseColor(NiColor(0.45f, 0.30f, 0.16f));
+    tube->AttachProperty(wood);
+    return tube;
+}
+
+// The bartender's upper legs, grafted from Henry Morgan's -- the other half of PlayerAppearanceInfo::pegLegs.
+// bart_p.nif's body mesh stops at the thighs and the cut shows when he is drawn full-body as a player. Henry Morgan
+// is a game character: his model is in the player's own install and the game loads it for him as a player, and his
+// skeleton is the same Biped rig at the same scale, bone for bone (the thigh axes agree to a degree or two), so his
+// thigh lifts straight onto the bartender's. The graft is the body mesh's vertices that a Thigh bone weights most --
+// no other bone claims a vertex more than its own thigh does -- re-expressed in that Thigh bone's local frame and
+// hung on the bartender's matching Thigh bone as one rigid static shape. A thigh does not bend at the knee, so it
+// needs no skinning and rides the leg's animation like any bone child; Morgan's thigh runs ~1.6 further than the
+// bartender's shorter knee, and the dark-grey ball on the Calf bone (MakePegBall) covers that overshoot and the
+// joint where the two meet. The graft carries Morgan's texture and UVs -- the mismatch with the bartender's own
+// cloth is accepted -- under a bright material (ambient = diffuse = 1), so the day light shapes it like the rest.
+//
+// Morgan's model is loaded through render/Renderer's LoadNif at runtime -- the same load the duel's sword placement
+// reads pc.nif with (duel/DuelSetup's ReadTownRigSwordDummy) -- once, on the first bartender load, and cached: the
+// per-side vertex arrays and a reference to Morgan's texture, so later bartender loads rebuild the shapes from the
+// cache instead of loading Morgan again. The scene is released when the build returns; the texture is held by its
+// own reference so it outlives the scene.
+struct MorganThighSide {
+    unsigned int nVerts;
+    NiPoint3* verts;       // in the Thigh bone's local frame
+    NiPoint3* norms;
+    NiPoint2* uvs;
+    unsigned int nTris;
+    unsigned short* tris;  // 3 * nTris indices, remapped into this side's verts
+};
+
+struct MorganThighGraft {
+    bool built;                // the extraction has run, successfully or not
+    NiTexture* texture;        // Morgan's body texture, held by our own reference
+    MorganThighSide sides[2];  // 0 = left, 1 = right
+};
+static MorganThighGraft s_morganThigh = {};
+
+// Extracts one side's thigh out of Morgan's loaded body into that Thigh bone's local frame. toLocal carries mesh
+// space into the frame (the body shape's world transform, then the inverse of the thigh's). Returns the vertex
+// count, 0 when the side is missing or empty; on success the arrays are heap-allocated for the caller.
+static unsigned int ExtractMorganThighSide(NiTriShape* body, NiSkinInstance* skin, int thighSlot,
+        const NiTransform& toLocal, MorganThighSide& out) {
+    out.nVerts = 0;
+    out.verts = NULL;
+    out.norms = NULL;
+    out.uvs = NULL;
+    out.nTris = 0;
+    out.tris = NULL;
+    NiSkinData* skinData = skin->GetSkinData();
+    NiSkinData::BoneData* boneData = skinData->GetBoneData();
+    NiGeometryData* mesh = body->GetModelData();
+    NiTriShapeData* triData = NiDynamicCast(NiTriShapeData, mesh);
+    if (triData == NULL) {
+        return 0;
+    }
+    unsigned int nVerts = mesh->GetVertexCount();
+    const NiPoint3* srcVerts = mesh->GetVertices();
+    const NiPoint3* srcNorms = mesh->GetNormals();
+    const NiPoint2* srcUvs = mesh->GetTextures();
+    if (srcVerts == NULL || srcNorms == NULL || srcUvs == NULL) {
+        return 0;
+    }
+    // The bone that weights each vertex most: a vertex joins the graft only through its own thigh, which leaves the
+    // coat tails hanging over the legs (they belong to the spine) behind.
+    float* topWeight = new float[nVerts];
+    unsigned short* topBone = new unsigned short[nVerts];
+    for (unsigned int v = 0; v < nVerts; v++) {
+        topWeight[v] = 0.0f;
+        topBone[v] = 0xFFFF;
+    }
+    unsigned int boneCount = skinData->GetBoneCount();
+    for (unsigned int b = 0; b < boneCount; b++) {
+        unsigned int n = boneData[b].m_usVerts;
+        NiSkinData::BoneVertData* weights = boneData[b].m_pkBoneVertData;
+        for (unsigned int j = 0; j < n; j++) {
+            unsigned int v = weights[j].m_usVert;
+            if (v < nVerts && weights[j].m_fWeight > topWeight[v]) {
+                topWeight[v] = weights[j].m_fWeight;
+                topBone[v] = (unsigned short)b;
+            }
+        }
+    }
+    unsigned short* remap = new unsigned short[nVerts];
+    unsigned int count = 0;
+    for (unsigned int v = 0; v < nVerts; v++) {
+        remap[v] = topBone[v] == (unsigned short)thighSlot ? (unsigned short)count++ : 0xFFFF;
+    }
+    if (count == 0) {
+        delete[] topWeight;
+        delete[] topBone;
+        delete[] remap;
+        return 0;
+    }
+    NiPoint3* verts = new NiPoint3[count];
+    NiPoint3* norms = new NiPoint3[count];
+    NiPoint2* uvs = new NiPoint2[count];
+    for (unsigned int v = 0; v < nVerts; v++) {
+        if (remap[v] == 0xFFFF) {
+            continue;
+        }
+        unsigned int dst = remap[v];
+        verts[dst] = toLocal * srcVerts[v];
+        norms[dst] = toLocal.m_Rotate * srcNorms[v];
+        uvs[dst] = srcUvs[v];
+    }
+    // The triangles among the selected vertices, remapped; a triangle survives only whole.
+    const unsigned short* triList = triData->GetTriList();
+    unsigned int triLen = triData->GetTriListLength();
+    unsigned short* tris = new unsigned short[triLen];
+    unsigned int nTris = 0;
+    for (unsigned int t = 0; t + 2 < triLen; t += 3) {
+        unsigned short i0 = triList[t];
+        unsigned short i1 = triList[t + 1];
+        unsigned short i2 = triList[t + 2];
+        if (remap[i0] != 0xFFFF && remap[i1] != 0xFFFF && remap[i2] != 0xFFFF) {
+            tris[nTris++] = remap[i0];
+            tris[nTris++] = remap[i1];
+            tris[nTris++] = remap[i2];
+        }
+    }
+    delete[] topWeight;
+    delete[] topBone;
+    delete[] remap;
+    if (nTris == 0) {
+        delete[] verts;
+        delete[] norms;
+        delete[] uvs;
+        return 0;
+    }
+    out.nVerts = count;
+    out.verts = verts;
+    out.norms = norms;
+    out.uvs = uvs;
+    out.nTris = nTris;
+    out.tris = tris;
+    return count;
+}
+
+// Loads Henry Morgan once and lifts each thigh into the cache. Called from AttachPegLegs on the first bartender
+// load; the built flag keeps it to once. A model that will not load, or a body without a skin, leaves the graft off
+// -- the ball-and-dowel legs alone still cover the cut, so this degrades rather than fails the load.
+static void BuildMorganThighGraft() {
+    if (s_morganThigh.built) {
+        return;
+    }
+    s_morganThigh.built = true;
+    NiNodePtr morgan = LoadNif("henry_morgan.nif");
+    if (morgan == NULL) {
+        return;
+    }
+    NiTriShape* body = NiDynamicCast(NiTriShape, morgan->GetObjectByName("henry_morgan"));
+    NiSkinInstance* skin = body != NULL ? body->GetSkinInstance() : NULL;
+    if (skin == NULL) {
+        return;
+    }
+    NiSkinData* skinData = skin->GetSkinData();
+    NiAVObject* const* bones = skin->GetBones();
+    unsigned int boneCount = skinData->GetBoneCount();
+    int thighSlot[2] = { -1, -1 };
+    for (unsigned int b = 0; b < boneCount; b++) {
+        NiAVObject* bone = bones[b];
+        const char* name = bone != NULL ? bone->GetName() : NULL;
+        if (name == NULL) {
+            continue;
+        }
+        if (strcmp(name, "Bip01 L Thigh") == 0) {
+            thighSlot[0] = (int)b;
+        } else if (strcmp(name, "Bip01 R Thigh") == 0) {
+            thighSlot[1] = (int)b;
+        }
+    }
+    NiTransform bodyWorld = body->GetWorldTransform();
+    for (int side = 0; side < 2; side++) {
+        if (thighSlot[side] < 0) {
+            continue;
+        }
+        NiTransform thighWorld = bones[thighSlot[side]]->GetWorldTransform();
+        NiTransform thighInverse;
+        thighWorld.Invert(thighInverse);
+        // Mesh space into this Thigh bone's frame: the body shape's world transform, then the inverse of the thigh's.
+        NiTransform toLocal = thighInverse * bodyWorld;
+        ExtractMorganThighSide(body, skin, thighSlot[side], toLocal, s_morganThigh.sides[side]);
+    }
+    NiTexturingProperty* texturing = (NiTexturingProperty*)body->GetProperty(NiProperty::TEXTURING);
+    NiTexture* texture = texturing != NULL ? texturing->GetBaseTexture() : NULL;
+    if (texture != NULL) {
+        texture->IncRefCount();  // held by us now: it outlives the scene, which the smart pointer releases at return
+        s_morganThigh.texture = texture;
+    }
+}
+
+// Builds one side's graft shape from the cache: the arrays copied into ones the shape owns, Morgan's texture on a
+// fresh texturing property, and the bright material the day light shapes it with. NULL when the side lifted nothing.
+static NiTriShape* MakeMorganThigh(int side) {
+    const MorganThighSide& src = s_morganThigh.sides[side];
+    if (src.nVerts == 0 || src.nTris == 0) {
+        return NULL;
+    }
+    NiPoint3* verts = new NiPoint3[src.nVerts];
+    NiPoint3* norms = new NiPoint3[src.nVerts];
+    NiPoint2* uvs = new NiPoint2[src.nVerts];
+    unsigned short* tris = new unsigned short[3 * src.nTris];
+    memcpy(verts, src.verts, sizeof(NiPoint3) * src.nVerts);
+    memcpy(norms, src.norms, sizeof(NiPoint3) * src.nVerts);
+    memcpy(uvs, src.uvs, sizeof(NiPoint2) * src.nVerts);
+    memcpy(tris, src.tris, sizeof(unsigned short) * 3 * src.nTris);
+    NiTriShape* shape = new NiTriShape((unsigned short)src.nVerts, verts, norms, NULL, uvs, 1,
+                                       NiGeometryData::NBT_METHOD_NONE, (unsigned short)src.nTris, tris);
+    if (s_morganThigh.texture != NULL) {
+        NiTexturingProperty* texturing = new NiTexturingProperty;
+        texturing->SetBaseTexture(s_morganThigh.texture);
+        shape->AttachProperty(texturing);
+    }
+    NiMaterialProperty* material = new NiMaterialProperty;
+    material->SetAmbientColor(NiColor(1.0f, 1.0f, 1.0f));
+    material->SetDiffuseColor(NiColor(1.0f, 1.0f, 1.0f));
+    shape->AttachProperty(material);
+    return shape;
+}
+
+// Gives the bartender his legs back (PlayerAppearanceInfo::pegLegs). bart_p.nif is a bust: the tavern keeps him
+// behind the bar, so its body mesh stops at the thighs -- every leg bone is there (Thigh, Calf, Foot, Toe0), but not
+// one vertex is weighted to a Calf, a Foot or a Toe, and drawn full-body as a player the cut shows. Two fixes: the
+// upper legs, Morgan's thighs grafted onto the Thigh bones (MakeMorganThigh, from the cache LoadKfmFile builds on
+// the main thread), and the lower legs, a dark-grey ball joint and a tapered wooden dowel on each Calf bone
+// (MakePegBall, MakePegTube): the ball sits on the bone's origin, the knee, so a bending knee cannot open the
+// joint; the dowel rides the leg's animation like any bone child. No-op when the root has no Calf bone (not the
+// bust rig), so the call is safe from either load path.
+static void AttachPegLegs(NiNode* root) {
+    if (root == NULL) {
+        return;
+    }
+    for (int side = 0; side < 2; side++) {
+        NiNode* calf = NiDynamicCast(NiNode, root->GetObjectByName(side == 0 ? "Bip01 L Calf" : "Bip01 R Calf"));
+        if (calf == NULL) {
+            continue;
+        }
+        NiTriShape* ball = MakePegBall();
+        ball->SetName(side == 0 ? "peg_ball_L" : "peg_ball_R");
+        calf->AttachChild(ball, true);
+        NiTriShape* tube = MakePegTube();
+        tube->SetName(side == 0 ? "peg_tube_L" : "peg_tube_R");
+        calf->AttachChild(tube, true);
+    }
+    // The upper legs: a rigid shape on each Thigh bone, Morgan's texture and UVs. The cache may hold nothing (the
+    // build failed, or this is not the rig it was built for); the legs then stay the ball and dowel alone.
+    for (int side = 0; side < 2; side++) {
+        NiNode* thigh = NiDynamicCast(NiNode, root->GetObjectByName(side == 0 ? "Bip01 L Thigh" : "Bip01 R Thigh"));
+        if (thigh == NULL) {
+            continue;
+        }
+        NiTriShape* graft = MakeMorganThigh(side);
+        if (graft == NULL) {
+            continue;
+        }
+        graft->SetName(side == 0 ? "morgan_thigh_L" : "morgan_thigh_R");
+        thigh->AttachChild(graft, true);
+    }
+}
+
+// The bartender's body material carries a black ambient (17 - Default: amb 0 0 0, diff 1 1 1) -- made for the
+// tavern's overhead lamp, where one directional light shapes him. Drawn as the player -- the signup preview's
+// ambient + sun, a town's day light -- the ambient term multiplies to zero and everything the sun does not face
+// goes black; the first mate's material, by contrast, carries amb = diff = 1 and lights fine. Give this rig's
+// zero-ambient materials the ambient response their diffuse already has: parity with the other town rigs. Nothing
+// else is touched -- the shadow shell's material has a zero diffuse too and stays as it is, and the rig's helper
+// boxes already carry a nonzero ambient.
+static void BrightenZeroAmbientMaterials(NiAVObject* object) {
+    if (object == NULL) {
+        return;
+    }
+    NiMaterialProperty* mat = (NiMaterialProperty*)object->GetProperty(NiProperty::MATERIAL);
+    if (mat != NULL) {
+        NiColor amb = mat->GetAmbientColor();
+        NiColor diff = mat->GetDiffuseColor();
+        if (amb.r == 0.0f && amb.g == 0.0f && amb.b == 0.0f
+            && (diff.r != 0.0f || diff.g != 0.0f || diff.b != 0.0f)) {
+            mat->SetAmbientColor(diff);
+        }
+    }
+    if (NiIsKindOf(NiNode, object)) {
+        NiNode* node = (NiNode*)object;
+        for (unsigned int i = 0; i < node->GetArrayCount(); i++) {
+            BrightenZeroAmbientMaterials(node->GetAt(i));
+        }
+    }
+}
+
 void SceneModel::OnBackgroundLoaded(SceneModelLoad* load) {
     SceneModel* model = load->m_pModel;
     model->m_pRoot = load->m_pScene;
@@ -695,6 +1117,12 @@ void SceneModel::OnBackgroundLoaded(SceneModelLoad* load) {
     if (model->m_bRetargetAtRest) {
         AttachSpine3Proxy(model->m_pRoot);
         model->SnapshotRetargetRests();
+    }
+    // The bartender's peg legs (the bust rig's missing lower legs) and his black-ambient body material: the
+    // background path's fixes, once the root is in.
+    if (model->m_bPegLegs) {
+        AttachPegLegs(model->m_pRoot);
+        BrightenZeroAmbientMaterials(model->m_pRoot);
     }
     if ((model->m_flags & SMF_LOAD_ANIMATIONS) && !model->m_bSkipSceneAnimations) {
         LoadAnimations(model, 0);
@@ -758,6 +1186,7 @@ bool SceneModel::LoadKfmFile(const char* path) {
         m_spKfm->SetModelPath(nif.m_chars);
         m_spKfm->SetModelRoot(info.root);
         m_pAppearanceTexture = info.texture;
+        m_bPegLegs = info.pegLegs;
         if (info.townRig) {
             if (townRigRetargets) {
                 // The town rig's body plays the manifest's keyframes retargeted over its rest -- the town rig has
@@ -774,6 +1203,12 @@ bool SceneModel::LoadKfmFile(const char* path) {
         }
     }
 #endif
+    // The bartender's upper legs: Morgan's thighs are lifted into the cache once, here on the main thread -- the
+    // background load's callback runs on the loading thread, where a LoadNif would wait on its own thread and
+    // deadlock. The cache is ready for either load path's AttachPegLegs (SceneModelSetup's graft functions).
+    if (m_bPegLegs) {
+        BuildMorganThighGraft();
+    }
     LoadNifFile(m_spKfm->GetModelPath());
     // A town rig retargeting (a duel, the governor's hall): the Spine3 proxy goes in first (the rig's only missing
     // bone), then the bones' rest poses are snapshotted -- the proxy's identity rest is part of the retarget's rig
@@ -787,6 +1222,14 @@ bool SceneModel::LoadKfmFile(const char* path) {
     // manifests (the leader and shipwright scenes) have no root yet: OnBackgroundLoaded draws it there instead.
     if (m_pAppearanceTexture != NULL && !(m_flags & SMF_BACKGROUND)) {
         ReplaceTexture(m_pRoot, NULL, "*", m_pAppearanceTexture);
+    }
+    // The bartender's peg legs and his black-ambient body material: the graft and the dowels go on now that the
+    // model is loaded, after the texture replace -- the graft carries Morgan's own texture, which the whole-model
+    // replace must not catch. The background path does both in OnBackgroundLoaded -- no root yet here, and the
+    // fix-ups no-op on a NULL root.
+    if (m_bPegLegs) {
+        AttachPegLegs(m_pRoot);
+        BrightenZeroAmbientMaterials(m_pRoot);
     }
     if ((m_flags & SMF_LOAD_ANIMATIONS) && !(m_flags & SMF_BACKGROUND) && !m_bSkipSceneAnimations) {
         LoadAnimations(this, 0);

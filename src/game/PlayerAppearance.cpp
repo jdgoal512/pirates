@@ -6,9 +6,11 @@
 
 // The candidates (user, 2026-12-25): the ten named duel villains, the French guard and the first mate. Every one
 // of them carries the duel family's full 156-code manifest set, and its own .nif and per-stage manifests (all but
-// the champion's crate) are in the packs. The barmaid and the governors' daughters (2026-12-30) have no duel
-// manifests: a duel with one of them drawn falls back to the player's manifests, which this appearance overrides.
-// The pool can grow by adding rows here and in the scene list below.
+// the champion's crate) are in the packs. The bartender (the pirate haven's rig, bart_p), the mysterious traveller
+// (the tavern's foreigner, myster_stran_1 of the five variants the cities draw) and -- 2026-12-30 -- the barmaid
+// and the governors' daughters have no duel manifests: a duel with one of them drawn falls back to the player's
+// manifests, which this appearance overrides. The two men sit ahead of the women (user, 2027-01-01). The pool can
+// grow by adding rows here and in the scene list below.
 const PlayerAppearanceInfo g_playerAppearanceInfos[PA_COUNT] = {
     {"yerself", "", "Bip01"},
     {"Blackbeard", "blackbeard", "Bip01"},
@@ -23,6 +25,8 @@ const PlayerAppearanceInfo g_playerAppearanceInfos[PA_COUNT] = {
     {"Montalban", "uber_villain", "Bip01"},
     {"the French guard", "cpt_grd_f", "Bip01"},
     {"the first mate", "firstmate", "Bip01"},
+    {"the bartender", "bart_p", "Bip01", NULL, true, true},  // town rig; peg legs (his mesh is a bust: SceneModel::AttachPegLegs)
+    {"the mysterious traveler", "myster_stran_1", "Bip01", NULL, true},
     {"the barmaid", "barmaid", "Bip01", NULL, true},
     {"a plain Spanish daughter", "daug_pln_thin_face", "Bip01", "daug_plain_s1.dds", true},
     {"a plain French daughter", "daug_pln_wide_face", "Bip01", "daug_plain_f1.dds", true},
@@ -75,8 +79,9 @@ static const char* s_playerSceneManifests[] = {
     "merchant_pc.kfm",
     // The cutscenes elsewhere in the game: marooned, jailed, digging the hidden treasure, sneaking the town (in
     // rags on the way out of the jail), the plunder's player figure (the specialist, the surrender, the dividing
-    // of the prize), the lost city, and the lost relatives. Each keeps its event codes; the chosen character's
-    // model binds to them by name, the pc_Bip01-rooted ones under the remap (SceneModel::LoadKfmFile).
+    // of the prize), the lost city, the lost relatives, and the daughter he rescued (one family, six looks).
+    // Each keeps its event codes; the chosen character's model binds to them by name, the pc_Bip01-rooted ones
+    // under the remap (SceneModel::LoadKfmFile).
     "maroon_pc.kfm",
     "jailed_pc.kfm",
     "pc_hid_treas.kfm",
@@ -89,6 +94,12 @@ static const char* s_playerSceneManifests[] = {
     "pc_lost_rel_sis.kfm",
     "lost_PC_men.kfm",
     "pc_lost_rel_aunt.kfm",
+    "pc_lost_daughter_plain_1.kfm",
+    "pc_lost_daughter_plain_2.kfm",
+    "pc_lost_daughter_attractive_1.kfm",
+    "pc_lost_daughter_attractive_2.kfm",
+    "pc_lost_daughter_beautiful_1.kfm",
+    "pc_lost_daughter_beautiful_2.kfm",
     // The duels: a candidate with a manifest of its own for the stage is used as-is; the rest fall back to the
     // player's, overridden here (the armour stops applying: one look per character).
     "pc_duel_deck01.kfm",
@@ -119,21 +130,57 @@ bool PlayerAppearanceIsDuelManifest(const char* kfmPath) {
     return _strnicmp(kfmPath, "pc_duel_", 8) == 0;
 }
 
+// The scene manifests a town appearance plays retargeted (PlayerAppearanceTownRigRetargets), grouped by scene; the
+// duels are matched by prefix instead (PlayerAppearanceIsDuelManifest). Every manifest here names its own model, so
+// the retarget has its source skeleton.
+static const char* s_townRigRetargets[] = {
+    "pc_govm.kfm",               // the governor's hall; the leader, the captain and the wedding reuse it
+    "tav_player_character.kfm",  // the tavern
+    "Player_Character.kfm",      // the ball, the 3/4 figure
+    "Player_Character_4-4.kfm",  // the ball, the 4/4 figure
+    "nat_village_pc.kfm",        // the village chief
+    "mission_pc.kfm",            // the abbot
+    "merchant_pc.kfm",           // the merchant
+    "shipw_pc.kfm",              // the shipwright
+    "maroon_pc.kfm",             // marooned
+    "jailed_pc.kfm",             // jailed
+    "pc_hid_treas.kfm",          // digging the hidden treasure
+    "pc_sneak_base.kfm",         // sneaking the town
+    "pc_sneak_rags.kfm",         // sneaking it in rags, on the way out of the jail
+    "rec_spec_pc.kfm",           // the plunder: the specialist, the surrender, the dividing of the prize
+    "pc_surrender.kfm",
+    "div_plndr_pc.kfm",
+    "pc_lost_city.kfm",          // the lost city
+    "pc_lost_rel_sis.kfm",       // the lost relatives
+    "lost_PC_men.kfm",
+    "pc_lost_rel_aunt.kfm",
+    // The found daughter's cutscene: one family, six looks (the beauty and the variant), all naming the shared
+    // pc_reward_seq.nif under pc_Bip01 and playing the lost relatives' s1-s6 sequence.
+    "pc_lost_daughter_plain_1.kfm",
+    "pc_lost_daughter_plain_2.kfm",
+    "pc_lost_daughter_attractive_1.kfm",
+    "pc_lost_daughter_attractive_2.kfm",
+    "pc_lost_daughter_beautiful_1.kfm",
+    "pc_lost_daughter_beautiful_2.kfm",
+};
+
+// A town appearance plays these scenes retargeted over its rest, head held: the duels (the choreography), the
+// governor's hall and the town's other meetings and the shipwright (the conversations), the tavern and the ball (the
+// dance figures), and the cutscenes. The keyframes name their bones two ways: the standard Bip01 (most of them, the
+// duels' included), which the rig's bones match by name, and a scene root of their own -- the hall's RankPC_Bip02,
+// the monastery's PC_Bip01, the reward sequences' and the lost men's pc_Bip01 -- which the animation retries under
+// the rig's Bip01 (SceneModel::FindRemappedNode).
 bool PlayerAppearanceTownRigRetargets(const char* kfmPath) {
     if (kfmPath == NULL) {
         return false;
     }
-    // The duels (the choreography), the governor's hall (the conversation's gestures; the leader, the captain and the
-    // wedding scenes reuse "pc_govm.kfm"), the tavern and the ball (the 3/4 and 4/4 figures), and the town's other
-    // leader meetings (the village chief, the abbot, the merchant): a town appearance plays these retargeted over its
-    // rest, head held. The tavern, the ball and the chief's and the merchant's manifests name standard Bip01
-    // skeletons, so their bone lookup is the duel's; the hall's and the monastery's are the remapped one (the scene
-    // root's RankPC_Bip02, PC_Bip01 against the rig's Bip01).
-    return PlayerAppearanceIsDuelManifest(kfmPath) || _stricmp(kfmPath, "pc_govm.kfm") == 0
-        || _stricmp(kfmPath, "tav_player_character.kfm") == 0
-        || _stricmp(kfmPath, "Player_Character.kfm") == 0
-        || _stricmp(kfmPath, "Player_Character_4-4.kfm") == 0
-        || _stricmp(kfmPath, "nat_village_pc.kfm") == 0
-        || _stricmp(kfmPath, "mission_pc.kfm") == 0
-        || _stricmp(kfmPath, "merchant_pc.kfm") == 0;
+    if (PlayerAppearanceIsDuelManifest(kfmPath)) {
+        return true;
+    }
+    for (unsigned int i = 0; i < sizeof(s_townRigRetargets) / sizeof(s_townRigRetargets[0]); ++i) {
+        if (_stricmp(kfmPath, s_townRigRetargets[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
 }

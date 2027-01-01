@@ -26,8 +26,13 @@ enum ePlayerAppearance {
     PA_UberVillain,  // Montalban
     PA_FrenchGuard,  // cpt_grd_f
     PA_FirstMate,
-    // The barmaid and the governors' daughters (2026-12-30): a daughter's look is baked into her .nif (one per look
-    // x face); her nation rides the texture below. None of them has duel manifests of its own.
+    // The bartender and the mysterious traveller (the tavern's foreigner, the first of the city's five variants),
+    // then the barmaid and the governors' daughters (2026-12-30): a daughter's look is baked into her .nif (one per
+    // look x face); her nation rides the texture below. None of them has duel manifests of its own. The two men sit
+    // ahead of the women (user, 2027-01-01), which moves the barmaid's and the daughters' characterId values by two
+    // -- the wire's NET_PROTO_VERSION moved with it.
+    PA_Bartender,
+    PA_MysteriousTraveler,
     PA_Barmaid,
     PA_PlainSpanishDaughter,
     PA_PlainFrenchDaughter,
@@ -46,14 +51,21 @@ struct PlayerAppearanceInfo {
     // textures. A daughter's nation is a texture (daug_<look>_<nation><variant>.dds); the barmaid and the candidates
     // keep theirs. Rows that predate this field leave it NULL by aggregate init.
     const char* texture;
-    // True for the town characters (the barmaid, the governors' daughters): their .nif is a town rig, not the
-    // player's -- a bone shorter up the spine (no "Bip01 Spine3") and different bone rest poses -- so the player
-    // scenes' animations, made for the player's rig, contort their faces instead of posing them. Scenes that do not
-    // retarget draw one of these at its rest pose and load no animation for it (SceneModel::m_bSkipSceneAnimations);
-    // the duels, the governor's hall, the tavern, the ball and the town's other leader meetings play it retargeted
-    // over its rest instead (PlayerAppearanceTownRigRetargets).
+    // True for the town characters (the bartender, the mysterious traveller, the barmaid, the governors' daughters):
+    // their .nif is a town rig, not the player's -- different bone rest poses, and most a bone shorter up the spine
+    // (no "Bip01 Spine3": the traveller's, the barmaid's and the daughters' lack it, the bartender's has it; the
+    // proxy supplies it where it is missing, AttachSpine3Proxy) -- so the player scenes' animations, made for the
+    // player's rig, contort their faces instead of posing them. Scenes that do not retarget draw one of these at its
+    // rest pose and load no animation for it (SceneModel::m_bSkipSceneAnimations); the duels, the town's meetings,
+    // the shipwright, the tavern, the ball and the cutscenes play it retargeted over its rest instead
+    // (PlayerAppearanceTownRigRetargets).
     // Rows that predate this field leave it false by aggregate init.
     bool townRig;
+    // True for the bartender: his .nif is a bust -- the tavern keeps him behind the bar, so its body mesh stops at
+    // the thighs (every leg bone is there, but no vertex is weighted to a Calf, a Foot or a Toe). Drawn full-body as
+    // a player, the cut shows, so wooden peg legs are attached to his Calf bones at load (SceneModel::AttachPegLegs).
+    // Rows that predate this field leave it false by aggregate init.
+    bool pegLegs;
 };
 
 extern const PlayerAppearanceInfo g_playerAppearanceInfos[PA_COUNT];

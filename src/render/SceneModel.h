@@ -502,9 +502,9 @@ public:
     // (the leader and shipwright scenes). NULL keeps the .nif's own textures.
     const char* m_pAppearanceTexture;
     // True when a town appearance (PlayerAppearanceInfo::townRig) is drawn under a scene manifest it does not
-    // animate (PlayerAppearanceTownRigRetargets false -- the intro, the shipwreck, the land battle, MainCharTest,
-    // the cutscenes): the manifest's animations were made for the player's rig and contort this one's face, so
-    // none are loaded or played (GetAnimation returns NULL) and the model is drawn at its rest pose.
+    // animate (PlayerAppearanceTownRigRetargets false -- the intro, the land battle, MainCharTest): the manifest's
+    // animations were made for the player's rig and contort this one's face, so none are loaded or played
+    // (GetAnimation returns NULL) and the model is drawn at its rest pose.
     bool m_bSkipSceneAnimations;
     // True when a town appearance is drawn under a retargeting manifest instead -- a duel, the governor's hall, the
     // tavern, the ball, the town's other leader meetings: the body plays the manifest's keyframes (the town rig has
@@ -515,6 +515,9 @@ public:
     // (m_spSourceModel): the keyframes are retargeted over the town rig's rest pose (SceneModelAnimation::
     // SetupRetarget).
     bool m_bRetargetAtRest;
+    // True for an appearance whose model needs geometry the packs do not draw (PlayerAppearanceInfo::pegLegs -- the
+    // bartender's bust mesh): the fix goes on at load, on both paths, once the root exists (AttachPegLegs).
+    bool m_bPegLegs;
     SceneModelNamePtr m_spSourceModel;  // the manifest's own MODEL (pc.nif, pc_govm.nif), captured in LoadKfmFile
                                         // before the town rig's model replaces it
     // The rig's bones' rest poses, snapshotted at load (SnapshotRetargetRests, before any animation poses them):

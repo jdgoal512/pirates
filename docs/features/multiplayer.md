@@ -10,7 +10,7 @@ into a PvP battle.**
 The lobby's Start-Battle UI is gone, and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE, NetRoster) is
 scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 11)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
+- **NetProto.h (wire version 12)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
   and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
   snapshot), STATUS with the ping echo, the armed match (with the slot it is aimed at), the flagship's presence and the session's PvP rules (host-
   only fields; the guest adopts them), the membership snapshot (PEERS), LEAVE, LAN discovery, the battle's armed-match
@@ -484,6 +484,10 @@ Reshaped along the way:
   bytes — so a captured peer ship carries the peer's upgrades, handling and guns (NetPktStatus 107 → 111 bytes). The
   gold award is a fixed amount rather than a share of the peer ship's worth, paid on a win whether or not the
   ship-loss rule is on; the capture opens the keep-or-not loot screen. Every machine must move together.
+- **The appearance pool reorders** (2027-01-01, NET_PROTO_VERSION 11 -> 12): the bartender and the mysterious
+  traveller join the pool after the men and before the women, so the barmaid's and the daughters' pool indices --
+  the wire's `characterId` -- shift by two. No packet shape changes; the bump is the indices, and every machine
+  must move together.
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they

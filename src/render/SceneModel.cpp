@@ -1140,6 +1140,7 @@ void SceneModel::Reset(NiNode* parent) {
     m_bSkipSceneAnimations = false;
     m_bHoldHeadAtRest = false;
     m_bRetargetAtRest = false;
+    m_bPegLegs = false;
     m_spSourceModel = NULL;
     m_pRestPoses = NULL;
     m_retargetRestCount = 0;
@@ -1545,6 +1546,7 @@ SceneModel* SceneModel::Clone(bool copyGeometry) {
     clone->m_bSkipSceneAnimations = m_bSkipSceneAnimations;
     clone->m_bHoldHeadAtRest = m_bHoldHeadAtRest;
     clone->m_bRetargetAtRest = m_bRetargetAtRest;
+    clone->m_bPegLegs = m_bPegLegs;
     clone->m_spSourceModel = m_spSourceModel;
     clone->m_retargetRestCount = m_retargetRestCount;
     clone->m_pRestPoses = NULL;
