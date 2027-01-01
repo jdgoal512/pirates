@@ -717,6 +717,26 @@ void SceneModelAnimation::SetupRetarget(const SceneModelRestPose* rests, unsigne
     }
 }
 
+// The town rig arm untuck, tunable: the town rigs' clavicle and upper arm rest rotated inboard of the player
+// skeleton the town animations were authored against -- measured 2027-01-01 at ~20deg each, identical for
+// tav_player_character.nif, Player_Character.nif and pc_govm.nif -- and the retarget keeps the rig's rest as the
+// base every gesture moves from, so the tuck rides every conversation and dance figure. Each entry cancels
+// m_fCancel of K's rotation: K's own angle/axis scaled toward zero, which is exactly the rotation back toward the
+// authored frame -- no axis guessed, the arm moves outward by construction. K's translation is re-anchored so the
+// bone head stays at the rig's rest: only the angle moves. m_kInv is recomputed as the corrected K's inverse, so
+// Blend's round trip and the hand fix's source-frame recovery stay exact. Tune by eye: 0 leaves a bone as it is,
+// 1 puts it fully in the authored frame.
+struct SceneModelArmUntuck {
+    const char* m_pcBone;  // substring of the animation's bone name (the keyframes' spelling)
+    float m_fCancel;
+};
+static const SceneModelArmUntuck s_armUntucks[] = {
+    // The measured tuck (2027-01-01): clavicle 20.0deg, upper arm 22.2deg. The cancel times the tuck is the
+    // outward correction: 1.00/0.90 correct ~20deg of each, where the arms read best (user, 2027-01-01).
+    { "Clavicle", 1.00f },
+    { "UpperArm", 0.90f },
+};
+
 // Computes each bone's retarget constants, at the first SetTime/Blend: the source skeleton's rest (pc.nif, loaded
 // there) and the rig's rest (snapshotted at load). K = rest * srcRest^-1 carries the keyframes' bone-local motion
 // delta onto the rig; K^-1 maps a retargeted pose back to the source's frame (SceneModelAnimation::Blend).
@@ -750,6 +770,20 @@ void SceneModelAnimation::SetupRetargetKeys() {
         retarget.m_k = retarget.m_rest * inverse;
         retarget.m_rest.Invert(inverse);
         retarget.m_kInv = source->m_rest * inverse;
+        // The untuck (s_armUntucks above): cancel part of K's rotation and re-anchor the head at the rig's rest.
+        for (unsigned int u = 0; u < sizeof(s_armUntucks) / sizeof(s_armUntucks[0]); u++) {
+            if (s_armUntucks[u].m_fCancel == 0.0f || strstr(name, s_armUntucks[u].m_pcBone) == NULL) {
+                continue;
+            }
+            float angle, x, y, z;
+            retarget.m_k.m_Rotate.ExtractAngleAndAxis(angle, x, y, z);
+            retarget.m_k.m_Rotate.MakeRotation((1.0f - s_armUntucks[u].m_fCancel) * angle, NiPoint3(x, y, z));
+            retarget.m_k.m_Rotate.Reorthogonalize();
+            retarget.m_k.m_Translate =
+                retarget.m_rest.m_Translate - retarget.m_k.m_Rotate * source->m_rest.m_Translate;
+            retarget.m_k.Invert(retarget.m_kInv);
+            break;  // one entry per bone
+        }
     }
 }
 

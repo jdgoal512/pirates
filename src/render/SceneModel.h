@@ -61,8 +61,8 @@ struct SceneModelRetarget {
     NiAVObject* m_pBone;    // the town rig's node (re-found under a clone's root)
     NiTransform m_rest;     // the bone's rest at load (the town rig's)
     NiTransform m_srcRest;  // the source bone's rest (pc.nif)
-    NiTransform m_k;        // K = m_rest * m_srcRest^-1
-    NiTransform m_kInv;     // K^-1 = m_srcRest * m_rest^-1
+    NiTransform m_k;        // K = m_rest * m_srcRest^-1, the arm bones' less the untuck (SceneModel.cpp)
+    NiTransform m_kInv;     // K^-1 = m_srcRest * m_rest^-1, exact for m_k as stored (the hand fix recovers through it)
 };
 
 // The town rig's weapon-hand fix (SceneModel::m_bRetargetAtRest): the retarget carries the keyframes' motion onto
@@ -502,9 +502,9 @@ public:
     // (the leader and shipwright scenes). NULL keeps the .nif's own textures.
     const char* m_pAppearanceTexture;
     // True when a town appearance (PlayerAppearanceInfo::townRig) is drawn under a scene manifest it does not
-    // animate (PlayerAppearanceTownRigRetargets false -- the tavern, the ball, the cutscenes): the manifest's
-    // animations were made for the player's rig and contort this one's face, so none are loaded or played
-    // (GetAnimation returns NULL) and the model is drawn at its rest pose.
+    // animate (PlayerAppearanceTownRigRetargets false -- the intro, the shipwreck, the land battle, MainCharTest,
+    // the cutscenes): the manifest's animations were made for the player's rig and contort this one's face, so
+    // none are loaded or played (GetAnimation returns NULL) and the model is drawn at its rest pose.
     bool m_bSkipSceneAnimations;
     // True when a town appearance is drawn under a retargeting manifest instead -- a duel or the governor's hall: the
     // body plays the manifest's keyframes (the town rig has every bone but "Bip01 Spine3"), but the neck, head and jaw

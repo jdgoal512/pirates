@@ -123,7 +123,12 @@ bool PlayerAppearanceTownRigRetargets(const char* kfmPath) {
     if (kfmPath == NULL) {
         return false;
     }
-    // The duels (the choreography) and the governor's hall (the conversation's gestures; the leader, the captain and
-    // the wedding scenes reuse "pc_govm.kfm"): a town appearance plays these retargeted over its rest, head held.
-    return PlayerAppearanceIsDuelManifest(kfmPath) || _stricmp(kfmPath, "pc_govm.kfm") == 0;
+    // The duels (the choreography), the governor's hall (the conversation's gestures; the leader, the captain and the
+    // wedding scenes reuse "pc_govm.kfm"), the tavern and the ball (the 3/4 and 4/4 figures): a town appearance plays
+    // these retargeted over its rest, head held. The tavern and the ball name standard Bip01 skeletons, so their bone
+    // lookup is the duel's; the hall's is the remapped one (RankPC_Bip02 against the rig's Bip01).
+    return PlayerAppearanceIsDuelManifest(kfmPath) || _stricmp(kfmPath, "pc_govm.kfm") == 0
+        || _stricmp(kfmPath, "tav_player_character.kfm") == 0
+        || _stricmp(kfmPath, "Player_Character.kfm") == 0
+        || _stricmp(kfmPath, "Player_Character_4-4.kfm") == 0;
 }

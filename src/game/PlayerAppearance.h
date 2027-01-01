@@ -78,9 +78,10 @@ bool PlayerAppearanceIsDuelManifest(const char* kfmPath);
 
 // True for the manifests where a town appearance plays the manifest's animations on its body -- retargeted over its
 // rest (SceneModel::m_bRetargetAtRest) with the neck, head and jaw held -- instead of drawing at its rest pose: the
-// duels (the choreography) and the governor's hall ("pc_govm.kfm", the conversation's gestures; the leader, the
-// captain and the wedding scenes reuse that manifest). The others (the tavern, the ball, the cutscenes) keep the
-// rest-pose draw (SceneModel::m_bSkipSceneAnimations).
+// duels (the choreography), the governor's hall ("pc_govm.kfm", the conversation's gestures; the leader, the captain
+// and the wedding scenes reuse that manifest), the tavern ("tav_player_character.kfm") and the ball (the 3/4 and 4/4
+// figures). The others (the intro, the shipwreck, the land battle, MainCharTest, the cutscenes) keep the rest-pose
+// draw (SceneModel::m_bSkipSceneAnimations).
 bool PlayerAppearanceTownRigRetargets(const char* kfmPath);
 
 #endif  // PLAYER_APPEARANCE_H
