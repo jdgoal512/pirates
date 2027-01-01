@@ -506,9 +506,10 @@ public:
     // the cutscenes): the manifest's animations were made for the player's rig and contort this one's face, so
     // none are loaded or played (GetAnimation returns NULL) and the model is drawn at its rest pose.
     bool m_bSkipSceneAnimations;
-    // True when a town appearance is drawn under a retargeting manifest instead -- a duel or the governor's hall: the
-    // body plays the manifest's keyframes (the town rig has every bone but "Bip01 Spine3"), but the neck, head and jaw
-    // are held at their rest pose so the face stays clean (SceneModelAnimation::m_bHoldHead skips those controllers).
+    // True when a town appearance is drawn under a retargeting manifest instead -- a duel, the governor's hall, the
+    // tavern, the ball, the town's other leader meetings: the body plays the manifest's keyframes (the town rig has
+    // every bone but "Bip01 Spine3"), but the neck, head and jaw are held at their rest pose so the face stays clean
+    // (SceneModelAnimation::m_bHoldHead skips those controllers).
     bool m_bHoldHeadAtRest;
     // True when a town appearance holds its head (m_bHoldHeadAtRest) and the manifest names its model
     // (m_spSourceModel): the keyframes are retargeted over the town rig's rest pose (SceneModelAnimation::

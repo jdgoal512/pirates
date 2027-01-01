@@ -50,7 +50,8 @@ struct PlayerAppearanceInfo {
     // player's -- a bone shorter up the spine (no "Bip01 Spine3") and different bone rest poses -- so the player
     // scenes' animations, made for the player's rig, contort their faces instead of posing them. Scenes that do not
     // retarget draw one of these at its rest pose and load no animation for it (SceneModel::m_bSkipSceneAnimations);
-    // the duels and the governor's hall play it retargeted over its rest instead (PlayerAppearanceTownRigRetargets).
+    // the duels, the governor's hall, the tavern, the ball and the town's other leader meetings play it retargeted
+    // over its rest instead (PlayerAppearanceTownRigRetargets).
     // Rows that predate this field leave it false by aggregate init.
     bool townRig;
 };
