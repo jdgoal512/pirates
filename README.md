@@ -1,6 +1,6 @@
 # Sid Meier's Pirates! (2004), rebuilt
 
-> **This fork** (the `ultimate` branch) adds three things on top of
+> **This fork** (the `ultimate` branch) adds four things on top of
 > [upstream](https://github.com/Pannoniae/pirates):
 >
 > - **Director's Cut** — ports the [Sid Meier's Pirates: Director's Cut](https://github.com/Tamamo-no-Bae/Pirates-DirectorsCut)
@@ -22,6 +22,9 @@
 >   runs on to boarding and a sword duel, or ends a draw when one side sails away. All net code is under
 >   `#ifdef PIRATES_PVP` (`src/net/`); design, wire protocol and phase status:
 >   [`docs/features/multiplayer.md`](docs/features/multiplayer.md).
+> - **Custom playable characters** — the appearance pool grows past the player's own rig: the named duel
+>   villains, the French guard, the first mate, the bartender, the mysterious traveller, the barmaid and the
+>   governors' daughters.
 >
 > Everything below is the upstream README.
 
