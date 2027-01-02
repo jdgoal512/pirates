@@ -10,9 +10,11 @@ into a PvP battle.**
 The lobby's Start-Battle UI is gone, and the roster model (PvpRoster.ini, device tokens, ROSTER/CHOOSE, NetRoster) is
 scrapped (2026-12-28, Stage 4, `be08c476`). It is ported from DENYHAX's Pirates! PvP mod (MIT license) and extended:
 
-- **NetProto.h (wire version 12)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
+- **NetProto.h (wire version 13)**: the JOIN/WELCOME/REJECT handshake (carrying the character's appearance, nation
   and duel capability; WELCOME also carries the host's difficulty, the joiner's slot and the membership
-  snapshot), STATUS with the ping echo, the armed match (with the slot it is aimed at), the flagship's presence and the session's PvP rules (host-
+  snapshot), STATUS with the ping echo, the armed match (with the slot it is aimed at), the flagship's presence --
+  its sender-measured velocity (velXHi/velYHi) and its chosen flag and sail emblem names (flagName/sailName) --
+  its plunder, and the session's PvP rules (host-
   only fields; the guest adopts them), the membership snapshot (PEERS), LEAVE, LAN discovery, the battle's armed-match
   + STATE/FIRE/ABORT packets, the boarding verdict (BOARD), and the duel packets (DUELREQ/START/WPN/IN/STATE/END --
   the duel is authority-run: the lower-slot duelist, `6b0a30f5`). The roster's ROSTER/CHOOSE pair is gone (Stage 4).
@@ -139,6 +141,37 @@ boarding is not isolated; the stale-authority cache class is fixed structurally 
 current build. It also confirms the cross-subnet guest→tablet STATE route: the tablet's counter runs on its own
 `touching` against the guest's ship, fed by the guest's STATE. Still unconfirmed: a simultaneous attack,
 peer-gone-while-sailing, and an attack in each direction.
+
+**Peer flagships wear their colours and glide on the sender's speed (2027-01-01, wire v13):** STATUS carries the
+sender's flagship velocity (`velXHi`/`velYHi`) — measured sender-side from per-frame position samples in
+`Net_SetPresence`, EMA-smoothed, not a heading+speed reconstruction: the game's motion scales by the sender-only
+world rate and map view scale, so a receiver-side reconstruction would need those fields plus MoveShip's formula and
+would still assume straight motion through turns. The sender measures it exact through turns, storms, sail damage,
+zoom and world-rate changes, and true from the first STATUS. The receiver adopts it (clamped to the fastest hull's
+speed; dropped on a reposition-scale jump) and the dead reckoning glides the peer's flagship with it. The same packet
+carries the sender's chosen flag and sail emblem names (`flagName`/`sailName`, `NET_SKIN_NAME_LEN` 48): the names
+ride the wire, the textures stay on each install. `DrawPeerFlagship` resolves them per slot (`AssetExists` +
+`LoadTexture`, cached per slot and name; a name this machine has no file for caches NULL, so the miss is not
+re-probed and the hull keeps the pirate default) and applies them after `SetShipNation` has dressed the hull (the
+same every-frame order as the player's own flagship's `RefreshPlayerSkin`). The sails-and-flags page feeds the picks
+to the session at accept (menu/OptionsMenu.cpp), so a change made in port reaches the peers whose maps draw the
+moored flagship. `NetPktStatus` grows 115 → 219 bytes on top of the plunder batch's widening above (111 → 115), so
+every machine must move together (a mismatch is refused with REJ_VERSION).
+
+**The round-4 follow-ups: real names in the join notices, a still paused peer, a heading that eases, and a rumor
+that counts days (2027-01-02, no wire change — v13 stays):** field round 4 confirmed the colours and the glide and
+raised four session-layer fixes. The join notices ("X joined your game." host-side, "You joined X's game."
+guest-side) now wait for the peer's first STATUS whose `where` has left the menu states — a joiner joins from the
+main menu before its save loads, so the JOIN/WELCOME name can still be the session's "Captain" default, while by the
+first out-of-menu STATUS `PvpSyncIdentity` has run and the toast carries the player's real name
+(`joinNoticePending`, held in the peer entry, cleared on `net_peer_reset`). A paused peer's flagship holds still: the
+pause menu blocks the sailing loop, so the presence feed stalls, and the sender reports velocity 0 once the feed is
+older than `NET_VEL_STALE_MS` (500) rather than gliding the peers on a frozen estimate and snapping it back at each
+update. The drawn heading eases toward the received one over `NET_HEADING_EASE_MS` (250) along the shortest arc
+(`net_peer_draw_heading`, time-based, snapped on first presence and on a reposition jump) instead of stepping a whole
+interval's turn at each STATUS. And the barmaid's sighting rumor says how many *days* ago the peer was seen ("N days
+ago", the villain rumours' months-x-30 reading) rather than the in-game date, which players don't track. These are
+behavioural, not wire: a round-4 and a round-5 build still interoperate (both v13, the same 219-byte STATUS).
 
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
@@ -388,8 +421,8 @@ sailing on it — but don't control fleets independently.
    size and tilt (the persistent-ship range being the great pirates' analogue). This is the peer's identifier in
    the world now (2026-12-28: the overworld flagship rider was dropped from the plan — the label is the original's
    own device for the great pirates, and simpler than anchoring a character model to a moving hull).
-   - **The sea map stays the original's — no live peer markers; hints in town instead (decided 2026-12-28, not
-     built)**: the user's call — it should stay harder to find fellow pirates, so the peer gets no marker on the
+   - **The sea map stays the original's — no live peer markers; hints in town instead (decided 2026-12-28; built
+     2027-01-01)**: the user's call — it should stay harder to find fellow pirates, so the peer gets no marker on the
      sea chart (the original's map persistently shows your own ship only; the great pirates appear through quest
      event rows and the tracked ship's route overlay). What replaces it: hints in town — the peer's last spotted
      place and time, as tavern rumors. The sketch: the sighting is recorded locally when the peer's flagship is
@@ -399,6 +432,13 @@ sailing on it — but don't control fleets independently.
      peer counts as a sighting of its town; the home is the tavern rumor line (the sketch's recommendation — the
      map's event rows stay quest-driven). Built after the n-player portion (item 11): with N peers the hint is
      per-peer by nature, and the scaling is the user's priority (2026-12-28).
+     Built (2027-01-01, wire version 13), ahead of that sequencing at the user's say-so: the sighting is recorded
+     where the peer's flagship draws (`DrawPeerFlagship`, sailing/FleetAndLandmarks.cpp), the nearest town names
+     the spot, and the barmaid's new rumor (`BARMAID_RUMOUR_PEER_SIGHTING`, town/Tavern.cpp) repeats the latest —
+     per peer by slot, so N peers scale as the sketch has them. The peers join the top pirates' list in the same
+     batch: STATUS carries each side's plunder (version 13), and the list's ten rows merge the peers in by it,
+     display-only — no haven, ship or quest for a peer, their rows fill the gold column alone, and a peer whose
+     plunder does not make the ten is not listed, as a poor rival would not be.
 
 5. **Boarding and duels networking** — moved ahead to Phase 2b (completed before the overworld opens); nothing left
    here except whatever a 4-player duel needs beyond the 2-player one
@@ -425,8 +465,8 @@ sailing on it — but don't control fleets independently.
      counterpart as it arrives. The gone-away check is the counterpart's and calls a battle off when the counterpart's
      STATUS says it is in a different one -- a contested defender runs the lowest-slot attacker's match, and a
      both-attack pair that split no longer hangs.
-   - The 4-slot NetRemotePlayer scaffolding stays unwired: the presence path reads NetView directly (a
-     Phase 3 call), so it remains compatible as-is.
+   - The 4-slot NetRemotePlayer scaffolding is **deleted** (2027-01-01): it was never wired — the presence path
+     reads NetView directly (a Phase 3 call) — and nothing referred to it.
    - **Guest-against-guest duels — built (`6b0a30f5`, 2026-12-28)**: the duel's authority is the lower-slot duelist
      (`Net_IsDuelAuthority`: `mySlot < battlePeerSlot`), not the session host. Host-vs-guest keeps the host (slot 0
      is always lowest — nothing changes for the pairing this was built on); guest-against-guest hands the duel to
@@ -444,7 +484,7 @@ sailing on it — but don't control fleets independently.
 
 ### Wire Format Extensions
 
-The current wire format (NetProto.h, version 10) has packets for battle (STATE, FIRE), boarding (BOARD), duels
+The current wire format (NetProto.h, version 13) has packets for battle (STATE, FIRE), boarding (BOARD), duels
 (DUEL*), the membership snapshot (PEERS) and the session's PvP rules (STATUS's host-only fields). Character
 appearance rides JOIN/WELCOME (`characterId`, Phase 1's chunk); WELCOME carries the host's difficulty (version 6) and
 the joiner's slot plus the membership snapshot (version 7). The roster's join-time selection (the host offering its
@@ -488,6 +528,13 @@ Reshaped along the way:
   traveller join the pool after the men and before the women, so the barmaid's and the daughters' pool indices --
   the wire's `characterId` -- shift by two. No packet shape changes; the bump is the indices, and every machine
   must move together.
+- **Plunder, velocity and the flagship's colours** (2027-01-01, NET_PROTO_VERSION 12 -> 13): STATUS grows the
+  sender's plunder (`plunder`, `g_topPirates[0].goldPlundered`, so the peers join the top pirates' list -- the town
+  hints' sightings stay local, no wire), the flagship's velocity (`velXHi`/`velYHi`, measured sender-side from
+  per-frame samples, so the peer's view glides between the 250 ms updates -- NetPktStatus 111 → 115), and the
+  chosen flag and sail emblem names (`flagName`/`sailName`, `NET_SKIN_NAME_LEN` 48; the names ride the wire, the
+  textures stay on each install -- NetPktStatus 115 → 219). The town hints ride local only: you only know what you
+  saw. Every machine must move together.
 - **Duel packets** (Phase 2b, wire v4): `NetPktDuelFr`'s lockstep per-frame records became a guest→host input packet
   (tick + move + queued move, PKT_DUELIN) and a host→guest state packet (both fighters'
   move/anim/animTime/deckPos/flags/crew, PKT_DUELSTATE); `DUELREQ`/`DUELSTART`/`DUELWPN`/`DUELEND` survived as they

@@ -72,6 +72,13 @@ struct NetPeerView {
     int shipUpgrades;        // their flagship's eShipUpgrades bits (SU_*), for a capture to carry (version 11)
     int shipManeuverability; // their flagship's handling (0-4)
     int shipCannons;         // their flagship's gun count
+    int plunder;             // their plunder stat (version 13), for their row on the top pirates' list
+    // Their chosen flag and sail emblem (version 13): bare file names as their sails-and-flags page picks them
+    // (custom\flag_*.dds, ship_sail_emblem_lrg*.dds), empty when they wear the default. The name rides the wire,
+    // the texture stays on this install -- the flagship's draw resolves it (sailing/FleetAndLandmarks.cpp), and a
+    // name this machine has no file for draws their hull as the pirate default.
+    char flagName[NET_SKIN_NAME_LEN];
+    char sailName[NET_SKIN_NAME_LEN];
     int heading;            // binary angle
     int pingMs;             // the round trip to them, smoothed; -1 until measured
     NetMatchInfo armed;     // their armed match (id 0 = none); the defending side's poll acts on a new id
@@ -100,7 +107,6 @@ struct NetView {
     // sailing), NET_WHERE_ASHORE (drawn moored outside the port, at the last fed position) or NET_WHERE_BATTLE
     // (drawn frozen in a battle, at the last fed position). The peer's sailing code sets it (Net_SetPresence) and
     // STATUS carries it; the overworld draws the peer's flagship on it.
-    // NetRemotePlayer -- the 4-player foundation -- reads these too when its phase lands.
     int peerXPosHi, peerYPosHi; // the peer's flagship position (hi-res)
     int peerShipType;           // the peer's flagship ship type
     int peerShipUpgrades;       // the peer's flagship's eShipUpgrades bits (SU_*), for a capture to carry
@@ -174,6 +180,25 @@ int Net_GetWhere();
 // a store; the send is the 250 ms STATUS, so calling it every frame keeps the value fresh without extra traffic.
 void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading, int shipUpgrades, int shipManeuverability,
                      int shipCannons);
+// This side's plunder stat (version 13): the sailing loop feeds g_topPirates[0].goldPlundered -- the number the top
+// pirates' list shows for this side -- and STATUS carries it, so the peer's list can rank them among the great
+// pirates (scene/PirateCaptainEncounter.cpp's display-only merge). As with the presence: a plain store, fed every
+// frame, sent by the 250 ms STATUS.
+void Net_SetPlunder(int goldPlundered);
+// The player's chosen flag and sail emblem (version 13): bare file names as the sails-and-flags page picked them
+// (game/GameGlobals.cpp's g_customFlagName/g_customSailName, from Config.ini), fed by the sailing loop beside the
+// presence and carried by STATUS, so the peers' flagships can wear them. The names ride the wire, the textures
+// stay on each install -- a peer whose file this machine lacks draws the pirate default.
+void Net_SetSkin(const char* flagName, const char* sailName);
+// The town hints (docs/features/multiplayer.md Phase 4 task 4's decided shape): what this side has seen of the
+// peers' flagships on its own overworld. Net_NoteSighting records one where the peer's flagship draws (sailing/
+// FleetAndLandmarks.cpp), with the town nearest the spot and the game's tick -- locally, no wire (you only know
+// what you saw); the most recent per peer keeps until a new one, and the records go with the session. The barmaid's
+// rumor line reads the latest (Net_GetLatestSighting, town/Tavern.cpp).
+void Net_NoteSighting(int slot, const char* name, int city, unsigned int ticks);
+// The most recent sighting across the peers: 1 with the record copied out (name NUL-terminated, *city and *ticks
+// filled), 0 when this side has seen no peer's flagship yet.
+int Net_GetLatestSighting(char* name, int nameLen, int* city, unsigned int* ticks);
 
 // --- The battle chunk's plumbing (Phase 1: battle PvP; the overworld attack, Phase 4's first step). Two battles, one
 // match: one side arms a match with a seed and a difficulty, and both sides run the identical battle setup from it

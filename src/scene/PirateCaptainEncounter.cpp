@@ -1,6 +1,7 @@
 #include "scene/PirateCaptainEncounter.h"
 #include "dc/DcVenice.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,6 +19,9 @@
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
 #include "menu/PauseMenu.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 #include "render/FrameRender.h"
 #include "render/HudDraw.h"
 #include "render/InterfaceTexture.h"
@@ -339,6 +343,18 @@ void ShowTopTenPirates()
 
         // Each row takes the richest pirate not listed yet: his gold is struck out for the rest of the frame, and
         // the ordinals found on the way are kept.
+#ifdef PIRATES_PVP
+        // The session's peers join the ranking by their plunder (STATUS's field, version 13) -- display only: they
+        // are not world pirates, so they have no haven, ship or quest, their struck-out gold lives in this array
+        // rather than in g_topPirates, and no ordinal is written for them. The list shows the ten richest of them
+        // all; a peer whose plunder does not make the ten is not listed, as a poor rival would not be.
+        NetView netView;
+        Net_GetView(&netView);
+        int peerGold[NET_PLAYERS_MAX - 1];
+        for (int pi = 0; pi < netView.nPeers; pi++) {
+            peerGold[pi] = netView.peers[pi].plunder;
+        }
+#endif
         TopPirate saved[TOP_PIRATE_COUNT];
         memcpy(saved, g_topPirates, sizeof(saved));
         for (int row = 0; row < TOP_PIRATE_COUNT; row++) {
@@ -350,6 +366,32 @@ void ShowTopTenPirates()
                     bestGold = g_topPirates[pirate].goldPlundered;
                 }
             }
+#ifdef PIRATES_PVP
+            // The richest peer not listed yet, when one beats the richest world pirate -- ties go to the world, as
+            // the world's own pick does.
+            int bestPeer = -1;
+            for (int pi = 0; pi < netView.nPeers; pi++) {
+                if (peerGold[pi] > bestGold) {
+                    bestPeer = pi;
+                }
+            }
+            if (bestPeer != -1) {
+                // A peer's row: the player's portrait stands for them (no portrait of their own exists), the rank
+                // and the name go in as they are -- a wire string, not a token's argument -- and the gold column
+                // alone fills (a peer has no ships, towns, promotions, treasures or items on this side's world to
+                // count).
+                const NetPeerView* peer = &netView.peers[bestPeer];
+                DrawSceneModelScaled(&g_questIcons[QI_FirstTopPirate], g_hudWidth / 20 - 16, TopTenRowY(row) + 8,
+                                     50.0f);
+                snprintf(g_strBuffer, sizeof g_strBuffer, "%d. %s", row + 1, peer->name);
+                TruncateTextToWidth(g_hudWidth / 3 - 16, NULL);
+                DrawHudText(NULL, g_strBuffer, g_hudWidth / 20 + 16, TopTenRowY(row) + 16, 68, HUD_WHITE,
+                            HUD_ALIGN_LEFT, -1, 0);
+                DrawTopTenNumber(TOP_TEN_GOLD, row, peer->plunder);
+                peerGold[bestPeer] = -1;
+                continue;
+            }
+#endif
             if (best == -1) {
                 continue;
             }

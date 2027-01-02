@@ -49,7 +49,7 @@ static_assert(sizeof(NetPktHdr) == 16, "NetPktHdr");
 static_assert(sizeof(NetPktJoin) == 43, "NetPktJoin");
 static_assert(sizeof(NetPktWelcome) == 219, "NetPktWelcome");
 static_assert(sizeof(NetPktReject) == 20, "NetPktReject");
-static_assert(sizeof(NetPktStatus) == 111, "NetPktStatus");
+static_assert(sizeof(NetPktStatus) == 219, "NetPktStatus");
 static_assert(sizeof(NetPktPeerInfo) == 57, "NetPktPeerInfo");
 static_assert(sizeof(NetPktPeers) == 191, "NetPktPeers");
 static_assert(sizeof(NetPktState) == 92, "NetPktState");
@@ -68,15 +68,25 @@ static_assert(sizeof(NetPktDuelState) == 76, "NetPktDuelState");
 static_assert(sizeof(NetPktDuelEnd) == 36, "NetPktDuelEnd");
 
 // Dead reckoning (the overworld's jerky peer ships): a peer's flagship position rides STATUS every 250 ms, so the
-// view glides it between updates with a velocity estimated from the last two presence STATUS (NetPeerEntry's
-// velXHi/velYHi). Two bounds keep that honest. NET_DEADRECKON_MAX_VEL is the fastest a ship sails -- a couple of
-// map cells a second at the fast world rate in the quickest hull -- so a position jump much beyond it in one
+// view glides it between updates with the velocity the sender measures of its own flagship (NetPktStatus's
+// velXHi/velYHi, hi-res units per second, from Net_SetPresence's per-frame samples -- true through turns, storms,
+// sail damage, zoom and world-rate changes, and so from the first STATUS). Two bounds keep that honest.
+// NET_DEADRECKON_MAX_VEL is the fastest a ship sails -- a couple of map cells a second at the fast world rate in
+// the quickest hull -- so a received velocity beyond it is clamped, and a position jump much beyond it in one
 // interval is a reposition (a rescue, a teleport), not motion, and the velocity drops rather than coast the peer
 // off in the jump's direction. NET_DEADRECKON_MAX_ELAPSED_MS caps how far ahead the view extrapolates: a little
 // over one STATUS interval, so a late or lost STATUS holds the ship near its true spot until the 6 s timeout
 // frees the peer, instead of sailing it off across the map.
 static const int NET_DEADRECKON_MAX_VEL = 10000000;        // hi-res units per second
 static const int NET_DEADRECKON_MAX_ELAPSED_MS = 400;     // ms
+// The drawn heading eases toward the received one over about one STATUS interval (field round 4), so a turning
+// peer's hull turns smoothly instead of stepping a whole interval's turn at each update.
+static const unsigned int NET_HEADING_EASE_MS = 250; // ms
+// The presence feed's staleness bound (field round 4): the sailing loop feeds Net_SetPresence every frame, so a
+// gap past this on the sender means the feed has stalled -- a pause menu blocks the loop while the net tick keeps
+// sending STATUS -- and the STATUS reports the flagship's velocity as 0 rather than carrying a frozen estimate the
+// peers would glide on and snap back at every update.
+static const unsigned int NET_VEL_STALE_MS = 500; // ms
 
 // The sword duel's capability byte, exchanged in JOIN/WELCOME/STATUS. The duel chunk sets this from the duel
 // setting; until then this side says it cannot duel.
@@ -95,13 +105,25 @@ struct NetPeerEntry {
     int duelOn;                // their sword-duel capability (JOIN/WELCOME/STATUS); 1 until known
     int where, inBattle;
     unsigned int battleMatch; // the match they are in, 0 = none
+    int joinNoticePending;    // their join/welcome notice held for the first STATUS out of the menus, so the toast
+                              // carries the name their save synced rather than the session's "Captain" default
     // Their overworld presence (Phase 3), from their STATUS while where says OVERWORLD or ASHORE.
     int xPosHi, yPosHi, shipType, heading;
+    // The heading the view draws eases toward `heading` (field round 4): snapping it at each STATUS stepped a
+    // turning peer's hull. These two anchor the current ease; from == to when it snaps (first presence, reposition).
+    int headingFrom;
+    unsigned int headingFromMs;
     int shipUpgrades, shipManeuverability, shipCannons; // their flagship's ship state (version 11), for a capture
-    // Dead reckoning (the overworld's jerky peer ships): their velocity in hi-res units per second, estimated from
-    // the last two presence STATUS. The view extrapolates their position with it between updates, so the peer's ship
-    // moves smoothly instead of teleporting a quarter-second of sailing at each 250 ms STATUS; the next STATUS snaps
-    // it back to the true spot (the drift over one interval is small, and a turn self-corrects).
+    int plunder; // their plunder stat (version 13), for their row on the top pirates' list
+    // Their chosen flag and sail emblem (version 13): bare file names from their STATUS, empty when they wear the
+    // default. The textures stay on each install; the flagship's draw resolves them (sailing/FleetAndLandmarks.cpp).
+    char flagName[NET_SKIN_NAME_LEN];
+    char sailName[NET_SKIN_NAME_LEN];
+    // Dead reckoning (the overworld's jerky peer ships): their flagship's velocity in hi-res units per second,
+    // measured sender-side and adopted from their STATUS (capped, and dropped on a position jump -- a reposition,
+    // not motion). The view extrapolates their position with it between updates, so the peer's ship moves smoothly
+    // instead of teleporting a quarter-second of sailing at each 250 ms STATUS; the next STATUS snaps it back to
+    // the true spot (the drift over one interval is small, and a turn self-corrects).
     int velXHi, velYHi;
     unsigned int lastPresenceMs; // when the current position arrived (the velocity's clock)
     NetMatchInfo armed; // their armed match, from their STATUS; the defending side's poll acts on a new id
@@ -165,6 +187,18 @@ struct NetSessionState {
     // while myWhere == NET_WHERE_OVERWORLD. The session never reads g_ships; the caller passes the flagship's state.
     int myXPosHi, myYPosHi, myShipType, myHeading;
     int myShipUpgrades, myShipManeuverability, myShipCannons; // the flagship's ship state (version 11)
+    int myPlunder; // this side's plunder stat (version 13), fed by the sailing loop, carried by STATUS
+    // This side's chosen flag and sail emblem (version 13), fed by the sailing loop beside the presence and
+    // carried by STATUS: bare file names as the sails-and-flags page picked them (g_customFlagName/g_customSailName).
+    char myFlagName[NET_SKIN_NAME_LEN];
+    char mySailName[NET_SKIN_NAME_LEN];
+    // The flagship's velocity, measured sender-side from Net_SetPresence's per-frame samples (version 13): the
+    // position delta over each sample interval, EMA-smoothed, carried by STATUS so the peers' views glide this
+    // side's flagship between updates. Only while myWhere == NET_WHERE_OVERWORLD; leaving it zeroes the estimate
+    // (Net_SetWhere), so a moored or battling flagship does not coast the peers' views off.
+    int myVelXHi, myVelYHi;
+    unsigned int myVelSampleMs; // when the last velocity sample was taken (0 = no baseline yet)
+    int myVelSampleX, myVelSampleY; // the position the last sample measured from
     int mirror;
     // This side's PvP session rules (version 9): the host's values, set by Net_CmdSetPvpRules and sent host-only
     // in STATUS; the guest's, adopted from the host's STATUS (its game layer reads them from the view -- they are
@@ -200,7 +234,21 @@ struct NetSessionState {
 
 static NetSessionState s_net;
 
+// A town hint's sighting (docs/features/multiplayer.md Phase 4 task 4's decided shape): where and when this side
+// last saw a peer's flagship on its own overworld. Keyed by the peer's slot; the most recent keeps until a new one
+// (no expiry), and a session starts them empty (net_session_reset). The name is the peer's as it was when seen --
+// they may have left or renamed since, and the barmaid's rumor still names them. No wire: you only know what you
+// saw.
+struct NetSighting {
+    int valid;
+    char name[NET_NAME_LEN];
+    int city;           // the town nearest the spot
+    unsigned int ticks; // g_elapsedGameTicks when seen
+};
+static NetSighting s_sightings[NET_PLAYERS_MAX];
+
 static void net_peer_reset(int slot);
+static int net_peer_draw_heading(const NetPeerEntry* e, unsigned int now);
 
 // The sockets start out invalid (a zeroed handle is a valid socket number on POSIX), and the name has a default;
 // every entry point calls this, so the order the game calls things in does not matter.
@@ -263,8 +311,14 @@ static void net_peer_reset(int slot)
     e->duelOn = 1; // assume they can duel until a handshake says otherwise
     e->where = e->inBattle = 0;
     e->battleMatch = 0;
+    e->joinNoticePending = 0;
     e->xPosHi = e->yPosHi = e->shipType = e->heading = 0;
+    e->headingFrom = 0;
+    e->headingFromMs = 0;
     e->shipUpgrades = e->shipManeuverability = e->shipCannons = 0;
+    e->plunder = 0;
+    e->flagName[0] = 0;
+    e->sailName[0] = 0;
     e->velXHi = e->velYHi = 0;
     e->lastPresenceMs = 0;
     memset(&e->armed, 0, sizeof e->armed);
@@ -455,6 +509,28 @@ static void net_send_status()
     p.shipUpgrades = (unsigned char)s_net.myShipUpgrades;
     p.shipManeuverability = (unsigned char)s_net.myShipManeuverability;
     p.shipCannons = (unsigned char)s_net.myShipCannons;
+    p.plunder = (unsigned int)(s_net.myPlunder > 0 ? s_net.myPlunder : 0);
+    // The flagship's velocity (version 13): measured sender-side in Net_SetPresence from its own per-frame motion,
+    // so the peers' views glide it between the 250 ms updates. Only meaningful while sailing the overworld -- the
+    // estimate zeroes on leaving it (Net_SetWhere) and the receiver ignores it otherwise.
+    if (s_net.myWhere == NET_WHERE_OVERWORLD) {
+        // The presence feed's clock (field round 4): the sailing loop feeds Net_SetPresence every frame, so a gap
+        // past NET_VEL_STALE_MS means the feed has stalled -- a pause menu blocks the sailing loop while the net
+        // tick keeps sending STATUS, and the frozen estimate would glide the peers' view of this flagship forward
+        // and snap it back at every update. Report it standing still instead, and drop the sample baseline so the
+        // next feed re-baselines from where the ship actually is.
+        unsigned int nowMs = Net_NowMs();
+        if (s_net.myVelSampleMs != 0 && nowMs - s_net.myVelSampleMs > NET_VEL_STALE_MS) {
+            s_net.myVelXHi = s_net.myVelYHi = 0;
+            s_net.myVelSampleMs = 0;
+        }
+        p.velXHi = s_net.myVelXHi;
+        p.velYHi = s_net.myVelYHi;
+    }
+    // The chosen flag and sail emblem (version 13): bare file names as the sails-and-flags page picked them; the
+    // textures stay on each install, so a name the receiver has no file for draws this hull as the pirate default.
+    snprintf(p.flagName, sizeof p.flagName, "%s", s_net.myFlagName);
+    snprintf(p.sailName, sizeof p.sailName, "%s", s_net.mySailName);
     // To every peer, each with its own echo -- the ping is per-peer in the mesh.
     for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
         NetPeerEntry* e = &s_net.peers[slot];
@@ -489,6 +565,10 @@ static void net_free_battle_receive()
 static void net_session_reset()
 {
     net_reset_peers();
+    // The town hints go with the session: a new one starts them empty, so a past session's sightings never leak
+    // into the next's taverns.
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++)
+        s_sightings[slot].valid = 0;
     s_net.mySlot = 0;
     s_net.battlePeerSlot = -1;
     memset(&s_net.armed, 0, sizeof s_net.armed);
@@ -597,7 +677,10 @@ static void net_accept_join(int slot, const NetPktJoin* j, const NetAddr& from)
     }
     net_send_to(from, &w, sizeof w);
     s_net.mode = NET_MODE_CONNECTED;
-    net_event("%s joined your game.", e->name);
+    // The notice waits for the joiner's first STATUS out of the menus (field round 4): they join from the main menu
+    // before their save loads, so this JOIN's name can still be the session's "Captain" default. The STATUS handler
+    // fires it once their where leaves the menu states -- by then PvpSyncIdentity has run and the name is real.
+    e->joinNoticePending = 1;
     net_send_peers();
 }
 
@@ -657,8 +740,9 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
     int slot = net_find_peer_by_addr(from);
     bool fromHost = !s_net.isHost && slot < 0 && from.ip == s_net.peers[0].addr.ip
                     && from.port == s_net.peers[0].addr.port;
-    if (slot < 0 && !fromHost)
+    if (slot < 0 && !fromHost) {
         return; // an address the session does not know
+    }
     NetPeerEntry* src = slot >= 0 ? &s_net.peers[slot] : &s_net.peers[0];
     src->lastRecv = Net_NowMs();
     int fromSlot = slot >= 0 ? slot : 0;
@@ -683,8 +767,11 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             s_net.hostDifficulty = w->difficulty; // the guest applies it after its save load
             s_net.mode = NET_MODE_CONNECTED;
             s_net.nPeers = net_count_peers();
-                        net_apply_snapshot(w->p, w->count, false); // the roster this side joins into: already here, not a "join"
-            net_event("You joined %s's game.", e->name);
+            net_apply_snapshot(w->p, w->count, false); // the roster this side joins into: already here, not a "join"
+            // The notice waits for the host's first STATUS out of the menus (field round 4): the host may still be
+            // loading its save when the WELCOME goes out, and its name then is the "Captain" default. The STATUS
+            // handler fires it once the host's where leaves the menu states -- by then the name is real.
+            e->joinNoticePending = 1;
         }
         break;
     case PKT_REJECT:
@@ -736,31 +823,48 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             const NetPktStatus* p = (const NetPktStatus*)buf;
             NetPeerEntry* e = &s_net.peers[fromSlot];
             unsigned int now = Net_NowMs();
-            // Dead reckoning: the peer's velocity over this and the last overworld STATUS interval, so the view
-            // glides their flagship between the 250 ms updates instead of snapping it a quarter-second of sailing
-            // at a time (the field report's jerky peer ships). Estimated only between two consecutive OVERWORLD
-            // STATUS -- a first presence or a where transition (into or out of a port, a battle) carries no
-            // reliable velocity -- and a jump longer than any ship sails in that time is a reposition (a rescue,
-            // a teleport), not motion, so the velocity drops and the flagship holds its true spot for the one
-            // interval rather than coasting off in the jump's direction.
-            if (p->where == NET_WHERE_OVERWORLD && e->where == NET_WHERE_OVERWORLD && e->lastPresenceMs != 0) {
-                int dt = (int)(now - e->lastPresenceMs);
-                if (dt >= 50) {
-                    int dx = p->xPosHi - e->xPosHi;
-                    int dy = p->yPosHi - e->yPosHi;
-                    int maxStep = (int)((long long)NET_DEADRECKON_MAX_VEL * dt / 1000);
-                    if (dx > maxStep || dx < -maxStep || dy > maxStep || dy < -maxStep) {
-                        e->velXHi = e->velYHi = 0;
-                    } else {
-                        e->velXHi = (int)((long long)dx * 1000 / dt);
-                        e->velYHi = (int)((long long)dy * 1000 / dt);
+            bool hadPresence = e->lastPresenceMs != 0; // their first STATUS this session snaps the heading, not eases it
+            int reposition = 0;                        // a position jump: not motion, and not a turn either
+            // Dead reckoning (version 13): the peer's velocity is measured sender-side from its own per-frame
+            // motion and rides STATUS, so the view glides their flagship between the 250 ms updates instead of
+            // snapping a quarter-second of sailing at each one -- turns, storms, sail damage, zoom and world-rate
+            // changes are all in it, and it is true from the first STATUS. Adopted as it comes, clamped to the
+            // fastest a ship sails; and a position jump longer than any ship sails in one interval is a reposition
+            // (a rescue, a teleport), not motion, so the velocity drops and the flagship holds its true spot for
+            // the one interval rather than coasting off in the jump's direction. A peer not sailing the overworld
+            // carries no velocity (its side zeroes it), so its hull holds still.
+            if (p->where == NET_WHERE_OVERWORLD) {
+                int vx = p->velXHi;
+                int vy = p->velYHi;
+                if (vx > NET_DEADRECKON_MAX_VEL)
+                    vx = NET_DEADRECKON_MAX_VEL;
+                else if (vx < -NET_DEADRECKON_MAX_VEL)
+                    vx = -NET_DEADRECKON_MAX_VEL;
+                if (vy > NET_DEADRECKON_MAX_VEL)
+                    vy = NET_DEADRECKON_MAX_VEL;
+                else if (vy < -NET_DEADRECKON_MAX_VEL)
+                    vy = -NET_DEADRECKON_MAX_VEL;
+                if (e->where == NET_WHERE_OVERWORLD && e->lastPresenceMs != 0) {
+                    int dt = (int)(now - e->lastPresenceMs);
+                    if (dt >= 50) {
+                        int dx = p->xPosHi - e->xPosHi;
+                        int dy = p->yPosHi - e->yPosHi;
+                        int maxStep = (int)((long long)NET_DEADRECKON_MAX_VEL * dt / 1000);
+                        if (dx > maxStep || dx < -maxStep || dy > maxStep || dy < -maxStep) {
+                            vx = vy = 0;
+                            reposition = 1; // a rescue's jump is not a turn: the heading's ease snaps with it
+                        }
                     }
                 }
+                e->velXHi = vx;
+                e->velYHi = vy;
             } else {
                 e->velXHi = e->velYHi = 0;
             }
             e->lastPresenceMs = now;
             snprintf(e->name, sizeof e->name, "%s", p->name);
+            snprintf(e->flagName, sizeof e->flagName, "%s", p->flagName);
+            snprintf(e->sailName, sizeof e->sailName, "%s", p->sailName);
             e->characterId = p->characterId;
             e->flag = p->flag <= 4 ? p->flag : 4;
             e->duelOn = p->duel ? 1 : 0;
@@ -770,11 +874,21 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
             e->xPosHi = p->xPosHi;
             e->yPosHi = p->yPosHi;
             e->shipType = p->shipType;
+            // The heading's ease (field round 4): it runs from the heading drawn this instant toward the received
+            // one over NET_HEADING_EASE_MS along the shortest arc (net_peer_draw_heading); snapping it here stepped
+            // a turning peer's hull a whole interval's turn. The ease snaps on their first STATUS and on a
+            // reposition's jump, where gliding would show a hull swinging across the map.
+            if (!hadPresence || reposition)
+                e->headingFrom = (int)p->heading;
+            else
+                e->headingFrom = net_peer_draw_heading(e, now); // the hull's true heading now, from the old target
             e->heading = (int)p->heading;
+            e->headingFromMs = now;
             e->shipUpgrades = p->shipUpgrades;
             // The handling clamp, as the flag's above: 0-4 is all the Ship's maneuverability means.
             e->shipManeuverability = p->shipManeuverability > 4 ? 4 : p->shipManeuverability;
             e->shipCannons = p->shipCannons;
+            e->plunder = (int)p->plunder;
             e->lastSentMs = h->sender_ms;
             e->lastSentAt = now;
             if (p->echoMs) {
@@ -794,6 +908,16 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
                                                                              : p->pvpVictorGold;
             }
             e->armed = p->armed;
+            // The held join notice (field round 4): fires on the peer's first STATUS whose where has left the menu
+            // states. By then PvpSyncIdentity has run (it precedes the sailing loop that sets the where), so the
+            // name in the toast is the player's real one rather than the session's "Captain" default.
+            if (e->joinNoticePending && e->where != NET_WHERE_MENU && e->where != NET_WHERE_PVP_MENU) {
+                e->joinNoticePending = 0;
+                if (s_net.isHost)
+                    net_event("%s joined your game.", e->name);
+                else
+                    net_event("You joined %s's game.", e->name);
+            }
             // The battle counterpart's self-heal: a peer saying it is in this side's match is the counterpart.
             if (s_net.inBattleMatch != 0 && p->battleMatch == s_net.inBattleMatch)
                 s_net.battlePeerSlot = fromSlot;
@@ -899,8 +1023,6 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // it.
         if (len >= (int)sizeof(NetPktDuelWpn)) {
             const NetPktDuelWpn* p = (const NetPktDuelWpn*)buf;
-            // half; a pick dropped here (match mismatch, not in battle, not the authority) is why the authority's
-            // wait never ends.
             if (Net_IsDuelAuthority() && s_net.inBattleMatch != 0 && p->match == s_net.inBattleMatch) {
                 s_net.peerDuelWeapon = p->weapon;
             }
@@ -911,7 +1033,6 @@ static void net_handle_packet(const unsigned char* buf, int len, const NetAddr& 
         // own.
         if (len >= (int)sizeof(NetPktDuelEnd)) {
             const NetPktDuelEnd* p = (const NetPktDuelEnd*)buf;
-            // dropped here (match mismatch) is the guest's duel never ending.
             if (!Net_IsDuelAuthority() && s_net.mode == NET_MODE_CONNECTED) {
                 // The duel this side acts on: a past battle's late DUELEND is what ended the guest's duel early on
                 // the next one's first tick (the poll does not consume, so the flag would still be set).
@@ -1257,6 +1378,13 @@ void Net_SetWhere(int where)
 {
     net_ensure_init();
     s_net.myWhere = where;
+    // Leaving the overworld stops the flagship's velocity estimate (version 13): a moored, battling or menu-bound
+    // flagship carries none, so the peers' views hold it at its true spot instead of coasting it on the motion of
+    // its last heading. The sample baseline goes with it, so the next overworld frame re-baselines.
+    if (where != NET_WHERE_OVERWORLD) {
+        s_net.myVelXHi = s_net.myVelYHi = 0;
+        s_net.myVelSampleMs = 0;
+    }
 }
 
 int Net_GetWhere()
@@ -1269,6 +1397,39 @@ void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading, int ship
                      int shipCannons)
 {
     net_ensure_init();
+    // The flagship's velocity (version 13), measured here from this feed's own samples: the position delta over
+    // each interval of at least 50 ms -- the sailing loop feeds every frame, so an interval is a few frames'
+    // worth -- clamped to the fastest a ship sails and EMA-smoothed (three quarters of the last carried), so the
+    // STATUS carrying it out is steady through the feed's frame-to-frame jitter. The peers' views glide the
+    // flagship with it between the 250 ms updates. Only while the overworld says so: a moored or battling
+    // flagship carries no velocity, and leaving the overworld zeroes the estimate (Net_SetWhere).
+    if (s_net.myWhere == NET_WHERE_OVERWORLD) {
+        unsigned int now = Net_NowMs();
+        if (s_net.myVelSampleMs == 0) {
+            s_net.myVelSampleMs = now;
+            s_net.myVelSampleX = xPosHi;
+            s_net.myVelSampleY = yPosHi;
+        } else {
+            int dt = (int)(now - s_net.myVelSampleMs);
+            if (dt >= 50) {
+                int vx = (int)((long long)(xPosHi - s_net.myVelSampleX) * 1000 / dt);
+                int vy = (int)((long long)(yPosHi - s_net.myVelSampleY) * 1000 / dt);
+                if (vx > NET_DEADRECKON_MAX_VEL)
+                    vx = NET_DEADRECKON_MAX_VEL;
+                else if (vx < -NET_DEADRECKON_MAX_VEL)
+                    vx = -NET_DEADRECKON_MAX_VEL;
+                if (vy > NET_DEADRECKON_MAX_VEL)
+                    vy = NET_DEADRECKON_MAX_VEL;
+                else if (vy < -NET_DEADRECKON_MAX_VEL)
+                    vy = -NET_DEADRECKON_MAX_VEL;
+                s_net.myVelXHi = (vx + s_net.myVelXHi * 3) / 4;
+                s_net.myVelYHi = (vy + s_net.myVelYHi * 3) / 4;
+                s_net.myVelSampleMs = now;
+                s_net.myVelSampleX = xPosHi;
+                s_net.myVelSampleY = yPosHi;
+            }
+        }
+    }
     s_net.myXPosHi = xPosHi;
     s_net.myYPosHi = yPosHi;
     s_net.myShipType = shipType;
@@ -1276,6 +1437,56 @@ void Net_SetPresence(int xPosHi, int yPosHi, int shipType, int heading, int ship
     s_net.myShipUpgrades = shipUpgrades;
     s_net.myShipManeuverability = shipManeuverability;
     s_net.myShipCannons = shipCannons;
+}
+
+void Net_SetPlunder(int goldPlundered)
+{
+    net_ensure_init();
+    s_net.myPlunder = goldPlundered;
+}
+
+void Net_SetSkin(const char* flagName, const char* sailName)
+{
+    net_ensure_init();
+    // The sailing loop feeds the player's current picks every frame (as the presence is), so a change on the
+    // sails-and-flags page mid-session rides the next STATUS out; a NULL name means the default (empty on the wire).
+    snprintf(s_net.myFlagName, sizeof s_net.myFlagName, "%s", flagName != NULL ? flagName : "");
+    snprintf(s_net.mySailName, sizeof s_net.mySailName, "%s", sailName != NULL ? sailName : "");
+}
+
+// The town hints (docs/features/multiplayer.md Phase 4 task 4's decided shape): record that this side has seen the
+// peer's flagship, where and when. The sailing code calls this where the peer's flagship draws (sailing/
+// FleetAndLandmarks.cpp's DrawPeerFlagship), with the town nearest the spot -- a spot no town answers to leaves the
+// peer's last sighting standing, as a hint that keeps until a new one. The barmaid's rumor line reads the latest
+// (Net_GetLatestSighting, town/Tavern.cpp).
+void Net_NoteSighting(int slot, const char* name, int city, unsigned int ticks)
+{
+    net_ensure_init();
+    if (slot < 0 || slot >= NET_PLAYERS_MAX || city < 0 || !name || !name[0])
+        return;
+    NetSighting* s = &s_sightings[slot];
+    s->valid = 1;
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->city = city;
+    s->ticks = ticks;
+}
+
+// The most recent sighting across the peers: 1 with the record copied out (name NUL-terminated), 0 when this side
+// has seen no peer's flagship yet.
+int Net_GetLatestSighting(char* name, int nameLen, int* city, unsigned int* ticks)
+{
+    net_ensure_init();
+    int best = -1;
+    for (int slot = 0; slot < NET_PLAYERS_MAX; slot++) {
+        if (s_sightings[slot].valid && (best < 0 || s_sightings[slot].ticks > s_sightings[best].ticks))
+            best = slot;
+    }
+    if (best < 0)
+        return 0;
+    snprintf(name, nameLen, "%s", s_sightings[best].name);
+    *city = s_sightings[best].city;
+    *ticks = s_sightings[best].ticks;
+    return 1;
 }
 
 void Net_CmdSetCharacterId(unsigned char characterId)
@@ -1766,6 +1977,24 @@ int Net_GetDuelEnd(int* wonLost, int* playerCrew, int* enemyCrew)
     return 1;
 }
 
+// The heading the view draws for a peer (field round 4): eased from `headingFrom` toward `heading` over
+// NET_HEADING_EASE_MS along the shortest arc -- binary angles wrap, and the int subtraction of the two lands the
+// delta within +/-2^31, so the short way round is always the one taken. Time-based, so the ease is frame-rate
+// independent; from == to outside an ease (first presence, a reposition's snap), so the hull holds true.
+static int net_peer_draw_heading(const NetPeerEntry* e, unsigned int now)
+{
+    unsigned int from = (unsigned int)e->headingFrom;
+    unsigned int to = (unsigned int)e->heading;
+    int delta = (int)(to - from);
+    if (delta == 0)
+        return (int)to;
+    unsigned int elapsed = now - e->headingFromMs;
+    if (elapsed >= NET_HEADING_EASE_MS)
+        return (int)to;
+    int step = (int)((long long)delta * (int)(elapsed * 1000 / NET_HEADING_EASE_MS) / 1000);
+    return (int)(from + (unsigned int)step);
+}
+
 // The peer's flagship position as the view should draw it: the last STATUS position, dead-reckoned forward by the
 // estimated velocity for the time since it arrived (only while the peer is actually sailing), so the ship glides
 // between the 250 ms STATUS updates instead of stepping a quarter-second of sailing at each. *x and *y get the
@@ -1813,7 +2042,7 @@ void Net_GetView(NetView* v)
         v->peerShipUpgrades = e->shipUpgrades;
         v->peerShipManeuverability = e->shipManeuverability;
         v->peerShipCannons = e->shipCannons;
-        v->peerHeading = e->heading;
+        v->peerHeading = net_peer_draw_heading(e, Net_NowMs());
         v->pingMs = e->pingMs;
         v->peerFlag = e->flag;
     } else {
@@ -1847,7 +2076,10 @@ void Net_GetView(NetView* v)
         pv->shipUpgrades = e->shipUpgrades;
         pv->shipManeuverability = e->shipManeuverability;
         pv->shipCannons = e->shipCannons;
-        pv->heading = e->heading;
+        pv->plunder = e->plunder;
+        snprintf(pv->flagName, sizeof pv->flagName, "%s", e->flagName);
+        snprintf(pv->sailName, sizeof pv->sailName, "%s", e->sailName);
+        pv->heading = net_peer_draw_heading(e, Net_NowMs());
         pv->pingMs = e->pingMs;
         pv->armed = e->armed;
     }

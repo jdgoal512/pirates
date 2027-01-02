@@ -3,6 +3,7 @@
 #include "dc/DcWorld.h"
 #include "dc/DcTavern.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +25,9 @@
 #include "game/GameState.h"
 #include "game/ShipSpawn.h"
 #include "input/Input.h"
+#ifdef PIRATES_PVP
+#include "net/NetSession.h"
+#endif
 #include "quest/Missions.h"
 #include "quest/TreasureMaps.h"
 #include "quest/VillainQuests.h"
@@ -112,7 +116,8 @@ enum eBarmaidRumour {
     BARMAID_RUMOUR_BOUNTY = 5,        // the price a nation has put on the player's head
     BARMAID_RUMOUR_QUIET = 6,
     BARMAID_RUMOUR_RICH_SHIP = 7,     // the richest ship near the player
-    BARMAID_RUMOUR_COUNT = 8,
+    BARMAID_RUMOUR_PEER_SIGHTING = 8, // a fellow pirate's flagship last seen near a town (the town hints)
+    BARMAID_RUMOUR_COUNT = 9,
 };
 
 // VillainKind: how the bartender names a villain.
@@ -1152,6 +1157,33 @@ void VisitTavern(int cityIndex)
                                 }
                                 break;
                             }
+#ifdef PIRATES_PVP
+                            case BARMAID_RUMOUR_PEER_SIGHTING: {
+                                // The town hints (docs/features/multiplayer.md Phase 4 task 4): the barmaid repeats
+                                // the last place this side saw a fellow pirate's flagship -- the sighting was
+                                // recorded on the overworld (sailing/FleetAndLandmarks.cpp), no wire; you only know
+                                // what you saw. The age is relative (field round 4): players don't keep track of
+                                // the in-game date, so the line says how many days ago rather than on what day --
+                                // the villain rumours' reading of the clock (months x 30 days).
+                                char peerName[NET_NAME_LEN];
+                                int town;
+                                unsigned int ticks;
+                                if (Net_GetLatestSighting(peerName, (int)sizeof peerName, &town, &ticks)) {
+                                    g_talkedToInTavern |= TP_Barmaid;
+                                    int daysAgo = (g_elapsedGameTicks - (int)ticks) * s_tavernDaysPerMonth /
+                                                  TICKS_PER_MONTH;
+                                    if (daysAgo < 1)
+                                        daysAgo = 1;
+                                    snprintf(g_strBuffer, sizeof g_strBuffer,
+                                             "'It's rumored that %s was last seen near %s %d day%s ago', the "
+                                             "barmaid whispers.\n",
+                                             peerName, g_cityNames[town].text.m_chars, daysAgo,
+                                             daysAgo == 1 ? "" : "s");
+                                    PlayTownSceneAnimation(TAVERN_ANIM_BARMAID_SECRET);
+                                }
+                                break;
+                            }
+#endif
                         }
                     } while (g_strBuffer[0] == '\0');
                 }

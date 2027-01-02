@@ -27,6 +27,7 @@
 #include "menu/PauseMenu.h"
 #ifdef PIRATES_PVP
 #include "menu/PvpMenu.h"
+#include "net/NetSession.h"
 #endif
 #include "platform/WinMain.h"
 #ifdef PIRATES_MODERN
@@ -2564,6 +2565,12 @@ bool RunSailsAndFlagsPage(bool standalone, int sailCount, NiTArray<String>* sail
             PlayPickerButton(buttons[SFC_Accept]);
             g_customSailName = (unsigned int)sail < sails->GetSize() ? sails->GetAt(sail) : String("");
             g_customFlagName = (unsigned int)flag < flags->GetSize() ? flags->GetAt(flag) : String("");
+#ifdef PIRATES_PVP
+            // The session's copy (version 13): the sailing loop feeds the picks every frame while sailing, but a
+            // change made here in port would otherwise ride the old name until the player sails again -- the
+            // peers' maps draw the moored flagship the whole time (sailing/FleetAndLandmarks.cpp).
+            Net_SetSkin(g_customFlagName.m_chars, g_customSailName.m_chars);
+#endif
             goto close;
         case INPUT_KEY_REGION + SFC_PreviousSail:
             PlayMenuSound(MNS_ButtonClick);

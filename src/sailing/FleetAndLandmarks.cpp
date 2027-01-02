@@ -5,6 +5,8 @@
 #include <NiFrustum.h>
 #include <NiMatrix3.h>
 #include <NiPoint3.h>
+#include <NiTexturingProperty.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -53,7 +55,10 @@
 #include "dc/DcShips.h"
 #endif
 #ifdef PIRATES_PVP
+#include "core/AssetIndex.h"
 #include "net/NetSession.h"
+#include "render/ModelParts.h"
+#include "render/Renderer.h"
 #endif
 
 // Headings are binary angles: a full turn is 2^32, 0 is north, clockwise.
@@ -1085,14 +1090,71 @@ void DrawMapShip(int shipIndex)
 // The peer's sail trim, per peer -- keyed by the peer's slot (Phase 4's game layer: every peer in the session
 // draws, and each keeps its own trim's time).
 static int s_peerSailTrimMs[NET_PLAYERS_MAX];
+// The peer's chosen flag and sail emblem (version 13): the names ride the wire, the textures stay on this
+// install. Resolved once per name -- AssetExists + LoadTexture, as the world init loads the player's own picks
+// (game/CityEconomy.cpp) -- and cached per slot; a name this machine has no file for caches NULL, so the miss is
+// not re-probed every frame and the hull keeps the pirate default SetShipNation dressed it with. The names
+// change when a peer visits the sails-and-flags page mid-session, and the cache follows the wire.
+static char s_peerSkinName[NET_PLAYERS_MAX][2][NET_SKIN_NAME_LEN]; // 0 the flag, 1 the sail emblem
+static NiPointer<NiTexture> s_peerSkinTexture[NET_PLAYERS_MAX][2];
+static int s_peerSkinResolved[NET_PLAYERS_MAX][2]; // 1 once the cached name has been resolved (the texture may be NULL)
+
+// The peer's texture for a skin name (which: 0 the flag, 1 the sail emblem), resolving the name the first time
+// it is seen; NULL when the peer wears the default or this install has no file for it.
+static NiTexture* PeerSkinTexture(int slot, int which, const char* name)
+{
+    if (!s_peerSkinResolved[slot][which] || strcmp(s_peerSkinName[slot][which], name) != 0) {
+        snprintf(s_peerSkinName[slot][which], NET_SKIN_NAME_LEN, "%s", name);
+        s_peerSkinResolved[slot][which] = 1;
+        s_peerSkinTexture[slot][which] = NULL;
+        const int exists = name[0] != 0 && AssetExists(name);
+        if (exists) {
+            s_peerSkinTexture[slot][which] = LoadTexture(name, NULL);
+        }
+    }
+    return s_peerSkinTexture[slot][which];
+}
+
+// Puts the peer's chosen flag and sail emblem on its hull, after SetShipNation has dressed it (the pirate flag,
+// plain sails): the flag's base texture and the large emblem's decal, with RefreshPlayerSkin's guards
+// (render/HudDraw.cpp) -- the set happens only when the slot holds another texture, so a peer wearing the
+// default costs only the two finds. The player's own flagship dances the same way every frame (SetShipNation
+// then RefreshPlayerSkin, sailing/SailingRender.cpp); a name this install has no file for leaves the hull as
+// SetShipNation dressed it.
+static void ApplyPeerSkin(SceneModel* model, const NetPeerView* p)
+{
+    NiTexture* flag = PeerSkinTexture(p->slot, 0, p->flagName);
+    if (flag != NULL) {
+        NiTexturingProperty* texturing = FindBaseTextureProperty(model->GetRoot(), "flag*");
+        if (texturing != NULL) {
+            NiTexture* current = texturing->GetBaseTexture();
+            if (current != flag) {
+                texturing->SetBaseTexture(flag);
+            }
+        }
+    }
+    NiTexture* sail = PeerSkinTexture(p->slot, 1, p->sailName);
+    if (sail != NULL) {
+        NiTexturingProperty* texturing = FindDecalTextureProperty(model->GetRoot(), "ship_sail_emblem_lrg*");
+        NiTexturingProperty::Map* decal = texturing != NULL ? texturing->GetDecalMap(0) : NULL;
+        if (decal != NULL) {
+            NiTexture* current = decal->GetTexture();
+            if (current != sail) {
+                decal->SetTexture(sail);
+            }
+        }
+    }
+}
 // Another player's flagship on this side's map, from the peer's presence in the last STATUS (Phase 3 light
 // presence, extended to the mesh in Phase 4's game layer): drawn only while the peer sails the same waters. Its
 // model slot is keyed by a sentinel owner index -- the peer's slot past SHIP_COUNT -- so it cannot collide with a
-// local ship's, and every peer draws its own model (its own sail trim). The peer flies the pirate flag until flags
-// become configurable per player. An ashore peer (NET_WHERE_ASHORE, in a port town) draws the same way at its last
-// fed position -- moored outside the port -- and a peer in a battle (NET_WHERE_BATTLE, an AI fight or a PvP match)
-// draws the same way too, frozen where the battle caught it: its presence feed rests with the sailing loop and the
-// dead reckoning asks for OVERWORLD, so it holds still until the battle ends. Both are out of the attack prompt's
+// local ship's, and every peer draws its own model (its own sail trim). The peer flies the pirate flag, or the
+// flag and sail emblem it has chosen (version 13 -- ApplyPeerSkin below; the textures stay on each install, so a
+// name this machine has no file for leaves the pirate flag). An ashore peer (NET_WHERE_ASHORE, in a port town)
+// draws the same way at its last fed position -- moored outside the port -- and a peer in a battle
+// (NET_WHERE_BATTLE, an AI fight or a PvP match) draws the same way too, frozen where the battle caught it: its
+// presence feed rests with the sailing loop and the dead reckoning asks for OVERWORLD, so it holds still until
+// the battle ends. Both are out of the attack prompt's
 // reach (the prompt and the range check both ask for OVERWORLD).
 void DrawPeerFlagship()
 {
@@ -1102,6 +1164,17 @@ void DrawPeerFlagship()
         const NetPeerView* p = &v.peers[pi];
         if (p->where != NET_WHERE_OVERWORLD && p->where != NET_WHERE_ASHORE && p->where != NET_WHERE_BATTLE) {
             continue;
+        }
+        // The town hints (docs/features/multiplayer.md Phase 4 task 4's decided shape): this side sees the peer's
+        // flagship in its world, so record where it was and when -- locally, no wire (you only know what you saw).
+        // The town nearest the spot names it; the barmaid's rumor line reads the latest (town/Tavern.cpp). A peer
+        // with no name yet (its first STATUS still in flight) is not recorded, as the name label skips it. The
+        // record refreshes while the peer stays in view, so its date is the last time this side saw them; a moored
+        // or in-battle peer's last fed position names its spot the same way.
+        if (p->name[0] != 0) {
+            int town = GetClosestCityMed(p->xPosHi / HI_PER_MED, p->yPosHi / HI_PER_MED, ALL_NATIONS, ANY_DISTANCE,
+                                         CF_Invisible);
+            Net_NoteSighting(p->slot, p->name, town, (unsigned int)g_elapsedGameTicks);
         }
         const int shipType = p->shipType;
         // Director's Cut: the peer can fly the Carrack or the Galleass (types 27-28, rows of g_shipTypes' DC extent). The
@@ -1150,6 +1223,8 @@ void DrawPeerFlagship()
 #endif
         model->SetPennant(100);
         model->SetShipNation(g_nationCodes[NAT_Pirate], false, true);
+        // The peer's chosen flag and sail emblem (version 13), over the pirate dress above.
+        ApplyPeerSkin(model, p);
         if (g_shipTypes[shipType].fullModel < 0) {
 #ifdef PIRATES_DC
             model->SetHullShader(DcSharedShipKind(shipType) != 0);

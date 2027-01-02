@@ -351,8 +351,9 @@ bool pvp_peer_in_attack_range()
     }
     for (int i = 0; i < v.nPeers; i++) {
         const NetPeerView* p = &v.peers[i];
-        if (p->where != NET_WHERE_OVERWORLD)
+        if (p->where != NET_WHERE_OVERWORLD) {
             continue;
+        }
         int dx = g_ships[0].xPosHi - p->xPosHi;
         int dy = g_ships[0].yPosHi - p->yPosHi;
         int rough = GetRoughDistanceFromComponents(dx, dy) * 2 / 1000 / 10 / g_mapViewScale;
@@ -506,16 +507,6 @@ void PlayCareer(int quickStart)
 
     rand();
     int city = -1;
-#ifdef PIRATES_PVP
-    // TEST-ONLY DEBUG HOOK (local, not for commit): PVP_TEST_CITY=<n> forces the career's start city, so two test
-    // machines start their flagships at the same place -- the city positions are fixed -- and the peer is inside the
-    // attack prompt's range from the first frames. The start filter is bypassed, so pick a city with a port that
-    // exists in the era (40: a French port, visible in every era).
-    const char* pvpTestCity = getenv("PVP_TEST_CITY");
-    if (pvpTestCity != NULL) {
-        city = atoi(pvpTestCity);
-    }
-#endif
     if (city < 0) {
         do {
             city = rand() % MAJOR_CITIES;
@@ -676,6 +667,14 @@ void PlayCareer(int quickStart)
         // (Drawing the peer's flagship on this map is the overworld render -- the next Phase 3 piece.)
         Net_SetPresence(g_ships[0].xPosHi, g_ships[0].yPosHi, g_ships[0].type, g_ships[0].heading,
                         g_ships[0].upgrades, g_ships[0].maneuverability, g_ships[0].cannon);
+        // The plunder stat (version 13), for the peer's top pirates' list: the same number this side's list shows
+        // for itself (g_topPirates[0].goldPlundered), fed every frame as the presence is.
+        Net_SetPlunder(g_topPirates[0].goldPlundered);
+        // The chosen flag and sail emblem (version 13): the bare file names the sails-and-flags page picked
+        // (Config.ini's picks, as g_customFlagName/g_customSailName hold them), fed every frame so a change made
+        // mid-session rides the next STATUS out. The names ride the wire, the textures stay on each install -- a
+        // peer whose file this machine lacks draws the pirate default (sailing/FleetAndLandmarks.cpp).
+        Net_SetSkin(g_customFlagName.m_chars, g_customSailName.m_chars);
         Net_SetWhere(NET_WHERE_OVERWORLD);
         // The guest adopts the host's difficulty: WELCOME carries it, and the guest applies it here so the world and
         // any battles it arms run at the host's difficulty. Checked every frame; idempotent once applied.

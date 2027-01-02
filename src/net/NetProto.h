@@ -16,8 +16,16 @@
 // static_asserts at the top of NetSession.cpp, which only the builds that compile the net code see).
 
 #define NET_MAGIC 0x50565031u // "1PVP", as the mod had it
-#define NET_PROTO_VERSION 12  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 12
-                              // (2027-01-01): the appearance pool grows the bartender and the mysterious traveller,
+#define NET_PROTO_VERSION 13  // bumped when the wire format changes; a mismatch is refused with REJ_VERSION. 13
+                              // (2027-01-01): STATUS carries the sender's plunder (NetPktStatus.plunder), so the
+                              // peers can join the top pirates' list -- a display-only merge, they are not world
+                              // pirates. The town hints' sightings stay local (no wire): you only know what you saw.
+                              // It also carries the sender's flagship velocity (velXHi/velYHi, measured sender-side
+                              // from its own per-frame motion), so the peer's view glides the flagship between the
+                              // 250 ms updates, and the sender's chosen flag and sail-emblem file names
+                              // (flagName/sailName), so the peer's flagship can wear them -- the textures stay on
+                              // each install, no asset rides the wire.
+                              // 12 (2027-01-01): the appearance pool grows the bartender and the mysterious traveller,
                               // placed ahead of the barmaid and the daughters, and the pool's indices are the wire's
                               // characterId -- those four values move by two. 11
                               // (2026-12-30): the victor's gold is a fixed award, not a share of the ship's worth, so
@@ -32,6 +40,9 @@
                               // 7 was Phase 4's scaling: the mesh, the slots, the membership snapshots.
 #define NET_DEFAULT_PORT 27960
 #define NET_NAME_LEN 24 // the player's name, the mod's NAME_LEN
+#define NET_SKIN_NAME_LEN 48 // a custom flag or sail-emblem file name (version 13): the longest the ship's
+                             // emblem prefix leaves room for a user's own naming; a longer name truncates, and a
+                             // name this machine has no file for draws the peer's hull as the pirate default
 #define NET_PLAYERS_MAX 4 // the session's size (Phase 4's scaling): the host is slot 0, joiners take slots 1..3
                           // (net/NetSession.cpp assigns the lowest free one at the join); a join with no slot free
                           // is refused with REJ_FULL. Match ids carry the minter's slot in their top two bits
@@ -45,7 +56,7 @@ enum eNetPacketType {
     PKT_WELCOME,     // host -> guest: the handshake is done
     PKT_REJECT,      // host -> guest: full, or a different protocol version
     PKT_STATUS,      // both ways, every 250 ms while connected: name, where, the ping echo, the armed match, the
-                     // flagship's presence
+                     // flagship's presence, the plunder stat, the flagship's velocity, the chosen flag and emblem
     PKT_LEAVE,       // either way, three times: the session is over
     PKT_STATE,       // 20 Hz ship state during a battle (the battle chunk)
     PKT_FIRE,        // a cannonball was fired, for the battle's effects (the battle chunk)
@@ -223,6 +234,23 @@ struct NetPktStatus {
     unsigned char pvpEnabled;
     unsigned char pvpShipLoss;
     unsigned short pvpVictorGold;
+    // The sender's plunder (version 13): g_topPirates[0].goldPlundered on their machine, so the peers can join the
+    // top pirates' list (scene/PirateCaptainEncounter.cpp's display-only merge -- they are not world pirates, and
+    // their rows fill the gold column alone). It rides with the presence; the receiver ranks and shows it, and
+    // nothing else reads it.
+    unsigned int plunder;
+    // The flagship's velocity (version 13): measured sender-side from its own per-frame motion (hi-res units per
+    // second), so the peer's view glides the flagship between the 250 ms updates instead of snapping a quarter-
+    // second of sailing at each one -- the position is truth, the next STATUS snaps it back. Sender-side, so turns,
+    // storms, sail damage, zoom and world-rate changes are all in it; the receiver adopts it, sanity-capped.
+    int velXHi, velYHi;
+    // The sender's chosen flag and sail-emblem file names (version 13), bare names as the sails-and-flags page
+    // picks them (custom\flag_*.dds, ship_sail_emblem_lrg*.dds; empty = the player's default). The names ride the
+    // wire, the textures stay on each install -- a name this machine has no file for draws the peer's hull as the
+    // pirate default (net/NetSession.cpp's Net_SetSkin carries them, sailing/FleetAndLandmarks.cpp's
+    // DrawPeerFlagship wears them).
+    char flagName[NET_SKIN_NAME_LEN];
+    char sailName[NET_SKIN_NAME_LEN];
 };
 
 struct NetPktBoard {
