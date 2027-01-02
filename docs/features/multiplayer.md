@@ -173,6 +173,13 @@ interval's turn at each STATUS. And the barmaid's sighting rumor says how many *
 ago", the villain rumours' months-x-30 reading) rather than the in-game date, which players don't track. These are
 behavioural, not wire: a round-4 and a round-5 build still interoperate (both v13, the same 219-byte STATUS).
 
+**The open field items close (2027-01-02):** an attack in each direction and peer-gone-while-sailing — the last two
+of the save-rooted session's runtime-test list — are confirmed, joining the simultaneous attack confirmed 2026-12-30
+(`750217ec`'s target gate; the 3-player retest's attack half). The peer-in-battle overworld draw (frozen where the
+fight caught it, `2f600954`) is whole again: the 2026-12-31 report that the busy peer's name drew over the fight's
+spot while its hull did not is resolved (user-confirmed). What remains open is the N-player field test (three or more
+machines await a third machine) and world convergence (deferred, the user's call 2026-12-28).
+
 The duel's design history, for the record: the original design was a **lockstep duel**; on 2026-12-26 that was
 replaced with a **host-authoritative duel** (the host runs the simulation for both fighters, clients send inputs and
 render the host's state stream — no cross-machine determinism required; see the Authority Model section). On
@@ -677,8 +684,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
    correcting to the host's after WELCOME, the peer's flagship on each side's map, attacking in both directions, the
    defender's auto-pull, a simultaneous attack (the two mismatched battles and the convergence onto one), and
    peer-gone-while-sailing. The 2026-12-28 retest confirmed the save-rooted flows, the peer's flagship draw, the
-   overworld attack and the defender's auto-pull. Still unconfirmed: an attack in each direction, a simultaneous
-   attack, and peer-gone-while-sailing.
+   overworld attack and the defender's auto-pull; the simultaneous attack followed 2026-12-30, and an attack in each
+   direction and peer-gone-while-sailing are confirmed (2027-01-02). The list is closed.
 
 **Overworld attack follow-ups (from the 2026-12-27 build):**
 
@@ -758,7 +765,8 @@ key's blink, built the flee's head start and the moored peer in port (each below
     change -- still v7). The duel authority generalisation (`6b0a30f5`, 2026-12-28: the lower-slot duelist runs the
     duel, so guest-against-guest duels work) is built for the same test; no wire change. What is left is world
     convergence -- deferred by the user's call (2026-12-28) -- and the field test with multiple machines (three or
-    more await a third machine). The town hints (task 4's remaining half) are sequenced behind it (2026-12-28).
+    more await a third machine). The town hints (task 4's remaining half) were sequenced behind it (2026-12-28)
+    but were built ahead of the sequencing at the user's say-so (2027-01-01, wire v13).
 12. **The session is rooted in save files — built (2026-12-27, `948682fb`)**: "Host Local Multiplayer" starts the
     session, then loads a save (or makes a new one through the signup sheet) and goes straight into the world; the
     host's character, world and difficulty come from that save, and the host's world difficulty governs the session

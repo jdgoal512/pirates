@@ -134,10 +134,10 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   change, only the list, as each is verified on the tablet.
 - **Proportions.** Borrowed animations are authored for the pc's bone lengths; a candidate with different
   proportions can sink or float its feet, per (candidate, scene). The duel stages checked out; the borrowed scenes
-  need the user's eyes.
+  are confirmed (2027-01-02).
 - **The pad.** On the sheet, Left/Right cycle the appearance (the d-pad stays with the cursor list); at the intro's
   tables the d-pad stays with the captains (`IntroTableRegion`). The sheet's pad legend does not name the arrows
-  yet; whether it should is the user's call.
+  yet; whether it should was the user's call, closed 2027-01-02.
 - **The romancables.** The barmaid and six governors' daughters are in the pool now (2026-12-30), drawn by the
   mechanism above with their nation textures. What remains is the romance around them - choosing a daughter's look as
   a skin per beauty level, and the "Governor's daughter" relationship on the creation sheet - the next phase; the
@@ -145,12 +145,12 @@ are used as-is; everywhere else the scene's animations are borrowed onto its bod
   drawing.
 - **The look of the row and the preview.** The name between the arrows shrinks to fit (the signup font, smaller for
   the longest names); whether the row reads well above the portrait, and what the name should say ("yerself"
-  included), is the user's call after the tablet check. The preview's framing, light, pose and the character's facing
-  are likewise the user's eyes: the constants at the top of the block in `menu/NewGame.cpp` (`s_signupPreviewFov`,
+  included), is resolved (2027-01-02). The preview's framing, light, pose and the character's facing are likewise
+  settled: the constants at the top of the block in `menu/NewGame.cpp` (`s_signupPreviewFov`,
   `s_signupPreviewFit`, `s_signupPreviewCameraSide`, `s_signupPreviewCameraRise`, `s_signupPreviewModelYaw`,
   `s_signupPreviewAnimation`, `s_signupPreviewHoldMs`, `s_signupPreviewLightTurn`, `s_signupPreviewLightTilt`)
   are where they are tuned.
-- **The governor's T-pose - root-caused and remapped (2026-12-29), pending the tablet's eyes.** The chosen character
+- **The governor's T-pose - root-caused and remapped (2026-12-29); verified on the tablet (2027-01-02).** The chosen character
   stood frozen in its bind pose in the governor's hall (the duels and the tavern check out). The packs prove the
   cause: `pc_govm.nif` carries a renamed skeleton - all 44 of its bones are `RankPC_Bip02 ...`, root `RankPC_Bip02` -
   and its 52 `pc_govm_*.kf` animations name only `RankPC_*` bones, none `Bip01`. The override was never the problem:
